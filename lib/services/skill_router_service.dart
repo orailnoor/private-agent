@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:developer' as developer;
 import '../models/custom_skill.dart';
-import '../models/agent_persona.dart';
 import 'ai_service.dart';
 import 'custom_skill_service.dart';
 import 'persona_service.dart';
@@ -10,11 +9,13 @@ class SkillMatchResult {
   final CustomSkill skill;
   final Map<String, String> extractedParameters;
   final double confidence;
+  final String matchSource; // 'llm' | 'keyword_fallback' | 'direct_sandbox'
 
   SkillMatchResult({
     required this.skill,
     required this.extractedParameters,
     this.confidence = 1.0,
+    this.matchSource = 'llm',
   });
 
   /// Substitute parameter placeholders in a recipe string (e.g. "{recipient}" -> "Alice")
@@ -34,22 +35,39 @@ class SkillRouterService {
 
   SkillRouterService(this._aiService);
 
-  /// Analyzes user request against skills assigned to the active persona.
-  /// Returns a matched skill with extracted parameters, or null if no skill applies.
+  /// Analyzes user request against non-draft skills assigned to the active persona.
   Future<SkillMatchResult?> routeTask(String userGoal) async {
     final activePersona = _personaService.getActivePersona();
-    final availableSkills = _skillService.getSkillsByIds(activePersona.assignedSkillIds);
+    final availableSkills = _skillService.getSkillsByIds(
+      activePersona.assignedSkillIds,
+      includeDisabled: false,
+      includeDrafts: false,
+    );
 
+    return routeTaskWithSkills(
+      userGoal,
+      availableSkills,
+      temperatureOverride: activePersona.temperatureOverride,
+    );
+  }
+
+  /// Evaluates [userGoal] against an explicit [availableSkills] list.
+  /// Used both for live routing and isolated Dry-Run / Sandbox simulations.
+  Future<SkillMatchResult?> routeTaskWithSkills(
+    String userGoal,
+    List<CustomSkill> availableSkills, {
+    double? temperatureOverride,
+  }) async {
     if (availableSkills.isEmpty) {
       return null;
     }
 
-    // Fast-path: check if trigger keywords strongly match any skill
+    // Fast-path keyword check for deterministic fallback if LLM fails
     final lowerGoal = userGoal.toLowerCase();
     CustomSkill? keywordCandidate;
     for (final skill in availableSkills) {
       for (final kw in skill.triggerKeywords) {
-        if (lowerGoal.contains(kw.toLowerCase())) {
+        if (kw.trim().isNotEmpty && lowerGoal.contains(kw.toLowerCase())) {
           keywordCandidate = skill;
           break;
         }
@@ -57,18 +75,24 @@ class SkillRouterService {
       if (keywordCandidate != null) break;
     }
 
-    // Build skill catalog schema for the LLM
-    final skillsSchema = availableSkills.map((s) => {
-      'id': s.id,
-      'name': s.name,
-      'description': s.description,
-      'parameters': s.parameters.map((p) => {
-        'name': p.name,
-        'description': p.description,
-        'type': p.type,
-        'is_required': p.isRequired,
-      }).toList(),
-    }).toList();
+    final skillsSchema = availableSkills
+        .map((s) => {
+              'id': s.id,
+              'name': s.name,
+              'description': s.description,
+              'trigger_keywords': s.triggerKeywords,
+              'parameters': s.parameters
+                  .map((p) => {
+                        'name': p.name,
+                        'description': p.description,
+                        'type': p.type,
+                        'is_required': p.isRequired,
+                        if (p.defaultValue != null)
+                          'default_value': p.defaultValue,
+                      })
+                  .toList(),
+            })
+        .toList();
 
     const systemPrompt = '''
 You are a precise task intent router. Analyze the user request against the available skills catalog.
@@ -95,63 +119,71 @@ Which skill should handle this, and what are the extracted parameters?
 ''';
 
     try {
-      final response = await _aiService.sendTaskMessage(systemPrompt, prompt);
-      String rawJson = response.content.trim();
+      final parsed = await _aiService.sendStructuredJsonRequest(
+        systemPrompt: systemPrompt,
+        prompt: prompt,
+        minMaxTokens: 1024,
+        temperatureOverride: temperatureOverride ?? 0.2,
+      );
 
-      // Extract JSON if wrapped in markdown
-      if (rawJson.startsWith('```')) {
-        final lines = rawJson.split('\n');
-        lines.removeAt(0);
-        if (lines.isNotEmpty && lines.last.trim() == '```') {
-          lines.removeLast();
-        }
-        rawJson = lines.join('\n').trim();
-      }
-
-      final startIndex = rawJson.indexOf('{');
-      final endIndex = rawJson.lastIndexOf('}');
-      if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
-        rawJson = rawJson.substring(startIndex, endIndex + 1);
-      }
-
-      final parsed = jsonDecode(rawJson) as Map<String, dynamic>;
       final matchedId = parsed['matched_skill_id'] as String?;
       final confidence = (parsed['confidence'] as num?)?.toDouble() ?? 0.0;
 
       if (matchedId != null && matchedId != 'null' && confidence >= 0.7) {
-        final matchedSkill = availableSkills.firstWhere((s) => s.id == matchedId);
-        final rawParams = parsed['parameters'] as Map<String, dynamic>? ?? {};
-        final Map<String, String> extracted = {};
-        rawParams.forEach((k, v) {
-          extracted[k] = v?.toString() ?? '';
-        });
-
-        // Fill in default values for missing optional parameters
-        for (final p in matchedSkill.parameters) {
-          if (!extracted.containsKey(p.name) || extracted[p.name]!.isEmpty) {
-            if (p.defaultValue != null) {
-              extracted[p.name] = p.defaultValue!;
-            }
+        CustomSkill? matchedSkill;
+        for (final s in availableSkills) {
+          if (s.id == matchedId) {
+            matchedSkill = s;
+            break;
           }
         }
+        if (matchedSkill != null) {
+          final rawParams =
+              parsed['parameters'] as Map<String, dynamic>? ?? {};
+          final Map<String, String> extracted = {};
+          rawParams.forEach((k, v) {
+            if (v != null) {
+              extracted[k] = v.toString();
+            }
+          });
 
-        developer.log('Skill Matched: ${matchedSkill.name} with params $extracted', name: 'SkillRouter');
-        return SkillMatchResult(
-          skill: matchedSkill,
-          extractedParameters: extracted,
-          confidence: confidence,
-        );
+          for (final p in matchedSkill.parameters) {
+            if (!extracted.containsKey(p.name) || extracted[p.name]!.isEmpty) {
+              if (p.defaultValue != null) {
+                extracted[p.name] = p.defaultValue!;
+              }
+            }
+          }
+
+          developer.log(
+            'Skill Matched: ${matchedSkill.name} with params $extracted',
+            name: 'SkillRouter',
+          );
+          return SkillMatchResult(
+            skill: matchedSkill,
+            extractedParameters: extracted,
+            confidence: confidence,
+            matchSource: 'llm',
+          );
+        }
       }
     } catch (e) {
       developer.log('Skill routing LLM error: $e', name: 'SkillRouter');
     }
 
-    // Fallback: If LLM router fails but keyword was an exact hit with no mandatory params
-    if (keywordCandidate != null && keywordCandidate.parameters.every((p) => !p.isRequired)) {
+    if (keywordCandidate != null &&
+        keywordCandidate.parameters.every((p) => !p.isRequired)) {
+      final defaults = <String, String>{};
+      for (final p in keywordCandidate.parameters) {
+        if (p.defaultValue != null) {
+          defaults[p.name] = p.defaultValue!;
+        }
+      }
       return SkillMatchResult(
         skill: keywordCandidate,
-        extractedParameters: {},
+        extractedParameters: defaults,
         confidence: 0.75,
+        matchSource: 'keyword_fallback',
       );
     }
 

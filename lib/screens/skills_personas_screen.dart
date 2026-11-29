@@ -1,24 +1,28 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import '../models/agent_persona.dart';
-import '../models/custom_skill.dart';
 import '../models/autonomous_routine.dart';
+import '../models/custom_skill.dart';
+import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/persona_service.dart';
-import '../services/routine_service.dart';
 import '../services/routine_scheduler_service.dart';
-import '../services/screen_automation_service.dart';
-import 'skill_editor_screen.dart';
+import '../services/routine_service.dart';
+import '../widgets/ai_composer_sheet.dart';
+import 'evaluation_workbench_screen.dart';
 import 'persona_editor_screen.dart';
 import 'routine_editor_screen.dart';
+import 'skill_editor_screen.dart';
+import 'transfer_hub_screen.dart';
 
 class SkillsPersonasScreen extends StatefulWidget {
   final int initialTabIndex;
+  final AiService? aiService;
 
-  const SkillsPersonasScreen({super.key, this.initialTabIndex = 0});
+  const SkillsPersonasScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.aiService,
+  });
 
   @override
   State<SkillsPersonasScreen> createState() => _SkillsPersonasScreenState();
@@ -31,18 +35,25 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   final PersonaService _personaService = PersonaService();
   final RoutineService _routineService = RoutineService();
   final RoutineSchedulerService _schedulerService = RoutineSchedulerService();
-  final ScreenAutomationService _screenService = ScreenAutomationService();
+  late final AiService _aiService;
 
   List<AgentPersona> _personas = [];
+  List<AgentPersona> _draftPersonas = [];
   List<CustomSkill> _skills = [];
+  List<CustomSkill> _draftSkills = [];
   List<AutonomousRoutine> _routines = [];
   String _activePersonaId = '';
   String _selectedCategory = 'All';
+  String _personaFilter = 'All';
   String? _triggeringRoutineId;
+
+  final TextEditingController _personaSearchCtrl = TextEditingController();
+  final TextEditingController _skillSearchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    _aiService = widget.aiService ?? AiService();
     _tabController = TabController(
       length: 3,
       vsync: this,
@@ -53,18 +64,22 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   }
 
   void _handleTabChange() {
-    if (mounted) {
-      setState(() {});
-    }
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadData() async {
+    if (!_aiService.isConfigured) {
+      await _aiService.init();
+    }
     await _skillService.init();
     await _personaService.init();
     await _routineService.init();
+    if (!mounted) return;
     setState(() {
       _personas = _personaService.getAllPersonas();
+      _draftPersonas = _personaService.getDraftPersonas();
       _skills = _skillService.getAllSkills(includeDisabled: true);
+      _draftSkills = _skillService.getDraftSkills();
       _routines = _routineService.getAllRoutines();
       _activePersonaId = _personaService.getActivePersona().id;
     });
@@ -74,6 +89,8 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   void dispose() {
     _tabController.removeListener(_handleTabChange);
     _tabController.dispose();
+    _personaSearchCtrl.dispose();
+    _skillSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -99,258 +116,332 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
         return Icons.navigation_rounded;
       case 'photo_camera':
         return Icons.camera_alt_rounded;
+      case 'account_balance':
+        return Icons.account_balance_rounded;
+      case 'work':
+        return Icons.work_rounded;
       default:
         return Icons.star_rounded;
     }
   }
 
-  // --- PERSONA EDITOR (FULL-FEATURED COMPOSER) ---
-  void _openPersonaDialog([AgentPersona? personaToEdit]) {
+  void _openPersonaEditor([AgentPersona? personaToEdit]) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => PersonaEditorScreen(personaToEdit: personaToEdit),
+        builder: (_) => PersonaEditorScreen(
+          personaToEdit: personaToEdit,
+          aiService: _aiService,
+        ),
       ),
     ).then((_) => _loadData());
   }
 
-  // --- UNIFIED CATALOG EXPORT / IMPORT (FILE & CLIPBOARD) ---
-  void _showCatalogExportDialog({
-    required String title,
-    required String defaultFileName,
-    required String jsonStr,
-  }) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 320,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      jsonStr,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final path = await _screenService.saveJsonFileToDownloads(
-                        defaultFileName,
-                        jsonStr,
-                      );
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(path != null
-                                ? 'Exported file to: $path'
-                                : 'Failed to save file to Downloads'),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.download_rounded, size: 16),
-                    label: const Text('Save to Downloads'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      try {
-                        final tempDir = await getTemporaryDirectory();
-                        final tempFile = File('${tempDir.path}/$defaultFileName');
-                        await tempFile.writeAsString(jsonStr);
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await Share.shareXFiles(
-                          [XFile(tempFile.path, mimeType: 'application/json')],
-                          text: 'PrivateAgent Export: $defaultFileName',
-                        );
-                      } catch (e) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Share failed: $e')),
-                          );
-                        }
-                      }
-                    },
-                    icon: const Icon(Icons.share_rounded, size: 16),
-                    label: const Text('Share File'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: jsonStr));
-                      Navigator.pop(ctx);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('JSON copied to clipboard!')),
-                      );
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copy JSON'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+  void _openSkillEditor([CustomSkill? skillToEdit]) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SkillEditorScreen(
+          skillToEdit: skillToEdit,
+          aiService: _aiService,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-        ],
       ),
-    );
+    ).then((_) => _loadData());
   }
 
-  void _showCatalogImportDialog({
-    required String title,
-    required String hintText,
-    required Future<int> Function(String jsonStr) onImport,
+  void _openTransferHub({
+    int tabIndex = 0,
+    Set<String> skillIds = const {},
+    Set<String> personaIds = const {},
+    Set<String> routineIds = const {},
   }) {
-    final inputCtrl = TextEditingController();
-    showDialog(
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TransferHubScreen(
+          initialTabIndex: tabIndex,
+          preselectedSkillIds: skillIds,
+          preselectedPersonaIds: personaIds,
+          preselectedRoutineIds: routineIds,
+        ),
+      ),
+    ).then((_) => _loadData());
+  }
+
+  Future<void> _openAiComposer({
+    required AiComposerEntityType entityType,
+    required AiComposerMode mode,
+    CustomSkill? targetSkill,
+    AgentPersona? targetPersona,
+  }) async {
+    final outcome = await AiComposerSheet.show(
+      context,
+      entityType: entityType,
+      mode: mode,
+      aiService: _aiService,
+      targetSkill: targetSkill,
+      targetPersona: targetPersona,
+    );
+    if (outcome == null || !mounted) return;
+
+    if (outcome.reuseExistingId != null) {
+      if (entityType == AiComposerEntityType.skill) {
+        final existing = _skillService.getSkillById(outcome.reuseExistingId!);
+        if (existing != null) _openSkillEditor(existing);
+      } else {
+        final existing =
+            _personaService.getPersonaById(outcome.reuseExistingId!);
+        if (existing != null) _openPersonaEditor(existing);
+      }
+      return;
+    }
+
+    if (outcome.skill != null) {
+      final candidate = outcome.skill!;
+      final original = candidate.draftOfSkillId != null
+          ? _skillService.getSkillById(candidate.draftOfSkillId!)
+          : targetSkill;
+
+      if (outcome.openEvaluator) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => EvaluationWorkbenchScreen(
+              aiService: _aiService,
+              candidateSkill: candidate,
+              originalSkill: original,
+              rationale: outcome.rationale,
+              suggestedTestPrompts: outcome.suggestedTestPrompts,
+            ),
+          ),
+        );
+      } else if (outcome.openManualEditor) {
+        _openSkillEditor(candidate);
+        return;
+      }
+    } else if (outcome.persona != null) {
+      final candidate = outcome.persona!;
+      final original = candidate.draftOfPersonaId != null
+          ? _personaService.getPersonaById(candidate.draftOfPersonaId!)
+          : targetPersona;
+
+      if (outcome.openEvaluator) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => EvaluationWorkbenchScreen(
+              aiService: _aiService,
+              candidatePersona: candidate,
+              originalPersona: original,
+              proposedNewSkills: outcome.proposedNewSkills,
+              rationale: outcome.rationale,
+              suggestedTestPrompts: outcome.suggestedTestPrompts,
+            ),
+          ),
+        );
+      } else if (outcome.openManualEditor) {
+        for (final newSkill in outcome.proposedNewSkills) {
+          await _skillService.saveSkill(newSkill);
+        }
+        if (mounted) _openPersonaEditor(candidate);
+        return;
+      }
+    }
+    await _loadData();
+  }
+
+  Future<void> _evaluateDraftSkill(CustomSkill draft) async {
+    final original = draft.draftOfSkillId != null
+        ? _skillService.getSkillById(draft.draftOfSkillId!)
+        : null;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EvaluationWorkbenchScreen(
+          aiService: _aiService,
+          candidateSkill: draft,
+          originalSkill: original,
+          rationale: draft.enhancementRationale,
+        ),
+      ),
+    );
+    await _loadData();
+  }
+
+  Future<void> _evaluateDraftPersona(AgentPersona draft) async {
+    final original = draft.draftOfPersonaId != null
+        ? _personaService.getPersonaById(draft.draftOfPersonaId!)
+        : null;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EvaluationWorkbenchScreen(
+          aiService: _aiService,
+          candidatePersona: draft,
+          originalPersona: original,
+          rationale: draft.enhancementRationale,
+        ),
+      ),
+    );
+    await _loadData();
+  }
+
+  Future<void> _confirmRollbackSkill(CustomSkill skill) async {
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilledButton.icon(
-                onPressed: () async {
-                  try {
-                    final content = await _screenService.pickJsonFile();
-                    if (content == null || content.isEmpty) return;
-                    final count = await onImport(content);
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    await _loadData();
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Successfully imported $count items from file!'),
-                        ),
-                      );
-                    }
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Import error: $e')),
-                      );
-                    }
-                  }
-                },
-                icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text('Pick File from Device / SD Card'),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8.0),
-                child: Row(
-                  children: [
-                    Expanded(child: Divider()),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8.0),
-                      child: Text('OR PASTE JSON', style: TextStyle(fontSize: 10, color: Colors.grey)),
-                    ),
-                    Expanded(child: Divider()),
-                  ],
-                ),
-              ),
-              TextField(
-                controller: inputCtrl,
-                maxLines: 6,
-                decoration: InputDecoration(
-                  hintText: hintText,
-                  border: const OutlineInputBorder(),
-                  contentPadding: const EdgeInsets.all(10),
-                ),
-              ),
-            ],
-          ),
-        ),
+        title: const Text('Rollback Skill?'),
+        content: Text(
+            'Revert "${skill.name}" back to the version stored before the last AI switch?'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
           FilledButton(
-            onPressed: () async {
-              final text = inputCtrl.text.trim();
-              if (text.isEmpty) return;
-              try {
-                final count = await onImport(text);
-                if (ctx.mounted) Navigator.pop(ctx);
-                await _loadData();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Successfully imported $count items!')),
-                  );
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Import error: $e')),
-                  );
-                }
-              }
-            },
-            child: const Text('Import Text'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Rollback')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await _skillService.rollbackSkill(skill.id);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Rolled back "${skill.name}".')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmRollbackPersona(AgentPersona persona) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rollback Persona?'),
+        content: Text(
+            'Revert "${persona.name}" back to the version stored before the last AI switch?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Rollback')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await _personaService.rollbackPersona(persona.id);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Rolled back "${persona.name}".')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteSkill(CustomSkill skill) async {
+    final refs = _skillService.findReferences(
+      skill.id,
+      personas: _personas,
+      routines: _routines,
+    );
+
+    final refWarnings = <String>[];
+    if (refs.referencingSkills.isNotEmpty) {
+      refWarnings.add(
+          'Skills: ${refs.referencingSkills.map((s) => s.name).join(', ')}');
+    }
+    if (refs.referencingPersonas.isNotEmpty) {
+      refWarnings.add(
+          'Personas: ${refs.referencingPersonas.map((p) => p.name).join(', ')}');
+    }
+    if (refs.referencingRoutines.isNotEmpty) {
+      refWarnings.add(
+          'Routines: ${refs.referencingRoutines.map((r) => r.name).join(', ')}');
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete "${skill.name}"?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('This skill will be removed from your library.'),
+            if (refWarnings.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'Referenced by:\n${refWarnings.join('\n')}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),
     );
+    if (confirm == true) {
+      await _skillService.deleteSkill(skill.id);
+      await _personaService.removeSkillReferences(skill.id);
+      await _loadData();
+    }
   }
 
-  // --- SKILLS EXPORT / IMPORT JSON ---
-  void _showExportDialog() {
-    _showCatalogExportDialog(
-      title: 'Export Skills Catalog',
-      defaultFileName: 'privateagent_skills_${DateTime.now().millisecondsSinceEpoch}.json',
-      jsonStr: _skillService.exportSkillsJson(),
+  Future<void> _confirmDeletePersona(AgentPersona persona) async {
+    final referencingRoutines =
+        _routineService.findReferencingPersona(persona.id);
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Persona'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Delete "${persona.name}"?'),
+            if (referencingRoutines.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Warning: Used by ${referencingRoutines.length} routine(s): ${referencingRoutines.map((r) => r.name).join(', ')}.',
+                style: const TextStyle(fontSize: 12, color: Colors.orange),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
     );
-  }
-
-  void _showImportDialog() {
-    _showCatalogImportDialog(
-      title: 'Import Skills from JSON',
-      hintText: 'Paste skills JSON array here...',
-      onImport: (content) => _skillService.importSkillsJson(content.trim()),
-    );
-  }
-
-  // --- PERSONAS EXPORT / IMPORT JSON ---
-  void _showPersonaExportDialog() {
-    _showCatalogExportDialog(
-      title: 'Export Personas Catalog',
-      defaultFileName: 'privateagent_personas_${DateTime.now().millisecondsSinceEpoch}.json',
-      jsonStr: _personaService.exportPersonasJson(),
-    );
-  }
-
-  void _showPersonaImportDialog() {
-    _showCatalogImportDialog(
-      title: 'Import Personas from JSON',
-      hintText: 'Paste personas JSON array here...',
-      onImport: (content) => _personaService.importPersonasJson(content.trim()),
-    );
+    if (confirm == true) {
+      await _personaService.deletePersona(persona.id);
+      await _loadData();
+    }
   }
 
   Future<void> _confirmResetDefaults() async {
@@ -362,7 +453,9 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
           'This will restore all default skills and agent personas to their initial configurations.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.orange),
             onPressed: () => Navigator.pop(ctx, true),
@@ -387,7 +480,51 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Personas & Skills Hub', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Personas & Skills Hub',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.import_export_rounded),
+            tooltip: 'Import / Export Bundle',
+            onPressed: () => _openTransferHub(tabIndex: 0),
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded),
+            tooltip: 'Hub Actions',
+            onSelected: (val) {
+              if (val == 'export_all') _openTransferHub(tabIndex: 0);
+              if (val == 'import_bundle') _openTransferHub(tabIndex: 1);
+              if (val == 'reset_defaults') _confirmResetDefaults();
+            },
+            itemBuilder: (ctx) => const [
+              PopupMenuItem(
+                value: 'export_all',
+                child: Row(children: [
+                  Icon(Icons.upload_file_rounded, size: 18),
+                  SizedBox(width: 8),
+                  Text('Export Bundle...'),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'import_bundle',
+                child: Row(children: [
+                  Icon(Icons.download_for_offline_rounded, size: 18),
+                  SizedBox(width: 8),
+                  Text('Import Bundle...'),
+                ]),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'reset_defaults',
+                child: Row(children: [
+                  Icon(Icons.restore_rounded, size: 18, color: Colors.orange),
+                  SizedBox(width: 8),
+                  Text('Reset All Defaults'),
+                ]),
+              ),
+            ],
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           tabs: const [
@@ -396,254 +533,492 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
             Tab(icon: Icon(Icons.repeat_rounded), text: 'Routines'),
           ],
         ),
-        actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert_rounded),
-            tooltip: 'JSON Actions & Reset',
-            onSelected: (val) {
-              if (val == 'export_skills') _showExportDialog();
-              if (val == 'import_skills') _showImportDialog();
-              if (val == 'export_personas') _showPersonaExportDialog();
-              if (val == 'import_personas') _showPersonaImportDialog();
-              if (val == 'export_routines') _showRoutineExportDialog();
-              if (val == 'import_routines') _showRoutineImportDialog();
-              if (val == 'reset_defaults') _confirmResetDefaults();
-            },
-            itemBuilder: (ctx) => [
-              const PopupMenuItem(
-                value: 'export_skills',
-                child: Row(children: [Icon(Icons.file_download_outlined, size: 18), SizedBox(width: 8), Text('Export Skills JSON')]),
-              ),
-              const PopupMenuItem(
-                value: 'import_skills',
-                child: Row(children: [Icon(Icons.file_upload_outlined, size: 18), SizedBox(width: 8), Text('Import Skills JSON')]),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'export_personas',
-                child: Row(children: [Icon(Icons.file_download_outlined, size: 18), SizedBox(width: 8), Text('Export Personas JSON')]),
-              ),
-              const PopupMenuItem(
-                value: 'import_personas',
-                child: Row(children: [Icon(Icons.file_upload_outlined, size: 18), SizedBox(width: 8), Text('Import Personas JSON')]),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'export_routines',
-                child: Row(children: [Icon(Icons.file_download_outlined, size: 18), SizedBox(width: 8), Text('Export Routines JSON')]),
-              ),
-              const PopupMenuItem(
-                value: 'import_routines',
-                child: Row(children: [Icon(Icons.file_upload_outlined, size: 18), SizedBox(width: 8), Text('Import Routines JSON')]),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'reset_defaults',
-                child: Row(children: [Icon(Icons.restore_rounded, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Reset All Defaults')]),
-              ),
-            ],
-          ),
-        ],
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: [
-          _buildPersonasTab(),
-          _buildSkillsTab(),
-          _buildRoutinesTab(),
+          _buildStatusHeader(),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildPersonasTab(),
+                _buildSkillsTab(),
+                _buildRoutinesTab(),
+              ],
+            ),
+          ),
         ],
       ),
       floatingActionButton: AnimatedBuilder(
         animation: _tabController,
         builder: (context, _) {
-          final currentIdx = (_tabController.animation?.value ?? _tabController.index).round();
-          String label = 'New Persona';
-          IconData icon = Icons.person_add_outlined;
-          if (currentIdx == 1) {
-            label = 'New Skill';
-            icon = Icons.add_task_rounded;
-          } else if (currentIdx == 2) {
-            label = 'New Routine';
-            icon = Icons.add_alarm_rounded;
+          final currentIdx =
+              (_tabController.animation?.value ?? _tabController.index).round();
+          if (currentIdx == 2) {
+            return FloatingActionButton.extended(
+              heroTag: 'hub_routine_fab',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const RoutineEditorScreen()),
+                ).then((_) => _loadData());
+              },
+              icon: const Icon(Icons.add_alarm_rounded),
+              label: const Text('New Routine'),
+            );
           }
 
-          return FloatingActionButton.extended(
-            onPressed: () {
-              if (currentIdx == 0) {
-                _openPersonaDialog();
-              } else if (currentIdx == 1) {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const SkillEditorScreen()),
-                ).then((_) => _loadData());
-              } else {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const RoutineEditorScreen()),
-                ).then((_) => _loadData());
-              }
-            },
-            icon: Icon(icon),
-            label: Text(label),
+          final isSkillsTab = currentIdx == 1;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              FloatingActionButton.small(
+                heroTag: 'hub_manual_fab',
+                tooltip: isSkillsTab ? 'Compose Manually' : 'Create Manually',
+                onPressed: () =>
+                    isSkillsTab ? _openSkillEditor() : _openPersonaEditor(),
+                child: Icon(isSkillsTab
+                    ? Icons.edit_note_rounded
+                    : Icons.person_add_outlined),
+              ),
+              const SizedBox(height: 10),
+              FloatingActionButton.extended(
+                heroTag: 'hub_ai_fab',
+                onPressed: () => _openAiComposer(
+                  entityType: isSkillsTab
+                      ? AiComposerEntityType.skill
+                      : AiComposerEntityType.persona,
+                  mode: AiComposerMode.create,
+                ),
+                icon: const Icon(Icons.auto_awesome_rounded),
+                label: Text(isSkillsTab ? 'Skill with AI' : 'Persona with AI'),
+              ),
+            ],
           );
         },
       ),
     );
   }
 
+  Widget _buildStatusHeader() {
+    final theme = Theme.of(context);
+    final activePersona = _personas.cast<AgentPersona?>().firstWhere(
+          (p) => p?.id == _activePersonaId,
+          orElse: () => _personas.isNotEmpty ? _personas.first : null,
+        );
+    final enabledSkills = _skills.where((s) => s.isEnabled).length;
+    final totalDrafts = _draftSkills.length + _draftPersonas.length;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.45),
+        border: Border(
+          bottom: BorderSide(color: Colors.grey.withOpacity(0.15)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _statusPill(
+                    icon: Icons.smart_toy_rounded,
+                    label: activePersona?.name ?? 'General Assistant',
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  _statusPill(
+                    icon: Icons.bolt_rounded,
+                    label: '$enabledSkills/${_skills.length} Skills Active',
+                    color: Colors.teal,
+                  ),
+                  if (totalDrafts > 0) ...[
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () {
+                        if (_draftSkills.isNotEmpty) {
+                          _evaluateDraftSkill(_draftSkills.first);
+                        } else if (_draftPersonas.isNotEmpty) {
+                          _evaluateDraftPersona(_draftPersonas.first);
+                        }
+                      },
+                      child: _statusPill(
+                        icon: Icons.science_rounded,
+                        label: '$totalDrafts AI Draft${totalDrafts > 1 ? "s" : ""} Ready',
+                        color: Colors.amber.shade800,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // --- TAB 1: PERSONAS ---
   Widget _buildPersonasTab() {
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
-      itemCount: _personas.length,
-      itemBuilder: (context, index) {
-        final persona = _personas[index];
-        final isActive = persona.id == _activePersonaId;
+    final skillNames = {for (final s in _skills) s.id: s.name};
+    final query = _personaSearchCtrl.text.trim().toLowerCase();
 
-        return Card(
-          margin: const EdgeInsets.only(bottom: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: isActive
-                  ? Theme.of(context).colorScheme.primary
-                  : Colors.transparent,
-              width: 1.8,
+    final filtered = _personas.where((p) {
+      final matchesQuery = query.isEmpty ||
+          p.name.toLowerCase().contains(query) ||
+          p.description.toLowerCase().contains(query);
+      final hasDraft =
+          _draftPersonas.any((d) => d.draftOfPersonaId == p.id);
+      if (_personaFilter == 'Active' && p.id != _activePersonaId) return false;
+      if (_personaFilter == 'Has Draft' && !hasDraft) return false;
+      return matchesQuery;
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: TextField(
+            controller: _personaSearchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              hintText: 'Search personas...',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary.withOpacity(0.12),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _getIconData(persona.avatarIcon),
-                        color: Theme.of(context).colorScheme.primary,
-                        size: 24,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            persona.name,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                          ),
-                          Text(
-                            persona.description,
-                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (isActive)
-                      Chip(
-                        label: const Text('ACTIVE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white)),
-                        backgroundColor: Theme.of(context).colorScheme.primary,
-                        padding: EdgeInsets.zero,
-                      )
-                    else
-                      OutlinedButton(
-                        onPressed: () async {
-                          await _personaService.setActivePersona(persona.id);
-                          setState(() => _activePersonaId = persona.id);
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Row(
+            children: ['All', 'Active', 'Has Draft']
+                .map((f) => Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: FilterChip(
+                        label: Text(f, style: const TextStyle(fontSize: 12)),
+                        selected: _personaFilter == f,
+                        onSelected: (selected) {
+                          if (selected) setState(() => _personaFilter = f);
                         },
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        child: const Text('Activate'),
                       ),
-                  ],
+                    ))
+                .toList(),
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 140),
+            itemCount: filtered.length,
+            itemBuilder: (context, index) {
+              final persona = filtered[index];
+              final isActive = persona.id == _activePersonaId;
+              final draftPersona = _draftPersonas
+                  .cast<AgentPersona?>()
+                  .firstWhere((d) => d?.draftOfPersonaId == persona.id,
+                      orElse: () => null);
+
+              final previewSkillNames = persona.assignedSkillIds
+                  .take(3)
+                  .map((id) => skillNames[id] ?? id)
+                  .toList();
+              final extraCount =
+                  persona.assignedSkillIds.length - previewSkillNames.length;
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: isActive
+                        ? Theme.of(context).colorScheme.primary
+                        : Colors.transparent,
+                    width: 1.8,
+                  ),
                 ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    Chip(
-                      avatar: const Icon(Icons.bolt_rounded, size: 14),
-                      label: Text('${persona.assignedSkillIds.length} Scoped Skills', style: const TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    if (persona.isDefault)
-                      const Chip(
-                        label: Text('Default Template', style: TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                  ],
-                ),
-                const Divider(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton.icon(
-                      onPressed: () => _openPersonaDialog(persona),
-                      icon: const Icon(Icons.edit_rounded, size: 16),
-                      label: const Text('Edit'),
-                    ),
-                    if (!persona.isDefault && _personas.length > 1) ...[
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () async {
-                          final confirm = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Delete Persona'),
-                              content: Text('Delete "${persona.name}"?'),
-                              actions: [
-                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete', style: TextStyle(color: Colors.red))),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withOpacity(0.12),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              _getIconData(persona.avatarIcon),
+                              color: Theme.of(context).colorScheme.primary,
+                              size: 24,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  persona.name,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16),
+                                ),
+                                Text(
+                                  persona.description,
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600),
+                                ),
                               ],
                             ),
-                          );
-                          if (confirm == true) {
-                            await _personaService.deletePersona(persona.id);
-                            await _loadData();
-                          }
-                        },
-                        icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
-                        label: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+                          ),
+                          if (isActive)
+                            Chip(
+                              label: const Text('ACTIVE',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white)),
+                              backgroundColor:
+                                  Theme.of(context).colorScheme.primary,
+                              padding: EdgeInsets.zero,
+                            )
+                          else
+                            OutlinedButton(
+                              onPressed: () async {
+                                await _personaService
+                                    .setActivePersona(persona.id);
+                                setState(() => _activePersonaId = persona.id);
+                              },
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: const Text('Activate'),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          ...previewSkillNames.map((n) => Chip(
+                                avatar: const Icon(Icons.bolt_rounded, size: 13),
+                                label: Text(n,
+                                    style: const TextStyle(fontSize: 11)),
+                                visualDensity: VisualDensity.compact,
+                              )),
+                          if (extraCount > 0)
+                            Chip(
+                              label: Text('+$extraCount more',
+                                  style: const TextStyle(fontSize: 11)),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          if (persona.temperatureOverride != null)
+                            Chip(
+                              avatar:
+                                  const Icon(Icons.thermostat_rounded, size: 13),
+                              label: Text(
+                                'Temp ${persona.temperatureOverride!.toStringAsFixed(1)}',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          if (persona.isDefault)
+                            const Chip(
+                              label: Text('Default',
+                                  style: TextStyle(fontSize: 11)),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                        ],
+                      ),
+                      if (draftPersona != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Colors.amber.withOpacity(0.4)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.science_rounded,
+                                  size: 16, color: Colors.amber),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'AI Enhanced draft waiting for review',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              FilledButton.tonal(
+                                style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact),
+                                onPressed: () =>
+                                    _evaluateDraftPersona(draftPersona),
+                                child: const Text('Evaluate & Switch',
+                                    style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const Divider(height: 22),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 4,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () => _openAiComposer(
+                              entityType: AiComposerEntityType.persona,
+                              mode: AiComposerMode.enhance,
+                              targetPersona: persona,
+                            ),
+                            icon:
+                                const Icon(Icons.auto_awesome_rounded, size: 16),
+                            label: const Text('Enhance with AI'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => _openTransferHub(
+                              tabIndex: 0,
+                              personaIds: {persona.id},
+                            ),
+                            icon: const Icon(Icons.ios_share_rounded, size: 16),
+                            label: const Text('Export'),
+                          ),
+                          if (persona.hasRollback)
+                            TextButton.icon(
+                              onPressed: () => _confirmRollbackPersona(persona),
+                              icon: const Icon(Icons.history_rounded, size: 16),
+                              label: const Text('Rollback'),
+                            ),
+                          TextButton.icon(
+                            onPressed: () => _openPersonaEditor(persona),
+                            icon: const Icon(Icons.edit_rounded, size: 16),
+                            label: const Text('Edit'),
+                          ),
+                          if (!persona.isDefault && _personas.length > 1)
+                            TextButton.icon(
+                              onPressed: () => _confirmDeletePersona(persona),
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 16, color: Colors.redAccent),
+                              label: const Text('Delete',
+                                  style: TextStyle(color: Colors.redAccent)),
+                            ),
+                        ],
                       ),
                     ],
-                  ],
+                  ),
                 ),
-              ],
-            ),
+              );
+            },
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 
   // --- TAB 2: SKILLS ---
   Widget _buildSkillsTab() {
-    final categories = ['All', ...{..._skills.map((s) => s.category)}];
-    final filteredSkills = _selectedCategory == 'All'
-        ? _skills
-        : _skills.where((s) => s.category == _selectedCategory).toList();
+    final categories = [
+      'All',
+      ...{..._skills.map((s) => s.category)},
+      if (_draftSkills.isNotEmpty) 'Has Draft',
+    ];
+    final query = _skillSearchCtrl.text.trim().toLowerCase();
+
+    final filteredSkills = _skills.where((s) {
+      final hasDraft = _draftSkills.any((d) => d.draftOfSkillId == s.id);
+      if (_selectedCategory == 'Has Draft') {
+        if (!hasDraft) return false;
+      } else if (_selectedCategory != 'All' &&
+          s.category != _selectedCategory) {
+        return false;
+      }
+      if (query.isEmpty) return true;
+      return s.name.toLowerCase().contains(query) ||
+          s.description.toLowerCase().contains(query) ||
+          s.triggerKeywords.any((k) => k.toLowerCase().contains(query));
+    }).toList();
 
     return Column(
       children: [
-        // Category Filter Chips
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: TextField(
+            controller: _skillSearchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              hintText: 'Search skills, descriptions, or triggers...',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
             children: categories
                 .map((cat) => Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: FilterChip(
-                        label: Text(cat),
+                        label: Text(cat, style: const TextStyle(fontSize: 12)),
                         selected: _selectedCategory == cat,
                         onSelected: (selected) {
                           if (selected) setState(() => _selectedCategory = cat);
@@ -653,30 +1028,76 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                 .toList(),
           ),
         ),
-
-        // Skills List
         Expanded(
           child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 140),
             itemCount: filteredSkills.length,
             itemBuilder: (context, index) {
               final skill = filteredSkills[index];
+              final draftSkill = _draftSkills.cast<CustomSkill?>().firstWhere(
+                    (d) => d?.draftOfSkillId == skill.id,
+                    orElse: () => null,
+                  );
+              final hasConfirmation =
+                  skill.steps.any((st) => st.requiresConfirmation);
+              final subSkillCount = skill.referencedSkillIds.length;
 
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: draftSkill != null
+                        ? Colors.amber.withOpacity(0.6)
+                        : Colors.transparent,
+                    width: 1.4,
+                  ),
+                ),
                 child: ExpansionTile(
                   leading: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary.withOpacity(0.12),
+                      color: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withOpacity(0.12),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(_getIconData(skill.icon), color: Theme.of(context).colorScheme.primary, size: 20),
+                    child: Icon(_getIconData(skill.icon),
+                        color: Theme.of(context).colorScheme.primary, size: 20),
                   ),
-                  title: Text(skill.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(skill.name,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14.5)),
+                      ),
+                      if (hasConfirmation)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 4),
+                          child: Icon(Icons.shield_rounded,
+                              size: 15, color: Colors.amber),
+                        ),
+                      if (draftSkill != null)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text('DRAFT',
+                              style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.amber)),
+                        ),
+                    ],
+                  ),
                   subtitle: Text(
-                    '${skill.category} • ${skill.steps.length} Steps • ${skill.parameters.length} Vars',
+                    '${skill.category} • ${skill.steps.length} Steps • ${skill.parameters.length} Vars${subSkillCount > 0 ? ' • Reuses $subSkillCount' : ''}',
                     style: const TextStyle(fontSize: 11.5),
                   ),
                   trailing: Switch(
@@ -692,54 +1113,133 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(skill.description, style: const TextStyle(fontSize: 12.5, color: Colors.grey)),
+                          Text(skill.description,
+                              style: const TextStyle(
+                                  fontSize: 12.5, color: Colors.grey)),
+                          if (skill.parameters.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: skill.parameters
+                                  .map((p) => Chip(
+                                        label: Text('{${p.name}}',
+                                            style: const TextStyle(
+                                                fontFamily: 'monospace',
+                                                fontSize: 10.5)),
+                                        visualDensity: VisualDensity.compact,
+                                      ))
+                                  .toList(),
+                            ),
+                          ],
+                          if (draftSkill != null) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.science_rounded,
+                                      size: 16, color: Colors.amber),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'AI Enhanced copy ready to evaluate',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  FilledButton.tonal(
+                                    style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact),
+                                    onPressed: () =>
+                                        _evaluateDraftSkill(draftSkill),
+                                    child: const Text('Evaluate & Switch',
+                                        style: TextStyle(fontSize: 11.5)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 12),
-                          const Text('Recipe SOP Steps:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                          const Text('Recipe SOP Steps:',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 12)),
                           const SizedBox(height: 6),
                           ...skill.steps.asMap().entries.map((entry) => Padding(
                                 padding: const EdgeInsets.only(bottom: 4),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text('${entry.key + 1}. ', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                                    Text('${entry.key + 1}. ',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12)),
                                     Expanded(
                                       child: Text(
-                                        entry.value.instruction,
+                                        entry.value.isComposableReference
+                                            ? '${entry.value.instruction} [Reuses: ${entry.value.referencedSkillId}]'
+                                            : entry.value.instruction,
                                         style: const TextStyle(fontSize: 12),
                                       ),
                                     ),
                                     if (entry.value.requiresConfirmation)
-                                      const Icon(Icons.shield_rounded, size: 14, color: Colors.amber),
+                                      const Icon(Icons.shield_rounded,
+                                          size: 14, color: Colors.amber),
                                   ],
                                 ),
                               )),
                           const SizedBox(height: 12),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 4,
                             children: [
                               TextButton.icon(
-                                onPressed: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => SkillEditorScreen(skillToEdit: skill),
-                                    ),
-                                  ).then((_) => _loadData());
-                                },
+                                onPressed: () => _openAiComposer(
+                                  entityType: AiComposerEntityType.skill,
+                                  mode: AiComposerMode.enhance,
+                                  targetSkill: skill,
+                                ),
+                                icon: const Icon(Icons.auto_awesome_rounded,
+                                    size: 16),
+                                label: const Text('Enhance with AI'),
+                              ),
+                              TextButton.icon(
+                                onPressed: () => _openTransferHub(
+                                  tabIndex: 0,
+                                  skillIds: {skill.id},
+                                ),
+                                icon: const Icon(Icons.ios_share_rounded,
+                                    size: 16),
+                                label: const Text('Export'),
+                              ),
+                              if (skill.hasRollback)
+                                TextButton.icon(
+                                  onPressed: () =>
+                                      _confirmRollbackSkill(skill),
+                                  icon: const Icon(Icons.history_rounded,
+                                      size: 16),
+                                  label: const Text('Rollback'),
+                                ),
+                              TextButton.icon(
+                                onPressed: () => _openSkillEditor(skill),
                                 icon: const Icon(Icons.edit_rounded, size: 16),
                                 label: const Text('Edit Recipe'),
                               ),
-                              if (!skill.isSystemTemplate) ...[
-                                const SizedBox(width: 8),
+                              if (!skill.isSystemTemplate)
                                 TextButton.icon(
-                                  onPressed: () async {
-                                    await _skillService.deleteSkill(skill.id);
-                                    await _loadData();
-                                  },
-                                  icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
-                                  label: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+                                  onPressed: () => _confirmDeleteSkill(skill),
+                                  icon: const Icon(Icons.delete_outline_rounded,
+                                      size: 16, color: Colors.redAccent),
+                                  label: const Text('Delete',
+                                      style:
+                                          TextStyle(color: Colors.redAccent)),
                                 ),
-                              ],
                             ],
                           ),
                         ],
@@ -755,26 +1255,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     );
   }
 
-  void _showRoutineExportDialog() {
-    _showCatalogExportDialog(
-      title: 'Export Routines Catalog',
-      defaultFileName: 'privateagent_routines_${DateTime.now().millisecondsSinceEpoch}.json',
-      jsonStr: _routineService.exportCatalogJson(),
-    );
-  }
-
-  void _showRoutineImportDialog() {
-    _showCatalogImportDialog(
-      title: 'Import Routines from JSON',
-      hintText: 'Paste routines JSON array here...',
-      onImport: (content) async {
-        final count = await _routineService.importCatalogJson(content.trim());
-        await _schedulerService.syncAllSchedules();
-        return count;
-      },
-    );
-  }
-
+  // --- TAB 3: ROUTINES (Visually Aligned) ---
   Widget _buildRoutinesTab() {
     if (_routines.isEmpty) {
       return Center(
@@ -813,7 +1294,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
       itemCount: _routines.length,
       itemBuilder: (context, index) {
         final routine = _routines[index];
@@ -953,8 +1434,9 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                   ],
                 ),
                 const Divider(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 6,
                   children: [
                     OutlinedButton.icon(
                       onPressed: isTriggering
@@ -991,7 +1473,14 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                           : const Icon(Icons.play_arrow_rounded, size: 16),
                       label: Text(isTriggering ? 'Running...' : 'Run Now'),
                     ),
-                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: () => _openTransferHub(
+                        tabIndex: 0,
+                        routineIds: {routine.id},
+                      ),
+                      icon: const Icon(Icons.ios_share_rounded, size: 16),
+                      label: const Text('Export'),
+                    ),
                     TextButton.icon(
                       onPressed: () {
                         Navigator.push(
@@ -1005,7 +1494,6 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       icon: const Icon(Icons.edit_rounded, size: 16),
                       label: const Text('Edit'),
                     ),
-                    const SizedBox(width: 8),
                     IconButton(
                       icon: const Icon(Icons.delete_outline_rounded,
                           size: 18, color: Colors.redAccent),

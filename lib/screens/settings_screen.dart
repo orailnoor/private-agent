@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
@@ -15,6 +14,7 @@ import 'task_history_screen.dart';
 import 'skills_personas_screen.dart';
 import 'skill_editor_screen.dart';
 import 'persona_editor_screen.dart';
+import 'transfer_hub_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import '../config/feature_flags.dart';
@@ -1547,7 +1547,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) => PersonaEditorScreen(
-                                          personaToEdit: activePersona),
+                                        personaToEdit: activePersona,
+                                        aiService: widget.aiService,
+                                      ),
                                     ),
                                   );
                                   _initPersonasAndSkills();
@@ -1705,8 +1707,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) =>
-                          const SkillsPersonasScreen(initialTabIndex: 0),
+                      builder: (_) => SkillsPersonasScreen(
+                        initialTabIndex: 0,
+                        aiService: widget.aiService,
+                      ),
                     ),
                   );
                   _initPersonasAndSkills();
@@ -1722,8 +1726,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) =>
-                          const SkillsPersonasScreen(initialTabIndex: 1),
+                      builder: (_) => SkillsPersonasScreen(
+                        initialTabIndex: 1,
+                        aiService: widget.aiService,
+                      ),
                     ),
                   );
                   _initPersonasAndSkills();
@@ -1743,7 +1749,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                   final result = await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const SkillEditorScreen(),
+                      builder: (_) =>
+                          SkillEditorScreen(aiService: widget.aiService),
                     ),
                   );
                   if (result == true) {
@@ -1761,7 +1768,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                   final result = await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const PersonaEditorScreen(),
+                      builder: (_) =>
+                          PersonaEditorScreen(aiService: widget.aiService),
                     ),
                   );
                   if (result == true) {
@@ -1776,31 +1784,35 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         const SizedBox(height: 8),
 
-        // 5. JSON Import / Export & Reset Actions
+        // 5. Unified Bundle Transfer & Reset Actions
         ListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,
-          leading: const Icon(Icons.code_rounded, size: 20),
-          title: const Text('Manage via JSON & Backup'),
-          subtitle: const Text('Import or export skills & personas configs'),
+          leading: const Icon(Icons.import_export_rounded, size: 20),
+          title: const Text('Import / Export Bundle'),
+          subtitle: const Text('Backup, share, or selectively import skills, personas & routines'),
           trailing: PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert_rounded),
-            tooltip: 'JSON Actions',
+            tooltip: 'Bundle & Reset Actions',
             onSelected: (value) async {
               switch (value) {
-                case 'export_skills':
-                  _showSettingsExportDialog(
-                      'Custom Skills', _customSkillService.exportSkillsJson());
+                case 'export_bundle':
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const TransferHubScreen(initialTabIndex: 0),
+                    ),
+                  );
+                  _initPersonasAndSkills();
                   break;
-                case 'import_skills':
-                  _showSettingsImportSkillsDialog();
-                  break;
-                case 'export_personas':
-                  _showSettingsExportDialog(
-                      'Agent Personas', _personaService.exportPersonasJson());
-                  break;
-                case 'import_personas':
-                  _showSettingsImportPersonasDialog();
+                case 'import_bundle':
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const TransferHubScreen(initialTabIndex: 1),
+                    ),
+                  );
+                  _initPersonasAndSkills();
                   break;
                 case 'reset_defaults':
                   _confirmResetDefaults();
@@ -1809,43 +1821,22 @@ class _SettingsScreenState extends State<SettingsScreen>
             },
             itemBuilder: (ctx) => [
               const PopupMenuItem(
-                value: 'export_skills',
+                value: 'export_bundle',
                 child: Row(
                   children: [
-                    Icon(Icons.file_download_outlined, size: 18),
+                    Icon(Icons.upload_file_rounded, size: 18),
                     SizedBox(width: 8),
-                    Text('Export Skills (JSON)'),
+                    Text('Export Bundle...'),
                   ],
                 ),
               ),
               const PopupMenuItem(
-                value: 'import_skills',
+                value: 'import_bundle',
                 child: Row(
                   children: [
-                    Icon(Icons.file_upload_outlined, size: 18),
+                    Icon(Icons.download_for_offline_rounded, size: 18),
                     SizedBox(width: 8),
-                    Text('Import Skills (JSON)'),
-                  ],
-                ),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'export_personas',
-                child: Row(
-                  children: [
-                    Icon(Icons.download_rounded, size: 18),
-                    SizedBox(width: 8),
-                    Text('Export Personas (JSON)'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'import_personas',
-                child: Row(
-                  children: [
-                    Icon(Icons.upload_rounded, size: 18),
-                    SizedBox(width: 8),
-                    Text('Import Personas (JSON)'),
+                    Text('Import Bundle...'),
                   ],
                 ),
               ),
@@ -1866,126 +1857,6 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ],
-    );
-  }
-
-  void _showSettingsExportDialog(String title, String jsonStr) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Export $title (JSON)'),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 300,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              jsonStr,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: jsonStr));
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('$title JSON copied to clipboard!')),
-              );
-            },
-            icon: const Icon(Icons.copy_rounded, size: 16),
-            label: const Text('Copy JSON'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showSettingsImportSkillsDialog() {
-    final inputCtrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Import Skills from JSON'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: TextField(
-            controller: inputCtrl,
-            maxLines: 8,
-            decoration: const InputDecoration(
-              hintText: 'Paste skills JSON array here...',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final count = await _customSkillService
-                  .importSkillsJson(inputCtrl.text.trim());
-              Navigator.pop(ctx);
-              await _initPersonasAndSkills();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                      content: Text('Successfully imported $count skills!')),
-                );
-              }
-            },
-            child: const Text('Import'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showSettingsImportPersonasDialog() {
-    final inputCtrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Import Personas from JSON'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: TextField(
-            controller: inputCtrl,
-            maxLines: 8,
-            decoration: const InputDecoration(
-              hintText: 'Paste personas JSON array here...',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final count = await _personaService
-                  .importPersonasJson(inputCtrl.text.trim());
-              Navigator.pop(ctx);
-              await _initPersonasAndSkills();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                      content: Text('Successfully imported $count personas!')),
-                );
-              }
-            },
-            child: const Text('Import'),
-          ),
-        ],
-      ),
     );
   }
 

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class AgentPersona {
   final String id;
   final String name; // e.g. "Personal Assistant", "Finance Agent"
@@ -9,6 +7,9 @@ class AgentPersona {
   final List<String> assignedSkillIds; // Subset of custom skill IDs scoped to this persona
   final bool isDefault;
   final double? temperatureOverride;
+  final String? draftOfPersonaId; // Non-null when stored as an isolated AI candidate copy
+  final String? enhancementRationale; // Summary of AI audit/improvements
+  final Map<String, dynamic>? previousVersionSnapshot; // One-step rollback backup
 
   AgentPersona({
     required this.id,
@@ -19,29 +20,58 @@ class AgentPersona {
     this.assignedSkillIds = const [],
     this.isDefault = false,
     this.temperatureOverride,
+    this.draftOfPersonaId,
+    this.enhancementRationale,
+    this.previousVersionSnapshot,
   });
 
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'name': name,
-    'description': description,
-    'avatar_icon': avatarIcon,
-    'system_prompt_modifier': systemPromptModifier,
-    'assigned_skill_ids': assignedSkillIds,
-    'is_default': isDefault,
-    'temperature_override': temperatureOverride,
-  };
+  bool get isDraft =>
+      draftOfPersonaId != null && draftOfPersonaId!.trim().isNotEmpty;
+  bool get hasRollback => previousVersionSnapshot != null;
 
-  factory AgentPersona.fromJson(Map<String, dynamic> json) => AgentPersona(
-    id: json['id'] as String,
-    name: json['name'] as String? ?? 'Agent',
-    description: json['description'] as String? ?? '',
-    avatarIcon: json['avatar_icon'] as String? ?? 'smart_toy',
-    systemPromptModifier: json['system_prompt_modifier'] as String? ?? '',
-    assignedSkillIds: List<String>.from(json['assigned_skill_ids'] ?? []),
-    isDefault: json['is_default'] as bool? ?? false,
-    temperatureOverride: (json['temperature_override'] as num?)?.toDouble(),
-  );
+  Map<String, dynamic> toJson({bool includeSnapshot = true}) => {
+        'id': id,
+        'name': name,
+        'description': description,
+        'avatar_icon': avatarIcon,
+        'system_prompt_modifier': systemPromptModifier,
+        'assigned_skill_ids': assignedSkillIds,
+        'is_default': isDefault,
+        'temperature_override': temperatureOverride,
+        if (draftOfPersonaId != null && draftOfPersonaId!.trim().isNotEmpty)
+          'draft_of_persona_id': draftOfPersonaId,
+        if (enhancementRationale != null &&
+            enhancementRationale!.trim().isNotEmpty)
+          'enhancement_rationale': enhancementRationale,
+        if (includeSnapshot && previousVersionSnapshot != null)
+          'previous_version_snapshot': previousVersionSnapshot,
+      };
+
+  factory AgentPersona.fromJson(Map<String, dynamic> json) {
+    final rawDraftOf = json['draft_of_persona_id'] as String?;
+    final rawRationale = json['enhancement_rationale'] as String?;
+    final rawSnapshot = json['previous_version_snapshot'];
+
+    return AgentPersona(
+      id: json['id'] as String,
+      name: json['name'] as String? ?? 'Agent',
+      description: json['description'] as String? ?? '',
+      avatarIcon: json['avatar_icon'] as String? ?? 'smart_toy',
+      systemPromptModifier: json['system_prompt_modifier'] as String? ?? '',
+      assignedSkillIds: List<String>.from(json['assigned_skill_ids'] ?? []),
+      isDefault: json['is_default'] as bool? ?? false,
+      temperatureOverride: (json['temperature_override'] as num?)?.toDouble(),
+      draftOfPersonaId:
+          rawDraftOf != null && rawDraftOf.trim().isNotEmpty ? rawDraftOf : null,
+      enhancementRationale:
+          rawRationale != null && rawRationale.trim().isNotEmpty
+              ? rawRationale
+              : null,
+      previousVersionSnapshot: rawSnapshot is Map
+          ? Map<String, dynamic>.from(rawSnapshot)
+          : null,
+    );
+  }
 
   AgentPersona copyWith({
     String? id,
@@ -52,6 +82,13 @@ class AgentPersona {
     List<String>? assignedSkillIds,
     bool? isDefault,
     double? temperatureOverride,
+    bool clearTemperatureOverride = false,
+    String? draftOfPersonaId,
+    bool clearDraftOfPersonaId = false,
+    String? enhancementRationale,
+    bool clearEnhancementRationale = false,
+    Map<String, dynamic>? previousVersionSnapshot,
+    bool clearPreviousVersionSnapshot = false,
   }) {
     return AgentPersona(
       id: id ?? this.id,
@@ -61,7 +98,18 @@ class AgentPersona {
       systemPromptModifier: systemPromptModifier ?? this.systemPromptModifier,
       assignedSkillIds: assignedSkillIds ?? this.assignedSkillIds,
       isDefault: isDefault ?? this.isDefault,
-      temperatureOverride: temperatureOverride ?? this.temperatureOverride,
+      temperatureOverride: clearTemperatureOverride
+          ? null
+          : (temperatureOverride ?? this.temperatureOverride),
+      draftOfPersonaId: clearDraftOfPersonaId
+          ? null
+          : (draftOfPersonaId ?? this.draftOfPersonaId),
+      enhancementRationale: clearEnhancementRationale
+          ? null
+          : (enhancementRationale ?? this.enhancementRationale),
+      previousVersionSnapshot: clearPreviousVersionSnapshot
+          ? null
+          : (previousVersionSnapshot ?? this.previousVersionSnapshot),
     );
   }
 }

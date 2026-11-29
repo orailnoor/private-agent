@@ -48,6 +48,37 @@ class AiService {
         .toList(growable: false);
   }
 
+  /// Strips <think> blocks, extracts fenced or outermost JSON object, and
+  /// attempts balanced-brace repair if truncated.
+  static String extractJsonObject(String rawText) {
+    final cleaned = rawText
+        .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
+        .trim();
+
+    final fencedMatch =
+        RegExp(r'```(?:json)?\s*(\{[\s\S]*\})\s*```').firstMatch(cleaned);
+    var jsonStr = fencedMatch != null ? fencedMatch.group(1)!.trim() : cleaned;
+
+    if (fencedMatch == null) {
+      final startIdx = cleaned.indexOf('{');
+      final endIdx = cleaned.lastIndexOf('}');
+      if (startIdx != -1 && endIdx > startIdx) {
+        jsonStr = cleaned.substring(startIdx, endIdx + 1).trim();
+      } else if (startIdx != -1) {
+        jsonStr = cleaned.substring(startIdx).trim();
+      }
+    }
+
+    // Attempt minor brace repair if truncated at the tail
+    final openBraces = '{'.allMatches(jsonStr).length;
+    final closeBraces = '}'.allMatches(jsonStr).length;
+    if (openBraces > closeBraces && openBraces - closeBraces <= 2) {
+      jsonStr += '}' * (openBraces - closeBraces);
+    }
+
+    return jsonStr;
+  }
+
   String? _apiKey;
   String _baseUrl = _defaultBaseUrl;
   String _model = _defaultModel;
@@ -197,6 +228,28 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     return _maxTokens;
   }
 
+  int _resolveMaxTokens(int? minMaxTokens) {
+    final base = _effectiveMaxTokens;
+    if (minMaxTokens != null && minMaxTokens > base) {
+      return minMaxTokens;
+    }
+    return base;
+  }
+
+  String _composeSystemPrompt(String basePrompt, String? appendix) {
+    if (appendix == null || appendix.trim().isEmpty) return basePrompt;
+    return '$basePrompt\n\nACTIVE PERSONA INSTRUCTIONS:\n${appendix.trim()}';
+  }
+
+  String _resolveCompletionsUrl() {
+    if (_baseUrl.endsWith('/chat/completions')) {
+      return _baseUrl;
+    }
+    return _baseUrl.endsWith('/')
+        ? '${_baseUrl}chat/completions'
+        : '$_baseUrl/chat/completions';
+  }
+
   void clearHistory() {
     _conversationHistory.clear();
   }
@@ -209,42 +262,35 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   }
 
   /// Send a message to the AI and get a response.
-  Future<String> sendMessage(String message, {bool isAgentMode = true}) async {
+  Future<String> sendMessage(
+    String message, {
+    bool isAgentMode = true,
+    String? systemPromptAppendix,
+    double? temperatureOverride,
+  }) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
-    // Add ONLY the text to the persistent conversation history to save tokens.
     _conversationHistory.add({'role': 'user', 'content': message});
 
-    // Keep conversation history manageable (last 20 messages)
     if (_conversationHistory.length > 20) {
       _conversationHistory.removeRange(0, _conversationHistory.length - 20);
     }
 
     try {
-      // Build the prompt including system instructions
-      final systemPrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      final basePrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      final systemPrompt = _composeSystemPrompt(basePrompt, systemPromptAppendix);
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
         ..._conversationHistory,
       ];
 
-      String requestUrl = _baseUrl;
-      if (requestUrl.endsWith('/chat/completions')) {
-        requestUrl = requestUrl; // User already included it
-      } else {
-        if (requestUrl.endsWith('/')) {
-          requestUrl = '${requestUrl}chat/completions';
-        } else {
-          requestUrl = '$requestUrl/chat/completions';
-        }
-      }
-
+      final requestUrl = _resolveCompletionsUrl();
       final requestBody = jsonEncode({
         'model': _model,
         'messages': messages,
-        'temperature': _temperature,
+        'temperature': temperatureOverride ?? _temperature,
         'max_tokens': _effectiveMaxTokens,
       });
 
@@ -300,9 +346,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
               errorMessage = decoded['error'];
             }
           }
-        } catch (_) {
-          // ignore parsing errors, use raw body
-        }
+        } catch (_) {}
         throw Exception('API error (${response.statusCode}): $errorMessage');
       }
 
@@ -314,7 +358,6 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       String assistantMessage =
           data['choices'][0]['message']['content'] as String;
 
-      // Strip <think> blocks commonly produced by reasoning models
       assistantMessage = assistantMessage
           .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
           .trim();
@@ -341,6 +384,8 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   Stream<String> sendMessageStream(
     String message, {
     bool isAgentMode = true,
+    String? systemPromptAppendix,
+    double? temperatureOverride,
   }) async* {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
@@ -353,23 +398,14 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
 
     try {
-      final systemPrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      final basePrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      final systemPrompt = _composeSystemPrompt(basePrompt, systemPromptAppendix);
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
         ..._conversationHistory,
       ];
 
-      String requestUrl = _baseUrl;
-      if (requestUrl.endsWith('/chat/completions')) {
-        requestUrl = requestUrl;
-      } else {
-        if (requestUrl.endsWith('/')) {
-          requestUrl = '${requestUrl}chat/completions';
-        } else {
-          requestUrl = '$requestUrl/chat/completions';
-        }
-      }
-
+      final requestUrl = _resolveCompletionsUrl();
       final client = http.Client();
       final request = http.Request('POST', Uri.parse(requestUrl));
       request.headers.addAll({
@@ -382,7 +418,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       request.body = jsonEncode({
         'model': _model,
         'messages': messages,
-        'temperature': _temperature,
+        'temperature': temperatureOverride ?? _temperature,
         'max_tokens': _effectiveMaxTokens,
         'stream': true,
       });
@@ -411,7 +447,6 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       final accumulatedContent = StringBuffer();
       bool inThinkBlock = false;
 
-      // Listen to response stream
       final lineStream = response.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter());
@@ -436,17 +471,14 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                   final content = rawContent;
                   accumulatedContent.write(content);
 
-                  // Handle <think> block stripping on the fly for better stream styling
                   if (content.contains('<think>')) {
                     inThinkBlock = true;
-                    // If there is text before <think>, yield it
                     final parts = content.split('<think>');
                     if (parts[0].isNotEmpty) {
                       yield parts[0];
                     }
                   } else if (content.contains('</think>')) {
                     inThinkBlock = false;
-                    // If there is text after </think>, yield it
                     final parts = content.split('</think>');
                     if (parts.length > 1 && parts[1].isNotEmpty) {
                       yield parts[1];
@@ -458,15 +490,12 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                 if (choice['finish_reason'] != null) break;
               }
             }
-          } catch (_) {
-            // Ignore incomplete chunks
-          }
+          } catch (_) {}
         }
       }
 
       client.close();
 
-      // Clean up final accumulated response and add to history
       String finalResponse = accumulatedContent.toString().trim();
       finalResponse = finalResponse
           .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
@@ -485,9 +514,13 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
   }
 
-  /// Send a task execution message — no conversation history, low temperature, limited tokens.
-  /// This is much faster and cheaper than sendMessage.
-  Future<AiResponse> sendTaskMessage(String systemPrompt, String prompt) async {
+  /// Send a stateless task execution or generation message.
+  Future<AiResponse> sendTaskMessage(
+    String systemPrompt,
+    String prompt, {
+    double? temperatureOverride,
+    int? minMaxTokens,
+  }) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
     }
@@ -503,15 +536,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           {'role': 'user', 'content': prompt},
         ];
 
-        String requestUrl = _baseUrl;
-        if (!requestUrl.endsWith('/chat/completions')) {
-          if (requestUrl.endsWith('/')) {
-            requestUrl = '${requestUrl}chat/completions';
-          } else {
-            requestUrl = '$requestUrl/chat/completions';
-          }
-        }
-
+        final requestUrl = _resolveCompletionsUrl();
         final client = http.Client();
         http.Response response;
         try {
@@ -527,8 +552,8 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                 body: jsonEncode({
                   'model': _model,
                   'messages': messages,
-                  'temperature': _temperature,
-                  'max_tokens': _effectiveMaxTokens,
+                  'temperature': temperatureOverride ?? _temperature,
+                  'max_tokens': _resolveMaxTokens(minMaxTokens),
                 }),
               )
               .timeout(const Duration(seconds: 60));
@@ -547,9 +572,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                 errorMessage = decoded['error'];
               }
             }
-          } catch (_) {
-            // ignore parsing errors, use raw body
-          }
+          } catch (_) {}
           throw Exception('API error (${response.statusCode}): $errorMessage');
         }
 
@@ -559,7 +582,6 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         }
         String content = data['choices'][0]['message']['content'] as String;
 
-        // Strip <think> blocks commonly produced by reasoning models
         content = content
             .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
             .trim();
@@ -591,27 +613,45 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
   }
 
+  /// Sends a task message requesting structured JSON output using a higher token
+  /// ceiling and parses/repairs the returned JSON object.
+  Future<Map<String, dynamic>> sendStructuredJsonRequest({
+    required String systemPrompt,
+    required String prompt,
+    int minMaxTokens = 4096,
+    double? temperatureOverride,
+  }) async {
+    final response = await sendTaskMessage(
+      systemPrompt,
+      prompt,
+      temperatureOverride: temperatureOverride ?? 0.3,
+      minMaxTokens: minMaxTokens,
+    );
+    final jsonStr = extractJsonObject(response.content);
+    final decoded = jsonDecode(jsonStr);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('LLM response did not contain a JSON object.');
+    }
+    return decoded;
+  }
+
   /// Parse the AI response to check if it's an action or plain text
   AgentAction? parseAction(String response) {
-    // Try to parse as JSON action
     try {
       final trimmed = response.trim();
       String jsonStr = trimmed;
 
-      // 1. Extract code block if present anywhere in response
       final codeBlockMatch = RegExp(
         r'```(?:json)?\s*(\{[\s\S]*?\})\s*```',
       ).firstMatch(trimmed);
       if (codeBlockMatch != null) {
         jsonStr = codeBlockMatch.group(1)!.trim();
       } else {
-        // 2. Otherwise locate outermost JSON object
         final startIdx = trimmed.indexOf('{');
         final endIdx = trimmed.lastIndexOf('}');
         if (startIdx != -1 && endIdx > startIdx) {
           jsonStr = trimmed.substring(startIdx, endIdx + 1).trim();
         } else if (startIdx != -1) {
-          // Handle truncated JSON object missing closing brace
           jsonStr = '${trimmed.substring(startIdx).trim()}\n}';
         }
       }
@@ -632,9 +672,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           }
         }
       }
-    } catch (_) {
-      // Not JSON, it's plain text conversation
-    }
+    } catch (_) {}
     return null;
   }
 
@@ -645,7 +683,6 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   ) async {
     try {
       String cleanBaseUrl = baseUrl;
-      // Many providers host it at /models, but some require the base URL without /chat/completions logic
       if (cleanBaseUrl.endsWith('/chat/completions')) {
         cleanBaseUrl = cleanBaseUrl.replaceAll('/chat/completions', '');
       }

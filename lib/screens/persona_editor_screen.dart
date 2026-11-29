@@ -3,13 +3,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/agent_persona.dart';
 import '../models/custom_skill.dart';
+import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/persona_service.dart';
+import '../widgets/ai_composer_sheet.dart';
 
 class PersonaEditorScreen extends StatefulWidget {
   final AgentPersona? personaToEdit;
+  final AiService? aiService;
 
-  const PersonaEditorScreen({super.key, this.personaToEdit});
+  const PersonaEditorScreen({
+    super.key,
+    this.personaToEdit,
+    this.aiService,
+  });
 
   @override
   State<PersonaEditorScreen> createState() => _PersonaEditorScreenState();
@@ -21,6 +28,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   final _formKey = GlobalKey<FormState>();
   final PersonaService _personaService = PersonaService();
   final CustomSkillService _skillService = CustomSkillService();
+  late final AiService _aiService;
 
   // Visual Form Controllers
   late TextEditingController _nameController;
@@ -71,6 +79,7 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   @override
   void initState() {
     super.initState();
+    _aiService = widget.aiService ?? AiService();
     _tabController = TabController(length: 2, vsync: this);
     _tabController.addListener(_handleTabChange);
 
@@ -91,6 +100,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   }
 
   Future<void> _loadSkills() async {
+    if (!_aiService.isConfigured) {
+      await _aiService.init();
+    }
     await _skillService.init();
     setState(() {
       _allSkills = _skillService.getAllSkills(includeDisabled: true);
@@ -98,6 +110,40 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
       if (widget.personaToEdit == null && _assignedSkillIds.isEmpty) {
         _assignedSkillIds = _allSkills.map((s) => s.id).toList();
       }
+    });
+  }
+
+  Future<void> _openAiAssist() async {
+    final current = _buildPersonaFromForm();
+    final hasMeaningfulDraft = _nameController.text.trim().isNotEmpty ||
+        _promptController.text.trim().isNotEmpty;
+
+    final outcome = await AiComposerSheet.show(
+      context,
+      entityType: AiComposerEntityType.persona,
+      mode: hasMeaningfulDraft
+          ? AiComposerMode.enhance
+          : AiComposerMode.create,
+      aiService: _aiService,
+      targetPersona: hasMeaningfulDraft ? current : null,
+      returnResultDirectly: true,
+    );
+    if (outcome?.persona == null || !mounted) return;
+
+    for (final newSkill in outcome!.proposedNewSkills) {
+      await _skillService.saveSkill(newSkill);
+    }
+    await _loadSkills();
+    if (!mounted) return;
+    final generated = outcome.persona!;
+    setState(() {
+      _nameController.text = generated.name;
+      _descController.text = generated.description;
+      _promptController.text = generated.systemPromptModifier;
+      _selectedAvatar = generated.avatarIcon;
+      _assignedSkillIds = List.from(generated.assignedSkillIds);
+      _temperature = generated.temperatureOverride ?? 1.0;
+      _syncVisualToJson();
     });
   }
 
@@ -135,6 +181,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
       assignedSkillIds: _assignedSkillIds,
       isDefault: _isDefault,
       temperatureOverride: _temperature,
+      draftOfPersonaId: widget.personaToEdit?.draftOfPersonaId,
+      enhancementRationale: widget.personaToEdit?.enhancementRationale,
+      previousVersionSnapshot: widget.personaToEdit?.previousVersionSnapshot,
     );
   }
 
@@ -192,7 +241,11 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
     }
 
     final persona = _buildPersonaFromForm();
-    await _personaService.savePersona(persona);
+    if (persona.isDraft) {
+      await _personaService.saveDraft(persona);
+    } else {
+      await _personaService.savePersona(persona);
+    }
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -230,6 +283,11 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.auto_awesome_rounded),
+            tooltip: 'AI Assist',
+            onPressed: _openAiAssist,
+          ),
           IconButton(
             icon: const Icon(Icons.check_rounded),
             tooltip: 'Save Persona',
