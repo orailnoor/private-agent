@@ -1,3 +1,5 @@
+import '../utils/json_helpers.dart';
+
 /// Canonical action type vocabulary shared across SkillEditorScreen,
 /// LlmComposerService, CustomSkillService, and TaskExecutor.
 class SkillActionTypes {
@@ -120,11 +122,11 @@ class SkillParameter {
       };
 
   factory SkillParameter.fromJson(Map<String, dynamic> json) => SkillParameter(
-        name: json['name'] as String? ?? '',
-        description: json['description'] as String? ?? '',
-        type: json['type'] as String? ?? 'string',
-        isRequired: json['is_required'] as bool? ?? true,
-        defaultValue: json['default_value'] as String?,
+        name: JsonHelpers.asString(json['name']) ?? '',
+        description: JsonHelpers.asString(json['description']) ?? '',
+        type: JsonHelpers.asOptionalText(json['type']) ?? 'string',
+        isRequired: JsonHelpers.asBool(json['is_required'], fallback: true),
+        defaultValue: JsonHelpers.asString(json['default_value']),
       );
 
   SkillParameter copyWith({
@@ -185,10 +187,7 @@ class RecipeStep {
       };
 
   factory RecipeStep.fromJson(Map<String, dynamic> json) {
-    final rawRefId = json['referenced_skill_id'] as String?;
-    final refId = rawRefId != null && rawRefId.trim().isNotEmpty
-        ? rawRefId.trim()
-        : null;
+    final refId = JsonHelpers.asOptionalText(json['referenced_skill_id']);
     final rawMappings = json['parameter_mappings'];
     final Map<String, String> mappings = {};
     if (rawMappings is Map) {
@@ -199,18 +198,21 @@ class RecipeStep {
       });
     }
 
-    final rawAction = json['action_type_hint'] as String?;
+    final rawAction = JsonHelpers.asOptionalText(json['action_type_hint']);
     final normalizedAction = SkillActionTypes.normalize(rawAction) ??
         (refId != null ? SkillActionTypes.useSkill : null);
 
     return RecipeStep(
-      stepNumber: json['step_number'] as int? ?? 1,
-      instruction: json['instruction'] as String? ?? '',
-      targetAppPackage: json['target_app_package'] as String?,
-      expectedElementHint: json['expected_element_hint'] as String?,
+      stepNumber: JsonHelpers.asInt(json['step_number'], fallback: 1),
+      instruction: JsonHelpers.asString(json['instruction']) ?? '',
+      targetAppPackage: JsonHelpers.asOptionalText(json['target_app_package']),
+      expectedElementHint:
+          JsonHelpers.asOptionalText(json['expected_element_hint']),
       actionTypeHint: normalizedAction,
-      requiresConfirmation: json['requires_confirmation'] as bool? ?? false,
-      confirmationMessage: json['confirmation_message'] as String?,
+      requiresConfirmation:
+          JsonHelpers.asBool(json['requires_confirmation'], fallback: false),
+      confirmationMessage:
+          JsonHelpers.asOptionalText(json['confirmation_message']),
       referencedSkillId: refId,
       parameterMappings: mappings,
     );
@@ -322,35 +324,42 @@ class CustomSkill {
       };
 
   factory CustomSkill.fromJson(Map<String, dynamic> json) {
-    final rawDraftOf = json['draft_of_skill_id'] as String?;
-    final rawRationale = json['enhancement_rationale'] as String?;
+    final rawDraftOf = JsonHelpers.asOptionalText(json['draft_of_skill_id']);
+    final rawRationale =
+        JsonHelpers.asTextBlock(json['enhancement_rationale']);
     final rawSnapshot = json['previous_version_snapshot'];
+    final createdAtStr = JsonHelpers.asOptionalText(json['created_at']);
+    final updatedAtStr = JsonHelpers.asOptionalText(json['updated_at']);
 
     return CustomSkill(
-      id: json['id'] as String,
-      name: json['name'] as String? ?? 'Untitled Skill',
-      description: json['description'] as String? ?? '',
-      icon: json['icon'] as String? ?? 'star',
-      category: json['category'] as String? ?? 'General',
-      triggerKeywords: List<String>.from(json['trigger_keywords'] ?? []),
-      parameters: (json['parameters'] as List? ?? [])
-          .map((p) => SkillParameter.fromJson(p as Map<String, dynamic>))
+      id: JsonHelpers.asOptionalText(json['id']) ??
+          'skill_${DateTime.now().millisecondsSinceEpoch}',
+      name: JsonHelpers.asOptionalText(json['name']) ?? 'Untitled Skill',
+      description: JsonHelpers.asString(json['description']) ?? '',
+      icon: JsonHelpers.asOptionalText(json['icon']) ?? 'star',
+      category: JsonHelpers.asOptionalText(json['category']) ?? 'General',
+      triggerKeywords: JsonHelpers.asStringList(json['trigger_keywords']),
+      parameters: (json['parameters'] is List
+              ? (json['parameters'] as List)
+              : const [])
+          .whereType<Map>()
+          .map((p) => SkillParameter.fromJson(Map<String, dynamic>.from(p)))
           .toList(),
-      steps: (json['steps'] as List? ?? [])
-          .map((s) => RecipeStep.fromJson(s as Map<String, dynamic>))
+      steps: (json['steps'] is List ? (json['steps'] as List) : const [])
+          .whereType<Map>()
+          .map((s) => RecipeStep.fromJson(Map<String, dynamic>.from(s)))
           .toList(),
-      isEnabled: json['is_enabled'] as bool? ?? true,
-      isSystemTemplate: json['is_system_template'] as bool? ?? false,
-      createdAt: json['created_at'] != null
-          ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
+      isEnabled: JsonHelpers.asBool(json['is_enabled'], fallback: true),
+      isSystemTemplate:
+          JsonHelpers.asBool(json['is_system_template'], fallback: false),
+      createdAt: createdAtStr != null
+          ? DateTime.tryParse(createdAtStr) ?? DateTime.now()
           : DateTime.now(),
-      updatedAt: json['updated_at'] != null
-          ? DateTime.tryParse(json['updated_at'] as String) ?? DateTime.now()
+      updatedAt: updatedAtStr != null
+          ? DateTime.tryParse(updatedAtStr) ?? DateTime.now()
           : DateTime.now(),
-      draftOfSkillId:
-          rawDraftOf != null && rawDraftOf.trim().isNotEmpty ? rawDraftOf : null,
-      enhancementRationale:
-          rawRationale != null && rawRationale.trim().isNotEmpty ? rawRationale : null,
+      draftOfSkillId: rawDraftOf,
+      enhancementRationale: rawRationale,
       previousVersionSnapshot: rawSnapshot is Map
           ? Map<String, dynamic>.from(rawSnapshot)
           : null,

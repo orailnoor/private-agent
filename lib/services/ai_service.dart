@@ -355,8 +355,11 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         throw Exception('Unexpected API response format: $data');
       }
 
+      final choices = data['choices'] as List;
+      final message =
+          choices.isNotEmpty && choices[0] is Map ? (choices[0] as Map)['message'] : null;
       String assistantMessage =
-          data['choices'][0]['message']['content'] as String;
+          message is Map ? (message['content']?.toString() ?? '') : '';
 
       assistantMessage = assistantMessage
           .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
@@ -580,7 +583,14 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         if (data is! Map<String, dynamic> || !data.containsKey('choices')) {
           throw Exception('Unexpected API response format: $data');
         }
-        String content = data['choices'][0]['message']['content'] as String;
+        final choices = data['choices'] as List;
+        if (choices.isEmpty || choices[0] is! Map) {
+          throw Exception('Unexpected API choices format: $data');
+        }
+        final message = (choices[0] as Map)['message'];
+        String content = message is Map
+            ? (message['content']?.toString() ?? '')
+            : '';
 
         content = content
             .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
@@ -593,9 +603,9 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         }
 
         int tokens = 0;
-        if (data.containsKey('usage') &&
-            data['usage']['total_tokens'] != null) {
-          tokens = data['usage']['total_tokens'] as int;
+        final usage = data['usage'];
+        if (usage is Map && usage['total_tokens'] is num) {
+          tokens = (usage['total_tokens'] as num).toInt();
         }
         return AiResponse(content, tokens);
       } catch (e) {
@@ -629,10 +639,10 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     );
     final jsonStr = extractJsonObject(response.content);
     final decoded = jsonDecode(jsonStr);
-    if (decoded is! Map<String, dynamic>) {
+    if (decoded is! Map) {
       throw const FormatException('LLM response did not contain a JSON object.');
     }
-    return decoded;
+    return Map<String, dynamic>.from(decoded);
   }
 
   /// Parse the AI response to check if it's an action or plain text

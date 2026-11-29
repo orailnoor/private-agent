@@ -126,8 +126,12 @@ Which skill should handle this, and what are the extracted parameters?
         temperatureOverride: temperatureOverride ?? 0.2,
       );
 
-      final matchedId = parsed['matched_skill_id'] as String?;
-      final confidence = (parsed['confidence'] as num?)?.toDouble() ?? 0.0;
+      final matchedId = parsed['matched_skill_id'] is bool
+          ? null
+          : parsed['matched_skill_id']?.toString();
+      final confidence = parsed['confidence'] is num
+          ? (parsed['confidence'] as num).toDouble()
+          : (double.tryParse(parsed['confidence']?.toString() ?? '') ?? 0.0);
 
       if (matchedId != null && matchedId != 'null' && confidence >= 0.7) {
         CustomSkill? matchedSkill;
@@ -138,8 +142,9 @@ Which skill should handle this, and what are the extracted parameters?
           }
         }
         if (matchedSkill != null) {
-          final rawParams =
-              parsed['parameters'] as Map<String, dynamic>? ?? {};
+          final rawParams = parsed['parameters'] is Map
+              ? Map<String, dynamic>.from(parsed['parameters'] as Map)
+              : const <String, dynamic>{};
           final Map<String, String> extracted = {};
           rawParams.forEach((k, v) {
             if (v != null) {

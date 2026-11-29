@@ -1,3 +1,5 @@
+import '../utils/json_helpers.dart';
+
 class AgentPersona {
   final String id;
   final String name; // e.g. "Personal Assistant", "Finance Agent"
@@ -48,25 +50,26 @@ class AgentPersona {
       };
 
   factory AgentPersona.fromJson(Map<String, dynamic> json) {
-    final rawDraftOf = json['draft_of_persona_id'] as String?;
-    final rawRationale = json['enhancement_rationale'] as String?;
+    final rawDraftOf = JsonHelpers.asOptionalText(json['draft_of_persona_id']);
+    final rawRationale =
+        JsonHelpers.asTextBlock(json['enhancement_rationale']);
     final rawSnapshot = json['previous_version_snapshot'];
 
     return AgentPersona(
-      id: json['id'] as String,
-      name: json['name'] as String? ?? 'Agent',
-      description: json['description'] as String? ?? '',
-      avatarIcon: json['avatar_icon'] as String? ?? 'smart_toy',
-      systemPromptModifier: json['system_prompt_modifier'] as String? ?? '',
-      assignedSkillIds: List<String>.from(json['assigned_skill_ids'] ?? []),
-      isDefault: json['is_default'] as bool? ?? false,
-      temperatureOverride: (json['temperature_override'] as num?)?.toDouble(),
-      draftOfPersonaId:
-          rawDraftOf != null && rawDraftOf.trim().isNotEmpty ? rawDraftOf : null,
-      enhancementRationale:
-          rawRationale != null && rawRationale.trim().isNotEmpty
-              ? rawRationale
-              : null,
+      id: JsonHelpers.asOptionalText(json['id']) ??
+          'persona_${DateTime.now().millisecondsSinceEpoch}',
+      name: JsonHelpers.asOptionalText(json['name']) ?? 'Agent',
+      description: JsonHelpers.asString(json['description']) ?? '',
+      avatarIcon:
+          JsonHelpers.asOptionalText(json['avatar_icon']) ?? 'smart_toy',
+      systemPromptModifier:
+          JsonHelpers.asString(json['system_prompt_modifier']) ?? '',
+      assignedSkillIds:
+          JsonHelpers.asStringList(json['assigned_skill_ids']),
+      isDefault: JsonHelpers.asBool(json['is_default'], fallback: false),
+      temperatureOverride: JsonHelpers.asDouble(json['temperature_override']),
+      draftOfPersonaId: rawDraftOf,
+      enhancementRationale: rawRationale,
       previousVersionSnapshot: rawSnapshot is Map
           ? Map<String, dynamic>.from(rawSnapshot)
           : null,

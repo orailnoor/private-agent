@@ -418,6 +418,92 @@ void main() {
       );
     });
 
+    test(
+        'enhanceSkill handles loose LLM JSON types (bool default_value, bool optional fields, list rationale)',
+        () async {
+      final fakeAi = FakeAiService((_, __) {
+        return jsonEncode({
+          'skill': {
+            'id': 'whatsapp_send',
+            'name': 'Send WhatsApp Safe',
+            'description': 'Enhanced WhatsApp skill',
+            'category': 'Messaging',
+            'trigger_keywords': ['whatsapp', 'message'],
+            'parameters': [
+              {
+                'name': 'recipient',
+                'description': 'Contact',
+                'type': 'string',
+                'is_required': 'true',
+                'default_value': null,
+              },
+              {
+                'name': 'urgent',
+                'description': 'Whether urgent',
+                'type': 'boolean',
+                'is_required': false,
+                'default_value': false,
+              },
+              {
+                'name': 'retry_count',
+                'description': 'Retries',
+                'type': 'number',
+                'is_required': false,
+                'default_value': 2,
+              },
+            ],
+            'steps': [
+              {
+                'step_number': '1',
+                'instruction': 'Open WhatsApp',
+                'target_app_package': false,
+                'expected_element_hint': false,
+                'action_type_hint': 'open_app',
+                'requires_confirmation': false,
+                'confirmation_message': false,
+                'referenced_skill_id': false,
+              },
+              {
+                'step_number': 2.0,
+                'instruction': 'Send message to {recipient}',
+                'action_type_hint': 'click_text',
+                'requires_confirmation': 'true',
+                'confirmation_message': 'Send to {recipient}?',
+              },
+            ],
+          },
+          'rationale': [
+            'Added urgent and retry_count parameters',
+            'Added confirmation checkpoint on Send',
+          ],
+          'suggested_test_prompts': ['Send WhatsApp to Alice'],
+        });
+      });
+
+      final composer = LlmComposerService(
+        fakeAi,
+        skillService: skillService,
+        personaService: personaService,
+      );
+      final orig = skillService.getSkillById('whatsapp_send')!;
+      final res = await composer.enhanceSkill(
+        orig,
+        includeRecentFailures: false,
+      );
+
+      expect(res.skill.isDraft, isTrue);
+      expect(res.skill.draftOfSkillId, 'whatsapp_send');
+      expect(res.skill.parameters[1].defaultValue, 'false');
+      expect(res.skill.parameters[2].defaultValue, '2');
+      expect(res.skill.steps[0].targetAppPackage, isNull);
+      expect(res.skill.steps[0].expectedElementHint, isNull);
+      expect(res.skill.steps[0].confirmationMessage, isNull);
+      expect(res.skill.steps[0].referencedSkillId, isNull);
+      expect(res.skill.steps[1].stepNumber, 2);
+      expect(res.skill.steps[1].requiresConfirmation, isTrue);
+      expect(res.rationale, contains('Added confirmation checkpoint on Send'));
+    });
+
     test('EvaluationService computes structured diff and simulates dry-run routing',
         () async {
       final fakeAi = FakeAiService((_, __) => jsonEncode({

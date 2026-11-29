@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../utils/json_helpers.dart';
 import 'agent_persona.dart';
 import 'autonomous_routine.dart';
 import 'custom_skill.dart';
@@ -43,7 +44,7 @@ class TransferBundle {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   factory TransferBundle.fromJson(Map<String, dynamic> json) {
-    final schema = json['schema'] as String?;
+    final schema = JsonHelpers.asOptionalText(json['schema']);
     if (schema != currentSchema) {
       throw FormatException(
         'Unsupported bundle schema "${schema ?? 'missing'}". Expected "$currentSchema".',
@@ -71,12 +72,14 @@ class TransferBundle {
           .toList();
     }
 
+    final exportedAtStr = JsonHelpers.asOptionalText(json['exported_at']);
+
     return TransferBundle(
       schema: schema!,
-      exportedAt: json['exported_at'] != null
-          ? DateTime.tryParse(json['exported_at'] as String) ?? DateTime.now()
+      exportedAt: exportedAtStr != null
+          ? DateTime.tryParse(exportedAtStr) ?? DateTime.now()
           : DateTime.now(),
-      appVersion: json['app_version'] as String? ?? '1.0.7',
+      appVersion: JsonHelpers.asOptionalText(json['app_version']) ?? '1.0.7',
       skills: parseList('skills', CustomSkill.fromJson),
       personas: parseList('personas', AgentPersona.fromJson),
       routines: parseList('routines', AutonomousRoutine.fromJson),

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../models/agent_persona.dart';
 import '../models/custom_skill.dart';
+import '../utils/json_helpers.dart';
 import 'ai_service.dart';
 import 'custom_skill_service.dart';
 import 'persona_service.dart';
@@ -27,11 +28,15 @@ class DuplicateWarning {
     required String defaultEntityType,
   }) {
     return DuplicateWarning(
-      entityType: json['entity_type'] as String? ?? defaultEntityType,
-      existingId: json['existing_id'] as String? ?? '',
-      existingName: json['existing_name'] as String? ?? 'Existing Item',
-      reason: json['reason'] as String? ?? 'Similar capability already exists.',
-      suggestedAction: json['suggested_action'] as String? ?? 'reuse',
+      entityType:
+          JsonHelpers.asOptionalText(json['entity_type']) ?? defaultEntityType,
+      existingId: JsonHelpers.asOptionalText(json['existing_id']) ?? '',
+      existingName:
+          JsonHelpers.asOptionalText(json['existing_name']) ?? 'Existing Item',
+      reason: JsonHelpers.asTextBlock(json['reason']) ??
+          'Similar capability already exists.',
+      suggestedAction:
+          JsonHelpers.asOptionalText(json['suggested_action']) ?? 'reuse',
     );
   }
 }
@@ -406,12 +411,12 @@ Return an improved version of this persona in the standard JSON response format 
     String fallbackCategory = 'General',
     bool isEnabled = true,
   }) {
-    final rawSkill = decoded['skill'] is Map<String, dynamic>
+    final rawSkill = decoded['skill'] is Map
         ? Map<String, dynamic>.from(decoded['skill'] as Map)
         : Map<String, dynamic>.from(decoded);
 
-    final rationale = decoded['rationale'] as String? ??
-        rawSkill['enhancement_rationale'] as String? ??
+    final rationale = JsonHelpers.asTextBlock(decoded['rationale']) ??
+        JsonHelpers.asTextBlock(rawSkill['enhancement_rationale']) ??
         'Generated with AI Composer.';
 
     final skill = _parseNormalizedSkill(
@@ -430,9 +435,7 @@ Return an improved version of this persona in the standard JSON response format 
       excludeId: draftOfSkillId,
     );
 
-    final prompts = (decoded['suggested_test_prompts'] as List? ?? const [])
-        .map((e) => e.toString().trim())
-        .where((e) => e.isNotEmpty)
+    final prompts = JsonHelpers.asStringList(decoded['suggested_test_prompts'])
         .take(4)
         .toList();
 
@@ -451,12 +454,12 @@ Return an improved version of this persona in the standard JSON response format 
     String? draftOfPersonaId,
     String fallbackAvatar = 'smart_toy',
   }) {
-    final rawPersona = decoded['persona'] is Map<String, dynamic>
+    final rawPersona = decoded['persona'] is Map
         ? Map<String, dynamic>.from(decoded['persona'] as Map)
         : Map<String, dynamic>.from(decoded);
 
-    final rationale = decoded['rationale'] as String? ??
-        rawPersona['enhancement_rationale'] as String? ??
+    final rationale = JsonHelpers.asTextBlock(decoded['rationale']) ??
+        JsonHelpers.asTextBlock(rawPersona['enhancement_rationale']) ??
         'Generated with AI Composer.';
 
     final knownSkillIds = _skillService
@@ -464,16 +467,20 @@ Return an improved version of this persona in the standard JSON response format 
         .map((s) => s.id)
         .toSet();
 
-    final rawProposed = decoded['proposed_new_skills'] as List? ?? const [];
+    final rawProposed = decoded['proposed_new_skills'] is List
+        ? decoded['proposed_new_skills'] as List
+        : const [];
     final proposedSkills = <CustomSkill>[];
     for (int i = 0; i < rawProposed.length; i++) {
       final item = rawProposed[i];
-      if (item is Map<String, dynamic>) {
+      if (item is Map) {
+        final itemMap = Map<String, dynamic>.from(item);
         final parsed = _parseNormalizedSkill(
-          item,
+          itemMap,
           forcedId: _sanitizeId(
-            item['id'] as String?,
-            fallbackPrefix: 'skill_ai_${DateTime.now().millisecondsSinceEpoch}_$i',
+            JsonHelpers.asOptionalText(itemMap['id']),
+            fallbackPrefix:
+                'skill_ai_${DateTime.now().millisecondsSinceEpoch}_$i',
           ),
         );
         // Avoid duplicating an already-present skill ID
@@ -489,35 +496,34 @@ Return an improved version of this persona in the standard JSON response format 
     };
 
     final rawAssigned =
-        List<String>.from(rawPersona['assigned_skill_ids'] ?? const []);
+        JsonHelpers.asStringList(rawPersona['assigned_skill_ids']);
     final filteredAssigned = rawAssigned
         .where((id) => validSkillPool.contains(id))
         .toSet()
         .toList();
 
-    final avatar = rawPersona['avatar_icon'] as String? ?? fallbackAvatar;
+    final avatar =
+        JsonHelpers.asOptionalText(rawPersona['avatar_icon']) ?? fallbackAvatar;
     final cleanAvatar =
         _validPersonaIcons.contains(avatar) ? avatar : fallbackAvatar;
 
-    final rawTemp = (rawPersona['temperature_override'] as num?)?.toDouble();
+    final rawTemp = JsonHelpers.asDouble(rawPersona['temperature_override']);
     final clampedTemp =
         rawTemp != null ? rawTemp.clamp(0.0, 1.5).toDouble() : null;
 
     final id = preserveId ??
         _sanitizeId(
-          rawPersona['id'] as String?,
+          JsonHelpers.asOptionalText(rawPersona['id']),
           fallbackPrefix: 'persona_${DateTime.now().millisecondsSinceEpoch}',
         );
 
     final persona = AgentPersona(
       id: id,
-      name: (rawPersona['name'] as String?)?.trim().isNotEmpty == true
-          ? (rawPersona['name'] as String).trim()
-          : 'AI Persona',
-      description: (rawPersona['description'] as String? ?? '').trim(),
+      name: JsonHelpers.asOptionalText(rawPersona['name']) ?? 'AI Persona',
+      description: JsonHelpers.asString(rawPersona['description'])?.trim() ?? '',
       avatarIcon: cleanAvatar,
       systemPromptModifier:
-          (rawPersona['system_prompt_modifier'] as String? ?? '').trim(),
+          JsonHelpers.asTextBlock(rawPersona['system_prompt_modifier']) ?? '',
       assignedSkillIds: filteredAssigned,
       isDefault: false,
       temperatureOverride: clampedTemp,
@@ -531,9 +537,7 @@ Return an improved version of this persona in the standard JSON response format 
       excludeId: draftOfPersonaId,
     );
 
-    final prompts = (decoded['suggested_test_prompts'] as List? ?? const [])
-        .map((e) => e.toString().trim())
-        .where((e) => e.isNotEmpty)
+    final prompts = JsonHelpers.asStringList(decoded['suggested_test_prompts'])
         .take(4)
         .toList();
 
@@ -557,7 +561,7 @@ Return an improved version of this persona in the standard JSON response format 
   }) {
     final skillId = forcedId ??
         _sanitizeId(
-          raw['id'] as String?,
+          JsonHelpers.asOptionalText(raw['id']),
           fallbackPrefix: 'skill_${DateTime.now().millisecondsSinceEpoch}',
         );
 
@@ -566,17 +570,19 @@ Return an improved version of this persona in the standard JSON response format 
         .map((s) => s.id)
         .toSet();
 
-    final rawIcon = raw['icon'] as String? ?? fallbackIcon;
+    final rawIcon = JsonHelpers.asOptionalText(raw['icon']) ?? fallbackIcon;
     final cleanIcon = _validSkillIcons.contains(rawIcon) ? rawIcon : fallbackIcon;
 
-    final rawParams = raw['parameters'] as List? ?? const [];
+    final rawParams = raw['parameters'] is List
+        ? raw['parameters'] as List
+        : const [];
     final parameters = rawParams
         .whereType<Map>()
         .map((p) => SkillParameter.fromJson(Map<String, dynamic>.from(p)))
         .where((p) => p.name.trim().isNotEmpty)
         .toList();
 
-    final rawSteps = raw['steps'] as List? ?? const [];
+    final rawSteps = raw['steps'] is List ? raw['steps'] as List : const [];
     final steps = <RecipeStep>[];
     for (int i = 0; i < rawSteps.length; i++) {
       final item = rawSteps[i];
@@ -604,20 +610,15 @@ Return an improved version of this persona in the standard JSON response format 
       steps.add(cleanStep);
     }
 
-    final rawCategory = (raw['category'] as String? ?? '').trim();
+    final rawCategory = JsonHelpers.asOptionalText(raw['category']) ?? '';
 
     return CustomSkill(
       id: skillId,
-      name: (raw['name'] as String?)?.trim().isNotEmpty == true
-          ? (raw['name'] as String).trim()
-          : 'AI Skill',
-      description: (raw['description'] as String? ?? '').trim(),
+      name: JsonHelpers.asOptionalText(raw['name']) ?? 'AI Skill',
+      description: JsonHelpers.asString(raw['description'])?.trim() ?? '',
       icon: cleanIcon,
       category: rawCategory.isNotEmpty ? rawCategory : fallbackCategory,
-      triggerKeywords: (raw['trigger_keywords'] as List? ?? const [])
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList(),
+      triggerKeywords: JsonHelpers.asStringList(raw['trigger_keywords']),
       parameters: parameters,
       steps: steps,
       isEnabled: isEnabled,
@@ -670,15 +671,16 @@ Return an improved version of this persona in the standard JSON response format 
       final relevant = <Map<String, dynamic>>[];
 
       for (final entry in history) {
-        final status = (entry['status'] as String? ?? '').toLowerCase();
+        final status =
+            (JsonHelpers.asString(entry['status']) ?? '').toLowerCase();
         if (status == 'success') continue;
 
-        final trace = entry['trace'] as List? ?? const [];
-        final goal = (entry['goal'] as String? ?? '').toLowerCase();
+        final trace = entry['trace'] is List ? entry['trace'] as List : const [];
+        final goal = (JsonHelpers.asString(entry['goal']) ?? '').toLowerCase();
         final matchesTrace = trace.any((t) {
           if (t is Map) {
-            final skillId = t['matched_skill_id'] as String?;
-            final personaId = t['persona_id'] as String?;
+            final skillId = JsonHelpers.asOptionalText(t['matched_skill_id']);
+            final personaId = JsonHelpers.asOptionalText(t['persona_id']);
             if (skillId != null && idSet.contains(skillId)) return true;
             if (personaId != null && idSet.contains(personaId)) return true;
           }
