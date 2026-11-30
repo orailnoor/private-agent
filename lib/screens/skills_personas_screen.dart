@@ -2,14 +2,17 @@ import 'package:flutter/material.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import '../models/custom_skill.dart';
+import '../models/persona_memory.dart';
 import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
+import '../services/persona_memory_service.dart';
 import '../services/persona_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/routine_service.dart';
 import '../widgets/ai_composer_sheet.dart';
 import 'evaluation_workbench_screen.dart';
 import 'persona_editor_screen.dart';
+import 'persona_memory_screen.dart';
 import 'routine_editor_screen.dart';
 import 'skill_editor_screen.dart';
 import 'transfer_hub_screen.dart';
@@ -33,12 +36,14 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   late TabController _tabController;
   final CustomSkillService _skillService = CustomSkillService();
   final PersonaService _personaService = PersonaService();
+  final PersonaMemoryService _memoryService = PersonaMemoryService();
   final RoutineService _routineService = RoutineService();
   final RoutineSchedulerService _schedulerService = RoutineSchedulerService();
   late final AiService _aiService;
 
   List<AgentPersona> _personas = [];
   List<AgentPersona> _draftPersonas = [];
+  Map<String, PersonaMemoryState> _personaMemories = {};
   List<CustomSkill> _skills = [];
   List<CustomSkill> _draftSkills = [];
   List<AutonomousRoutine> _routines = [];
@@ -60,11 +65,16 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
       initialIndex: widget.initialTabIndex,
     );
     _tabController.addListener(_handleTabChange);
+    _memoryService.memoryChangedNotifier.addListener(_handleMemoryChanged);
     _loadData();
   }
 
   void _handleTabChange() {
     if (mounted) setState(() {});
+  }
+
+  void _handleMemoryChanged() {
+    if (mounted) _loadData();
   }
 
   Future<void> _loadData() async {
@@ -74,10 +84,16 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     await _skillService.init();
     await _personaService.init();
     await _routineService.init();
+    final personas = _personaService.getAllPersonas();
+    final memories = <String, PersonaMemoryState>{};
+    for (final p in personas) {
+      memories[p.id] = await _memoryService.loadMemory(p.id);
+    }
     if (!mounted) return;
     setState(() {
-      _personas = _personaService.getAllPersonas();
+      _personas = personas;
       _draftPersonas = _personaService.getDraftPersonas();
+      _personaMemories = memories;
       _skills = _skillService.getAllSkills(includeDisabled: true);
       _draftSkills = _skillService.getDraftSkills();
       _routines = _routineService.getAllRoutines();
@@ -89,6 +105,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   void dispose() {
     _tabController.removeListener(_handleTabChange);
     _tabController.dispose();
+    _memoryService.memoryChangedNotifier.removeListener(_handleMemoryChanged);
     _personaSearchCtrl.dispose();
     _skillSearchCtrl.dispose();
     super.dispose();
@@ -123,6 +140,18 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
       default:
         return Icons.star_rounded;
     }
+  }
+
+  void _openPersonaMemory(AgentPersona persona) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PersonaMemoryScreen(
+          persona: persona,
+          aiService: _aiService,
+        ),
+      ),
+    ).then((_) => _loadData());
   }
 
   void _openPersonaEditor([AgentPersona? personaToEdit]) {
@@ -877,6 +906,29 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                                   style: TextStyle(fontSize: 11)),
                               visualDensity: VisualDensity.compact,
                             ),
+                          Builder(builder: (ctx) {
+                            final mem = _personaMemories[persona.id];
+                            final memLabel = !persona.memoryConfig.enabled
+                                ? 'Memory Off'
+                                : (mem != null && !mem.isEmpty
+                                    ? '${mem.coreFacts.length}F • ${mem.entityProfiles.length}C • ${mem.episodes.length}E'
+                                    : 'Memory Ready');
+                            return ActionChip(
+                              avatar: Icon(
+                                Icons.memory_rounded,
+                                size: 13,
+                                color: persona.memoryConfig.enabled
+                                    ? Theme.of(ctx).colorScheme.primary
+                                    : Colors.grey,
+                              ),
+                              label: Text(
+                                memLabel,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _openPersonaMemory(persona),
+                            );
+                          }),
                         ],
                       ),
                       if (draftPersona != null) ...[
@@ -920,6 +972,11 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                         alignment: WrapAlignment.end,
                         spacing: 4,
                         children: [
+                          TextButton.icon(
+                            onPressed: () => _openPersonaMemory(persona),
+                            icon: const Icon(Icons.memory_rounded, size: 16),
+                            label: const Text('Memory'),
+                          ),
                           TextButton.icon(
                             onPressed: () => _openAiComposer(
                               entityType: AiComposerEntityType.persona,

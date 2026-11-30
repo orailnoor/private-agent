@@ -345,6 +345,7 @@ Apply the requested refinement cleanly and return the updated JSON response.
       decoded,
       preserveId: currentDraft.id,
       draftOfPersonaId: currentDraft.draftOfPersonaId,
+      fallbackMemoryConfig: currentDraft.memoryConfig,
     );
   }
 
@@ -399,6 +400,7 @@ Return an improved version of this persona in the standard JSON response format 
       preserveId: draftId,
       draftOfPersonaId: existingPersona.id,
       fallbackAvatar: existingPersona.avatarIcon,
+      fallbackMemoryConfig: existingPersona.memoryConfig,
     );
   }
 
@@ -453,6 +455,7 @@ Return an improved version of this persona in the standard JSON response format 
     String? preserveId,
     String? draftOfPersonaId,
     String fallbackAvatar = 'smart_toy',
+    PersonaMemoryConfig? fallbackMemoryConfig,
   }) {
     final rawPersona = decoded['persona'] is Map
         ? Map<String, dynamic>.from(decoded['persona'] as Map)
@@ -529,6 +532,7 @@ Return an improved version of this persona in the standard JSON response format 
       temperatureOverride: clampedTemp,
       draftOfPersonaId: draftOfPersonaId,
       enhancementRationale: draftOfPersonaId != null ? rationale : null,
+      memoryConfig: fallbackMemoryConfig ?? const PersonaMemoryConfig(),
     );
 
     final duplicates = _parseDuplicateWarnings(

@@ -16,6 +16,7 @@ import 'settings_screen.dart';
 import 'task_history_screen.dart';
 import 'skills_personas_screen.dart';
 import '../services/persona_service.dart';
+import '../services/persona_memory_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
@@ -73,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try { await _aiService.init(); } catch (e) { developer.log('AiService init error: $e', name: 'PrivateAgent'); }
     try { await CustomSkillService().init(); } catch (e) { developer.log('CustomSkillService init error: $e', name: 'PrivateAgent'); }
     try { await PersonaService().init(); } catch (e) { developer.log('PersonaService init error: $e', name: 'PrivateAgent'); }
+    try { await PersonaMemoryService().loadMemory(PersonaService().getActivePersona().id); } catch (e) { developer.log('PersonaMemoryService init error: $e', name: 'PrivateAgent'); }
     try { await RoutineService().init(); } catch (e) { developer.log('RoutineService init error: $e', name: 'PrivateAgent'); }
     try { await RoutineLedgerService().init(); } catch (e) { developer.log('RoutineLedgerService init error: $e', name: 'PrivateAgent'); }
 
@@ -212,12 +214,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final isAgent = _mode == 'agent';
       final activePersona = PersonaService().getActivePersona();
+      final memoryContext = await PersonaMemoryService().buildPromptContext(
+        activePersona,
+        queryText: text.trim(),
+      );
       final stream = _aiService
           .sendMessageStream(
             text.trim(),
             isAgentMode: isAgent,
             systemPromptAppendix: activePersona.systemPromptModifier,
             temperatureOverride: activePersona.temperatureOverride,
+            memoryContext: memoryContext,
           )
           .timeout(
             const Duration(seconds: 90),
@@ -305,11 +312,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ? 'Agent finished its goal.'
                     : 'Agent could not complete the task.'),
           );
+          if (result.success) {
+            unawaited(PersonaMemoryService().recordExecution(
+              persona: activePersona,
+              aiService: _aiService,
+              source: 'chat',
+              goalOrQuery: text.trim(),
+              outcome: 'success',
+              finalReply: result.details ?? action.response,
+            ));
+          }
         }
         await _saveSession();
       } else {
         // Plain text response, we already rendered it, just speak it
         _voiceService.speak(accumulated);
+        unawaited(PersonaMemoryService().recordExecution(
+          persona: activePersona,
+          aiService: _aiService,
+          source: 'chat',
+          goalOrQuery: text.trim(),
+          outcome: 'info',
+          finalReply: accumulated,
+        ));
       }
     } catch (e) {
       if (mounted) {
