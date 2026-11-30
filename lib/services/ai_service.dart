@@ -236,9 +236,19 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     return base;
   }
 
-  String _composeSystemPrompt(String basePrompt, String? appendix) {
-    if (appendix == null || appendix.trim().isEmpty) return basePrompt;
-    return '$basePrompt\n\nACTIVE PERSONA INSTRUCTIONS:\n${appendix.trim()}';
+  String _composeSystemPrompt(
+    String basePrompt,
+    String? appendix, {
+    String? memoryContext,
+  }) {
+    final buf = StringBuffer(basePrompt);
+    if (appendix != null && appendix.trim().isNotEmpty) {
+      buf.write('\n\nACTIVE PERSONA INSTRUCTIONS:\n${appendix.trim()}');
+    }
+    if (memoryContext != null && memoryContext.trim().isNotEmpty) {
+      buf.write('\n\n${memoryContext.trim()}');
+    }
+    return buf.toString();
   }
 
   String _resolveCompletionsUrl() {
@@ -267,6 +277,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     bool isAgentMode = true,
     String? systemPromptAppendix,
     double? temperatureOverride,
+    String? memoryContext,
   }) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
@@ -280,7 +291,11 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
     try {
       final basePrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
-      final systemPrompt = _composeSystemPrompt(basePrompt, systemPromptAppendix);
+      final systemPrompt = _composeSystemPrompt(
+        basePrompt,
+        systemPromptAppendix,
+        memoryContext: memoryContext,
+      );
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
         ..._conversationHistory,
@@ -389,6 +404,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     bool isAgentMode = true,
     String? systemPromptAppendix,
     double? temperatureOverride,
+    String? memoryContext,
   }) async* {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
@@ -402,7 +418,11 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
     try {
       final basePrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
-      final systemPrompt = _composeSystemPrompt(basePrompt, systemPromptAppendix);
+      final systemPrompt = _composeSystemPrompt(
+        basePrompt,
+        systemPromptAppendix,
+        memoryContext: memoryContext,
+      );
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
         ..._conversationHistory,

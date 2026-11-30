@@ -3,6 +3,7 @@ import '../utils/json_helpers.dart';
 import 'agent_persona.dart';
 import 'autonomous_routine.dart';
 import 'custom_skill.dart';
+import 'persona_memory.dart';
 
 enum ImportConflictAction {
   overwrite,
@@ -19,6 +20,7 @@ class TransferBundle {
   final List<CustomSkill> skills;
   final List<AgentPersona> personas;
   final List<AutonomousRoutine> routines;
+  final Map<String, PersonaMemoryState> personaMemories;
 
   TransferBundle({
     this.schema = currentSchema,
@@ -27,6 +29,7 @@ class TransferBundle {
     this.skills = const [],
     this.personas = const [],
     this.routines = const [],
+    this.personaMemories = const {},
   }) : exportedAt = exportedAt ?? DateTime.now();
 
   int get totalItems => skills.length + personas.length + routines.length;
@@ -39,6 +42,11 @@ class TransferBundle {
         'personas':
             personas.map((p) => p.toJson(includeSnapshot: false)).toList(),
         'routines': routines.map((r) => r.toJson()).toList(),
+        if (personaMemories.isNotEmpty)
+          'persona_memories': {
+            for (final entry in personaMemories.entries)
+              entry.key: entry.value.toJson(),
+          },
       };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -72,6 +80,32 @@ class TransferBundle {
           .toList();
     }
 
+    final memories = <String, PersonaMemoryState>{};
+    final rawMemories = json['persona_memories'];
+    if (rawMemories is Map) {
+      rawMemories.forEach((key, val) {
+        if (val is Map) {
+          final parsed = PersonaMemoryState.fromJson(
+            Map<String, dynamic>.from(val),
+          );
+          final keyId = key.toString().trim();
+          final effectiveId = keyId.isNotEmpty ? keyId : parsed.personaId;
+          if (effectiveId.isNotEmpty) {
+            memories[effectiveId] = parsed.copyWith(personaId: effectiveId);
+          }
+        }
+      });
+    } else if (rawMemories is List) {
+      for (final item in rawMemories.whereType<Map>()) {
+        final parsed = PersonaMemoryState.fromJson(
+          Map<String, dynamic>.from(item),
+        );
+        if (parsed.personaId.isNotEmpty) {
+          memories[parsed.personaId] = parsed;
+        }
+      }
+    }
+
     final exportedAtStr = JsonHelpers.asOptionalText(json['exported_at']);
 
     return TransferBundle(
@@ -83,6 +117,7 @@ class TransferBundle {
       skills: parseList('skills', CustomSkill.fromJson),
       personas: parseList('personas', AgentPersona.fromJson),
       routines: parseList('routines', AutonomousRoutine.fromJson),
+      personaMemories: memories,
     );
   }
 }
@@ -166,12 +201,14 @@ class ImportReviewPlan {
   final List<ImportItemReview<CustomSkill>> skillReviews;
   final List<ImportItemReview<AgentPersona>> personaReviews;
   final List<ImportItemReview<AutonomousRoutine>> routineReviews;
+  bool overwriteReplacesMemory;
 
   ImportReviewPlan({
     required this.bundle,
     required this.skillReviews,
     required this.personaReviews,
     required this.routineReviews,
+    this.overwriteReplacesMemory = true,
   });
 
   void applyBulkConflictAction(ImportConflictAction action) {

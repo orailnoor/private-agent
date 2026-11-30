@@ -15,6 +15,7 @@ import '../models/custom_skill.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import 'persona_service.dart';
+import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
 
@@ -30,6 +31,7 @@ class TaskExecutor {
   final NotificationService _notificationService = NotificationService();
   final SkillMemoryService _skillMemory = SkillMemoryService();
   final RecoveryEngine _recoveryEngine = RecoveryEngine();
+  final PersonaMemoryService _personaMemory;
 
   /// Callback to report progress messages to the UI
   final void Function(String message)? onProgress;
@@ -46,12 +48,14 @@ class TaskExecutor {
     required ScreenAutomationService screenService,
     required AppLauncherService appLauncher,
     required ShizukuService shizukuService,
+    PersonaMemoryService? personaMemoryService,
     this.onProgress,
     this.onConfirmationRequired,
   }) : _aiService = aiService,
        _screenService = screenService,
        _appLauncher = appLauncher,
-       _shizukuService = shizukuService;
+       _shizukuService = shizukuService,
+       _personaMemory = personaMemoryService ?? PersonaMemoryService();
 
   /// Cancel the currently running task — takes effect immediately
   void cancel() {
@@ -160,6 +164,7 @@ Rules:
 
     final results = <String>[];
     final executionTrace = <dynamic>[];
+    final List<Map<String, dynamic>> memoryObservations = [];
     results.add('Starting task: $userGoal');
     executionTrace.add({
       'info': 'Starting task: $userGoal',
@@ -205,6 +210,24 @@ Rules:
           savedSkill.steps.length,
           executionTrace.isNotEmpty ? executionTrace : results,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: effectivePersona,
+          aiService: _aiService,
+          source: 'task',
+          goalOrQuery: userGoal,
+          outcome: 'success',
+          finalReply: 'Completed via saved skill memory replay.',
+          observations: savedSkill.steps
+              .asMap()
+              .entries
+              .map((e) => {
+                    'step': e.key + 1,
+                    'action': e.value.action,
+                    'params': e.value.params,
+                    'success': true,
+                  })
+              .toList(),
+        ));
         await _screenService.showToast('Task Complete! (Memory)');
         return 'Done.';
       } else {
@@ -451,10 +474,21 @@ Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved o
 ''';
       }
 
-      // 2. Build the prompt (system prompt is sent separately via sendTaskMessage)
+      // 2. Build dynamic Persona Memory + prompt (system prompt is sent separately via sendTaskMessage)
+      final memoryLookupPersona = effectivePersona.isDraft &&
+              effectivePersona.draftOfPersonaId != null
+          ? effectivePersona.copyWith(id: effectivePersona.draftOfPersonaId)
+          : effectivePersona;
+      final memoryContext = await _personaMemory.buildPromptContext(
+        memoryLookupPersona,
+        queryText: userGoal,
+        screenContent: screenContent,
+      );
+      final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
+
       final prompt =
           '''TASK: $userGoal
-$personaModifier$recipeDirective
+$personaModifier$memoryBlock$recipeDirective
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
@@ -737,6 +771,29 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               step + 1,
               executionTrace.isNotEmpty ? executionTrace : results,
             );
+            _recordObservation(
+              memoryObservations,
+              stepNumber: step + 1,
+              action: action,
+              params: params,
+              reasoning: reasoning,
+              result: actionResult,
+              success: true,
+              screenContent: screenContent,
+            );
+            if (!isSandboxMode) {
+              unawaited(_personaMemory.recordExecution(
+                persona: effectivePersona,
+                aiService: _aiService,
+                source: 'task',
+                goalOrQuery: userGoal,
+                outcome: 'success',
+                finalReply: reasoning.trim().isEmpty
+                    ? 'Screen locked.'
+                    : reasoning.trim(),
+                observations: memoryObservations,
+              ));
+            }
             return reasoning.trim().isEmpty
                 ? 'Screen locked.'
                 : reasoning.trim();
@@ -756,6 +813,27 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             'Task Completed',
             reasoning.trim().isEmpty ? 'Agent finished its goal.' : reasoning,
           );
+          _recordObservation(
+            memoryObservations,
+            stepNumber: step + 1,
+            action: action,
+            params: params,
+            reasoning: reasoning,
+            result: 'Task complete',
+            success: true,
+            screenContent: screenContent,
+          );
+          if (!isSandboxMode) {
+            unawaited(_personaMemory.recordExecution(
+              persona: effectivePersona,
+              aiService: _aiService,
+              source: 'task',
+              goalOrQuery: userGoal,
+              outcome: 'success',
+              finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+              observations: memoryObservations,
+            ));
+          }
           await _screenService.showToast('Task completed');
           return reasoning.trim().isEmpty ? 'Done.' : reasoning.trim();
 
@@ -794,6 +872,17 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             step,
             executionTrace.isNotEmpty ? executionTrace : results,
           );
+          if (!isSandboxMode && memoryObservations.isNotEmpty) {
+            unawaited(_personaMemory.recordExecution(
+              persona: effectivePersona,
+              aiService: _aiService,
+              source: 'task',
+              goalOrQuery: userGoal,
+              outcome: 'failed',
+              finalReply: 'Stopped after $consecutiveFailures consecutive failures.',
+              observations: memoryObservations,
+            ));
+          }
           await _screenService.showToast('Agent stuck. Task stopped.');
           await Future.delayed(const Duration(seconds: 4));
           return 'I could not complete the task. Please try again.';
@@ -846,6 +935,16 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         'status': success ? 'success' : 'failed',
         'timestamp': DateTime.now().toIso8601String(),
       });
+      _recordObservation(
+        memoryObservations,
+        stepNumber: step + 1,
+        action: action,
+        params: params,
+        reasoning: reasoning,
+        result: actionResult,
+        success: success,
+        screenContent: screenContent,
+      );
 
       // Provide progress feedback
       if (!isComplete && (step + 1) % 3 == 0) {
@@ -870,6 +969,15 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         // Save to skill memory (skip during isolated sandbox evaluation runs)
         if (!isSandboxMode) {
           await _skillMemory.saveSkill(userGoal, executedSteps);
+          unawaited(_personaMemory.recordExecution(
+            persona: effectivePersona,
+            aiService: _aiService,
+            source: 'task',
+            goalOrQuery: userGoal,
+            outcome: 'success',
+            finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+            observations: memoryObservations,
+          ));
         }
 
         await _screenService.showToast('Task Complete!');
@@ -898,6 +1006,17 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       _aiService.maxSteps,
       executionTrace.isNotEmpty ? executionTrace : results,
     );
+    if (!isSandboxMode && memoryObservations.isNotEmpty) {
+      unawaited(_personaMemory.recordExecution(
+        persona: effectivePersona,
+        aiService: _aiService,
+        source: 'task',
+        goalOrQuery: userGoal,
+        outcome: 'failed',
+        finalReply: 'Reached maximum steps (${_aiService.maxSteps}).',
+        observations: memoryObservations,
+      ));
+    }
     await _screenService.showToast('Reached maximum steps.');
     await Future.delayed(const Duration(seconds: 4));
 
@@ -906,6 +1025,41 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
   void _report(String message) {
     onProgress?.call(message);
+  }
+
+  String _compactScreenExcerpt(String screenContent) {
+    final lines = screenContent
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .take(10)
+        .join(' | ');
+    if (lines.length <= 320) return lines;
+    return '${lines.substring(0, 319)}…';
+  }
+
+  void _recordObservation(
+    List<Map<String, dynamic>> buffer, {
+    required int stepNumber,
+    required String action,
+    required Map<String, dynamic> params,
+    required String reasoning,
+    required String result,
+    required bool success,
+    required String screenContent,
+  }) {
+    if (buffer.length >= 20) {
+      buffer.removeAt(0);
+    }
+    buffer.add({
+      'step': stepNumber,
+      'action': action,
+      'params': params,
+      'reasoning': reasoning,
+      'result': result,
+      'success': success,
+      'screen_excerpt': _compactScreenExcerpt(screenContent),
+    });
   }
 
   Future<bool> _submitKeyboardAction() async {
@@ -1201,6 +1355,7 @@ Has the success criteria been completely met?
     _cancelled = false;
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
+    final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
     _report('Starting autonomous routine: "${routine.name}"...');
     executionTrace.add({
@@ -1370,6 +1525,15 @@ Has the success criteria been completely met?
             step + 1,
             executionTrace,
           );
+          unawaited(_personaMemory.recordExecution(
+            persona: persona,
+            aiService: _aiService,
+            source: 'routine',
+            goalOrQuery: routine.goalPrompt,
+            outcome: 'success',
+            finalReply: 'Success criteria verified: ${routine.successCriteria}',
+            observations: memoryObservations,
+          ));
           return 'Done.';
         }
       }
@@ -1384,10 +1548,17 @@ Has the success criteria been completely met?
             '\n\nWARNING: You have failed $consecutiveFailures times in a row. Try a different approach.';
       }
 
+      final memoryContext = await _personaMemory.buildPromptContext(
+        persona,
+        queryText: routine.goalPrompt,
+        screenContent: screenContent,
+      );
+      final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
+
       final prompt = '''
 ROUTINE GOAL: ${routine.goalPrompt}
 SUCCESS CRITERIA: ${routine.successCriteria}
-$personaModifier$ledgerContext
+$personaModifier$memoryBlock$ledgerContext
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next action to make progress toward the success criteria?
@@ -1447,6 +1618,16 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           'status': 'success',
           'timestamp': DateTime.now().toIso8601String(),
         });
+        _recordObservation(
+          memoryObservations,
+          stepNumber: step + 1,
+          action: 'done',
+          params: params,
+          reasoning: reasoning,
+          result: 'Routine finished',
+          success: true,
+          screenContent: screenContent,
+        );
         await TaskHistoryLogger.logTask(
           routine.goalPrompt,
           'Success',
@@ -1454,6 +1635,15 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           step + 1,
           executionTrace,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: persona,
+          aiService: _aiService,
+          source: 'routine',
+          goalOrQuery: routine.goalPrompt,
+          outcome: 'success',
+          finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+          observations: memoryObservations,
+        ));
         return 'Done.';
       }
 
@@ -1496,6 +1686,16 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         'status': success ? 'success' : 'failed',
         'timestamp': DateTime.now().toIso8601String(),
       });
+      _recordObservation(
+        memoryObservations,
+        stepNumber: step + 1,
+        action: action,
+        params: params,
+        reasoning: reasoning,
+        result: success ? '$actionDesc succeeded' : '$actionDesc failed',
+        success: success,
+        screenContent: screenContent,
+      );
 
       if (action == 'lock_screen' && success) {
         results.add('Screen locked as requested.');
@@ -1506,6 +1706,15 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           step + 1,
           executionTrace,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: persona,
+          aiService: _aiService,
+          source: 'routine',
+          goalOrQuery: routine.goalPrompt,
+          outcome: 'success',
+          finalReply: 'Screen locked.',
+          observations: memoryObservations,
+        ));
         return 'Screen locked.';
       }
 
@@ -1562,6 +1771,17 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       maxSteps,
       executionTrace,
     );
+    if (memoryObservations.isNotEmpty) {
+      unawaited(_personaMemory.recordExecution(
+        persona: persona,
+        aiService: _aiService,
+        source: 'routine',
+        goalOrQuery: routine.goalPrompt,
+        outcome: 'failed',
+        finalReply: 'Reached maximum step limit ($maxSteps).',
+        observations: memoryObservations,
+      ));
+    }
     return 'Max steps reached.';
   }
 

@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'action_handler.dart';
 import 'ai_service.dart';
+import 'persona_memory_service.dart';
+import 'persona_service.dart';
 import 'routine_service.dart';
 import 'routine_scheduler_service.dart';
 import 'screen_automation_service.dart';
@@ -276,8 +278,18 @@ class TelegramService {
     try {
       wasLockedInitially = await screenService.isKeyguardLocked();
 
-      // 1. Send text to AI
-      final aiResponse = await _aiService.sendMessage(text);
+      // 1. Resolve active persona & memory, then send text to AI
+      final activePersona = PersonaService().getActivePersona();
+      final memoryContext = await PersonaMemoryService().buildPromptContext(
+        activePersona,
+        queryText: text,
+      );
+      final aiResponse = await _aiService.sendMessage(
+        text,
+        systemPromptAppendix: activePersona.systemPromptModifier,
+        temperatureOverride: activePersona.temperatureOverride,
+        memoryContext: memoryContext,
+      );
 
       // 2. Parse the action
       final action = _aiService.parseAction(aiResponse);
@@ -315,6 +327,16 @@ class TelegramService {
             _sendMessage(chatId, '⏳ $msg');
           },
         );
+        if (action.action != 'execute_task' && result.success) {
+          unawaited(PersonaMemoryService().recordExecution(
+            persona: activePersona,
+            aiService: _aiService,
+            source: 'telegram',
+            goalOrQuery: text,
+            outcome: 'success',
+            finalReply: result.details ?? action.response,
+          ));
+        }
         final doneMsg = '✅ ${result.details ?? "Done"}';
         onUiMessage?.call('assistant', doneMsg);
         await _sendMessage(chatId, doneMsg);
@@ -322,6 +344,14 @@ class TelegramService {
         // It's a plain text response
         onUiMessage?.call('assistant', '💬 $aiResponse');
         await _sendMessage(chatId, '💬 $aiResponse');
+        unawaited(PersonaMemoryService().recordExecution(
+          persona: activePersona,
+          aiService: _aiService,
+          source: 'telegram',
+          goalOrQuery: text,
+          outcome: 'info',
+          finalReply: aiResponse,
+        ));
       }
     } catch (e) {
       final errMsg = '❌ Error: $e';

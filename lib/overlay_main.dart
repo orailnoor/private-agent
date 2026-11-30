@@ -13,6 +13,8 @@ import 'services/screen_automation_service.dart';
 import 'services/app_launcher_service.dart';
 import 'services/shizuku_service.dart';
 import 'services/chat_history_service.dart';
+import 'services/persona_service.dart';
+import 'services/persona_memory_service.dart';
 import 'models/chat_message.dart';
 import 'widgets/message_bubble.dart';
 import 'config/flavor_config.dart';
@@ -136,8 +138,15 @@ class _OverlayAppState extends State<OverlayApp> {
     // 2. Wait a brief moment for registration
     await Future.delayed(const Duration(milliseconds: 150));
 
-    // 3. Initialize AI Service settings
+    // 3. Initialize AI Service, active Persona, and Persona Memory
     await _aiService.init();
+    try {
+      await PersonaService().init();
+      await PersonaMemoryService()
+          .loadMemory(PersonaService().getActivePersona().id);
+    } catch (e) {
+      log("Persona init error in overlay: $e");
+    }
 
     // 4. Safely query Shizuku without locking startup
     try {

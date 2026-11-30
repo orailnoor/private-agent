@@ -6,8 +6,10 @@ import 'package:share_plus/share_plus.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import '../models/custom_skill.dart';
+import '../models/persona_memory.dart';
 import '../models/transfer_bundle.dart';
 import '../services/custom_skill_service.dart';
+import '../services/persona_memory_service.dart';
 import '../services/persona_service.dart';
 import '../services/routine_service.dart';
 import '../services/screen_automation_service.dart';
@@ -37,6 +39,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
 
   final CustomSkillService _skillService = CustomSkillService();
   final PersonaService _personaService = PersonaService();
+  final PersonaMemoryService _memoryService = PersonaMemoryService();
   final RoutineService _routineService = RoutineService();
   final ScreenAutomationService _screenService = ScreenAutomationService();
   final TransferBundleService _transferService = TransferBundleService();
@@ -45,10 +48,12 @@ class _TransferHubScreenState extends State<TransferHubScreen>
   List<CustomSkill> _allSkills = [];
   List<AgentPersona> _allPersonas = [];
   List<AutonomousRoutine> _allRoutines = [];
+  Map<String, PersonaMemoryState> _personaMemories = {};
   Set<String> _directSkillIds = {};
   Set<String> _directPersonaIds = {};
   Set<String> _directRoutineIds = {};
   bool _includeDependencies = true;
+  bool _includePersonaMemory = true;
   final TextEditingController _exportSearchCtrl = TextEditingController();
 
   // Import state
@@ -77,6 +82,14 @@ class _TransferHubScreenState extends State<TransferHubScreen>
     final skills = _skillService.getAllSkills(includeDisabled: true);
     final personas = _personaService.getAllPersonas();
     final routines = _routineService.getAllRoutines();
+    final memories = <String, PersonaMemoryState>{};
+    for (final p in personas) {
+      final mem = await _memoryService.loadMemory(p.id);
+      if (!mem.isEmpty) {
+        memories[p.id] = mem;
+      }
+    }
+    if (!mounted) return;
 
     final hasPreselection = widget.preselectedSkillIds.isNotEmpty ||
         widget.preselectedPersonaIds.isNotEmpty ||
@@ -86,6 +99,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
       _allSkills = skills;
       _allPersonas = personas;
       _allRoutines = routines;
+      _personaMemories = memories;
       if (hasPreselection) {
         _directSkillIds = Set.from(widget.preselectedSkillIds);
         _directPersonaIds = Set.from(widget.preselectedPersonaIds);
@@ -147,7 +161,11 @@ class _TransferHubScreenState extends State<TransferHubScreen>
     });
   }
 
-  Future<void> _exportToDownloads(TransferBundle bundle) async {
+  Future<void> _exportToDownloads(DependencyResolutionResult resolved) async {
+    final bundle = await _transferService.buildBundleAsync(
+      resolved,
+      includePersonaMemories: _includePersonaMemory,
+    );
     final jsonStr = bundle.toPrettyJson();
     final filename =
         'privateagent_bundle_${DateTime.now().millisecondsSinceEpoch}.json';
@@ -164,8 +182,12 @@ class _TransferHubScreenState extends State<TransferHubScreen>
     );
   }
 
-  Future<void> _shareBundle(TransferBundle bundle) async {
+  Future<void> _shareBundle(DependencyResolutionResult resolved) async {
     try {
+      final bundle = await _transferService.buildBundleAsync(
+        resolved,
+        includePersonaMemories: _includePersonaMemory,
+      );
       final jsonStr = bundle.toPrettyJson();
       final filename =
           'privateagent_bundle_${DateTime.now().millisecondsSinceEpoch}.json';
@@ -186,14 +208,24 @@ class _TransferHubScreenState extends State<TransferHubScreen>
     }
   }
 
-  void _copyBundleJson(TransferBundle bundle) {
+  Future<void> _copyBundleJson(DependencyResolutionResult resolved) async {
+    final bundle = await _transferService.buildBundleAsync(
+      resolved,
+      includePersonaMemories: _includePersonaMemory,
+    );
     Clipboard.setData(ClipboardData(text: bundle.toPrettyJson()));
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Bundle JSON copied to clipboard!')),
     );
   }
 
-  void _showRawJsonPreview(TransferBundle bundle) {
+  Future<void> _showRawJsonPreview(DependencyResolutionResult resolved) async {
+    final bundle = await _transferService.buildBundleAsync(
+      resolved,
+      includePersonaMemories: _includePersonaMemory,
+    );
+    if (!mounted) return;
     final jsonStr = bundle.toPrettyJson();
     showDialog(
       context: context,
@@ -344,7 +376,10 @@ class _TransferHubScreenState extends State<TransferHubScreen>
   Widget _buildExportTab() {
     final theme = Theme.of(context);
     final resolved = _resolvedExport;
-    final bundle = _transferService.buildBundle(resolved);
+    final bundle = _transferService.buildBundle(
+      resolved,
+      personaMemories: _includePersonaMemory ? _personaMemories : const {},
+    );
     final query = _exportSearchCtrl.text.trim().toLowerCase();
 
     final filteredPersonas = _allPersonas
@@ -400,6 +435,20 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                 value: _includeDependencies,
                 onChanged: (val) => setState(() => _includeDependencies = val),
               ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Include Persona Memory',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Replicates learned facts, contact profiles, and episodes (turn off to share clean templates)',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                value: _includePersonaMemory,
+                onChanged: (val) => setState(() => _includePersonaMemory = val),
+              ),
               const SizedBox(height: 8),
               TextField(
                 controller: _exportSearchCtrl,
@@ -434,7 +483,15 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                 },
                 itemId: (p) => p.id,
                 itemTitle: (p) => p.name,
-                itemSubtitle: (p) => '${p.assignedSkillIds.length} scoped skills',
+                itemSubtitle: (p) {
+                  final mem = _personaMemories[p.id];
+                  final memSuffix = _includePersonaMemory &&
+                          mem != null &&
+                          !mem.isEmpty
+                      ? ' • ${mem.summaryCountsLabel}'
+                      : '';
+                  return '${p.assignedSkillIds.length} scoped skills$memSuffix';
+                },
                 requiredBy: (p) => resolved.personaRequiredBy[p.id],
                 onChanged: (p, checked) {
                   setState(() {
@@ -530,7 +587,8 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                 children: [
                   Expanded(
                     child: Text(
-                      '${bundle.personas.length} Personas • ${bundle.skills.length} Skills • ${bundle.routines.length} Routines',
+                      '${bundle.personas.length} Personas • ${bundle.skills.length} Skills • ${bundle.routines.length} Routines'
+                      '${bundle.personaMemories.isNotEmpty ? ' • ${bundle.personaMemories.length} Memory Store${bundle.personaMemories.length == 1 ? '' : 's'}' : ''}',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 12.5,
@@ -540,7 +598,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                   TextButton.icon(
                     onPressed: bundle.totalItems == 0
                         ? null
-                        : () => _showRawJsonPreview(bundle),
+                        : () => _showRawJsonPreview(resolved),
                     icon: const Icon(Icons.data_object_rounded, size: 16),
                     label: const Text('View JSON', style: TextStyle(fontSize: 12)),
                   ),
@@ -553,7 +611,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                     child: FilledButton.icon(
                       onPressed: bundle.totalItems == 0
                           ? null
-                          : () => _exportToDownloads(bundle),
+                          : () => _exportToDownloads(resolved),
                       icon: const Icon(Icons.download_rounded, size: 16),
                       label: const Text('Save File'),
                     ),
@@ -562,7 +620,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                   OutlinedButton.icon(
                     onPressed: bundle.totalItems == 0
                         ? null
-                        : () => _shareBundle(bundle),
+                        : () => _shareBundle(resolved),
                     icon: const Icon(Icons.share_rounded, size: 16),
                     label: const Text('Share'),
                   ),
@@ -571,7 +629,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                     tooltip: 'Copy JSON',
                     onPressed: bundle.totalItems == 0
                         ? null
-                        : () => _copyBundleJson(bundle),
+                        : () => _copyBundleJson(resolved),
                     icon: const Icon(Icons.copy_rounded, size: 18),
                   ),
                 ],
@@ -813,6 +871,28 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                     ),
                   ],
                 ),
+
+                if (plan.bundle.personaMemories.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Replace Local Memory on Overwrite',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      plan.overwriteReplacesMemory
+                          ? 'Exact state replication: replaces local memory with bundle memory when overwriting a persona'
+                          : 'Merge mode: combines imported facts, contacts & episodes into existing local memory',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: plan.overwriteReplacesMemory,
+                    onChanged: (val) =>
+                        setState(() => plan.overwriteReplacesMemory = val),
+                  ),
+                ],
 
                 if (missingDeps.isNotEmpty) ...[
                   const SizedBox(height: 10),

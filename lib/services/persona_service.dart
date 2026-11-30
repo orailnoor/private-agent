@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_persona.dart';
+import 'persona_memory_service.dart';
 
 class PersonaService {
   static final PersonaService _instance = PersonaService._internal();
@@ -274,6 +275,9 @@ class PersonaService {
       return; // Prevent deleting the last active persona
     }
     _personas.removeWhere((p) => p.id == id || p.draftOfPersonaId == id);
+    if (target != null && !target.isDraft) {
+      await PersonaMemoryService().deleteMemoryForPersona(id);
+    }
     if (_activePersonaId == id) {
       final remaining = getAllPersonas();
       if (remaining.isNotEmpty) {
@@ -294,7 +298,11 @@ class PersonaService {
   }
 
   Future<void> resetToDefaults() async {
+    final previousIds = _personas.where((p) => !p.isDraft).map((p) => p.id).toList();
     _personas = _getDefaultPersonas();
+    for (final oldId in previousIds) {
+      await PersonaMemoryService().deleteMemoryForPersona(oldId);
+    }
     _activePersonaId = _personas.first.id;
     if (!_skipDiskIoForTest) {
       final prefs = await SharedPreferences.getInstance();

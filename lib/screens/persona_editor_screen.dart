@@ -7,6 +7,7 @@ import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/persona_service.dart';
 import '../widgets/ai_composer_sheet.dart';
+import 'persona_memory_screen.dart';
 
 class PersonaEditorScreen extends StatefulWidget {
   final AgentPersona? personaToEdit;
@@ -41,6 +42,12 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   List<String> _assignedSkillIds = [];
   bool _isDefault = false;
   double _temperature = 1.0;
+  bool _memoryEnabled = true;
+  int _maxPromptChars = 2400;
+  int _maxCoreFacts = 25;
+  int _maxEntityProfiles = 60;
+  int _maxEpisodes = 30;
+  int _condenseThreshold = 15;
   String? _jsonError;
   String _skillCategoryFilter = 'All';
 
@@ -91,6 +98,13 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
     _assignedSkillIds = p != null ? List.from(p.assignedSkillIds) : [];
     _isDefault = p?.isDefault ?? false;
     _temperature = p?.temperatureOverride ?? 1.0;
+    final memCfg = p?.memoryConfig ?? const PersonaMemoryConfig();
+    _memoryEnabled = memCfg.enabled;
+    _maxPromptChars = memCfg.maxPromptChars;
+    _maxCoreFacts = memCfg.maxCoreFacts;
+    _maxEntityProfiles = memCfg.maxEntityProfiles;
+    _maxEpisodes = memCfg.maxEpisodes;
+    _condenseThreshold = memCfg.condenseThreshold;
 
     _jsonController = TextEditingController();
     _skillSearchController = TextEditingController();
@@ -184,6 +198,14 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
       draftOfPersonaId: widget.personaToEdit?.draftOfPersonaId,
       enhancementRationale: widget.personaToEdit?.enhancementRationale,
       previousVersionSnapshot: widget.personaToEdit?.previousVersionSnapshot,
+      memoryConfig: PersonaMemoryConfig(
+        enabled: _memoryEnabled,
+        maxPromptChars: _maxPromptChars,
+        maxCoreFacts: _maxCoreFacts,
+        maxEntityProfiles: _maxEntityProfiles,
+        maxEpisodes: _maxEpisodes,
+        condenseThreshold: _condenseThreshold,
+      ),
     );
   }
 
@@ -212,6 +234,12 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
         _assignedSkillIds = List.from(parsed.assignedSkillIds);
         _isDefault = parsed.isDefault;
         _temperature = parsed.temperatureOverride ?? 1.0;
+        _memoryEnabled = parsed.memoryConfig.enabled;
+        _maxPromptChars = parsed.memoryConfig.maxPromptChars;
+        _maxCoreFacts = parsed.memoryConfig.maxCoreFacts;
+        _maxEntityProfiles = parsed.memoryConfig.maxEntityProfiles;
+        _maxEpisodes = parsed.memoryConfig.maxEpisodes;
+        _condenseThreshold = parsed.memoryConfig.condenseThreshold;
         _jsonError = null;
       });
       return true;
@@ -623,7 +651,104 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
           ),
           const SizedBox(height: 16),
 
-          // 4. Default Toggle
+          // 4. Memory & Guardrails Card
+          Card(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.memory_rounded, color: Theme.of(context).primaryColor),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Persona Memory & Guardrails',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      if (widget.personaToEdit != null && !widget.personaToEdit!.isDraft)
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PersonaMemoryScreen(
+                                  persona: _buildPersonaFromForm(),
+                                  aiService: _aiService,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.visibility_outlined, size: 16),
+                          label: const Text('Inspect', style: TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Retains durable facts, contact profiles, and recent interactions across tasks, routines, and chats.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Enable Stateful Memory',
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                    value: _memoryEnabled,
+                    onChanged: (val) => setState(() => _memoryEnabled = val),
+                  ),
+                  if (_memoryEnabled) ...[
+                    const Divider(height: 16),
+                    _buildGuardrailSlider(
+                      label: 'Prompt Injection Cap (chars)',
+                      value: _maxPromptChars,
+                      min: 600,
+                      max: 6000,
+                      divisions: 27,
+                      onChanged: (v) => setState(() => _maxPromptChars = v),
+                    ),
+                    _buildGuardrailSlider(
+                      label: 'Auto-Condense Threshold (episodes)',
+                      value: _condenseThreshold,
+                      min: 5,
+                      max: 40,
+                      divisions: 7,
+                      onChanged: (v) => setState(() => _condenseThreshold = v),
+                    ),
+                    _buildGuardrailSlider(
+                      label: 'Max Core Facts',
+                      value: _maxCoreFacts,
+                      min: 10,
+                      max: 60,
+                      divisions: 10,
+                      onChanged: (v) => setState(() => _maxCoreFacts = v),
+                    ),
+                    _buildGuardrailSlider(
+                      label: 'Max Contact / Entity Profiles',
+                      value: _maxEntityProfiles,
+                      min: 15,
+                      max: 150,
+                      divisions: 9,
+                      onChanged: (v) => setState(() => _maxEntityProfiles = v),
+                    ),
+                    _buildGuardrailSlider(
+                      label: 'Max Stored Episodes',
+                      value: _maxEpisodes,
+                      min: 10,
+                      max: 80,
+                      divisions: 14,
+                      onChanged: (v) => setState(() => _maxEpisodes = v),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // 5. Default Toggle
           SwitchListTile(
             title: const Text('Default Persona', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('Use this persona when launching PrivateAgent'),
@@ -643,6 +768,37 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGuardrailSlider({
+    required String label,
+    required int value,
+    required int min,
+    required int max,
+    required int divisions,
+    required ValueChanged<int> onChanged,
+  }) {
+    final clamped = value.clamp(min, max).toDouble();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+            Text('$value', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+          ],
+        ),
+        Slider(
+          value: clamped,
+          min: min.toDouble(),
+          max: max.toDouble(),
+          divisions: divisions,
+          label: '$value',
+          onChanged: (v) => onChanged(v.round()),
+        ),
+      ],
     );
   }
 
