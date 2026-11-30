@@ -4,29 +4,42 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
-import android.hardware.HardwareBuffer
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.HardwareBuffer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 
 class AgentAccessibilityService : AccessibilityService() {
 
     private val ownPackageName get() = packageName ?: "com.orailnoor.privateagent"
     private var keepAwakeOverlayView: View? = null
+    private var stopOverlayView: View? = null
+    private var stopOverlayTextView: TextView? = null
+    private var stopOverlayParams: WindowManager.LayoutParams? = null
 
     companion object {
         var instance: AgentAccessibilityService? = null
@@ -35,11 +48,25 @@ class AgentAccessibilityService : AccessibilityService() {
         var eventListener: ((Map<String, Any>) -> Unit)? = null
         var lastUserInteractionTime: Long = 0L
         private val keepAwakeOwners = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        @Volatile
+        private var stopOverlayExplicitVisible: Boolean = false
+        @Volatile
+        private var stopOverlayLabel: String? = null
+        @Volatile
+        private var stopOverlayQueuedCount: Int = 0
 
         fun isRunning(): Boolean = instance != null
 
         fun isUserActivelyInteracting(windowMs: Long = 30000L): Boolean {
             return (System.currentTimeMillis() - lastUserInteractionTime) < windowMs
+        }
+
+        fun updateStopOverlay(visible: Boolean, label: String? = null, queuedCount: Int = 0) {
+            stopOverlayExplicitVisible = visible
+            stopOverlayLabel = label
+            stopOverlayQueuedCount = queuedCount
+            val shouldShow = visible || hasKeepAwakeOwners()
+            instance?.renderStopOverlay(shouldShow, label, queuedCount)
         }
 
         fun acquireKeepAwake(owner: String) {
@@ -49,6 +76,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (shouldEnable) {
                 instance?.setKeepScreenAwakeOverlay(true)
+                instance?.renderStopOverlay(true, stopOverlayLabel, stopOverlayQueuedCount)
             }
         }
 
@@ -58,6 +86,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 keepAwakeOwners.isNotEmpty()
             }
             instance?.setKeepScreenAwakeOverlay(shouldKeep)
+            val showStop = shouldKeep || stopOverlayExplicitVisible
+            instance?.renderStopOverlay(showStop, stopOverlayLabel, stopOverlayQueuedCount)
         }
 
         fun hasKeepAwakeOwners(): Boolean = synchronized(keepAwakeOwners) { keepAwakeOwners.isNotEmpty() }
@@ -66,15 +96,20 @@ class AgentAccessibilityService : AccessibilityService() {
             synchronized(keepAwakeOwners) {
                 keepAwakeOwners.clear()
             }
+            stopOverlayExplicitVisible = false
+            stopOverlayLabel = null
+            stopOverlayQueuedCount = 0
             instance?.setKeepScreenAwakeOverlay(false)
+            instance?.renderStopOverlay(false, null, 0)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        if (hasKeepAwakeOwners() || MacroForegroundService.isExecutingRoutine) {
+        if (hasKeepAwakeOwners() || MacroForegroundService.isExecutingRoutine || stopOverlayExplicitVisible) {
             acquireKeepAwake("fgs_execution")
+            renderStopOverlay(true, stopOverlayLabel, stopOverlayQueuedCount)
         }
     }
 
@@ -133,6 +168,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         setKeepScreenAwakeOverlay(false)
+        renderStopOverlay(false, null, 0)
         super.onDestroy()
         instance = null
     }
@@ -567,6 +603,155 @@ class AgentAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 android.util.Log.e("AgentAccessibility", "Keep-awake overlay error: ${e.message}")
             }
+        }
+    }
+
+    /** Show, update, or hide the draggable native floating Stop pill across all apps */
+    fun renderStopOverlay(visible: Boolean, label: String? = null, queuedCount: Int = 0) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return@post
+                if (!visible) {
+                    val existing = stopOverlayView ?: return@post
+                    stopOverlayView = null
+                    stopOverlayTextView = null
+                    stopOverlayParams = null
+                    try {
+                        wm.removeViewImmediate(existing)
+                    } catch (_: Exception) {
+                        try { wm.removeView(existing) } catch (_: Exception) {}
+                    }
+                    return@post
+                }
+
+                val pillText = if (queuedCount > 0) {
+                    "⏹ Stop (+$queuedCount)"
+                } else {
+                    "⏹ Stop"
+                }
+
+                if (stopOverlayView != null && stopOverlayTextView != null) {
+                    stopOverlayTextView?.text = pillText
+                    stopOverlayView?.contentDescription =
+                        if (!label.isNullOrBlank()) "Stop task: $label" else "Stop active task"
+                    return@post
+                }
+
+                val density = resources.displayMetrics.density
+                val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 24f * density
+                    setColor(Color.parseColor("#E6DC2626"))
+                    setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#B3FFFFFF"))
+                }
+
+                val textView = TextView(this).apply {
+                    text = pillText
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    isSingleLine = true
+                }
+
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = bg
+                    elevation = 10f * density
+                    val padH = (14 * density).toInt()
+                    val padV = (9 * density).toInt()
+                    setPadding(padH, padV, padH, padV)
+                    contentDescription =
+                        if (!label.isNullOrBlank()) "Stop task: $label" else "Stop active task"
+                    addView(textView)
+                }
+
+                val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY
+                }
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    x = (14 * density).toInt()
+                    y = (96 * density).toInt()
+                    title = "PrivateAgentStopPill"
+                }
+
+                var initialX = params.x
+                var initialY = params.y
+                var initialTouchX = 0f
+                var initialTouchY = 0f
+                var moved = false
+
+                container.setOnTouchListener { v, event ->
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            initialX = params.x
+                            initialY = params.y
+                            initialTouchX = event.rawX
+                            initialTouchY = event.rawY
+                            moved = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = event.rawX - initialTouchX
+                            val dy = event.rawY - initialTouchY
+                            if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                moved = true
+                            }
+                            if (moved) {
+                                params.x = (initialX - dx.toInt()).coerceAtLeast(0)
+                                params.y = (initialY + dy.toInt()).coerceAtLeast(0)
+                                try {
+                                    wm.updateViewLayout(v, params)
+                                } catch (_: Exception) {}
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!moved) {
+                                triggerEmergencyStopFromOverlay()
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                wm.addView(container, params)
+                stopOverlayView = container
+                stopOverlayTextView = textView
+                stopOverlayParams = params
+                android.util.Log.d("AgentAccessibility", "Attached draggable floating Stop pill")
+            } catch (e: Exception) {
+                android.util.Log.e("AgentAccessibility", "Floating Stop overlay error: ${e.message}")
+            }
+        }
+    }
+
+    private fun triggerEmergencyStopFromOverlay() {
+        android.util.Log.d("AgentAccessibility", "Floating Stop pill tapped by user")
+        Handler(Looper.getMainLooper()).post {
+            stopOverlayTextView?.text = "⏹ Stopping..."
+            Toast.makeText(this, "⏹ Stopping active task...", Toast.LENGTH_SHORT).show()
+            MacroWakeReceiver.releaseWakeLock()
+            MacroWakeReceiver.onRoutineStopCallback?.invoke()
+            MainActivity.channelSink?.invokeMethod(
+                "onRoutineStopped",
+                mapOf("clearQueue" to false)
+            )
         }
     }
 

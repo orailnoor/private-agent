@@ -19,6 +19,7 @@ import 'routine_scheduler_service.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
 import 'task_history_logger.dart';
+import 'task_queue_service.dart';
 
 class TelegramService {
   static const int maxMessageChars = 4096;
@@ -64,9 +65,46 @@ class TelegramService {
   bool get autoProceedOnPersonaTimeout => _autoProceedOnPersonaTimeout;
   bool get attachScreenshotOnTaskComplete => _attachScreenshotOnTaskComplete;
   bool get isBusy =>
-      _isExecutingCommand || RoutineSchedulerService().isRoutineRunning;
+      _isExecutingCommand ||
+      TaskQueueService().isBusy ||
+      RoutineSchedulerService().isRoutineRunning;
   List<Map<String, String>> get telegramHistory =>
       List.unmodifiable(_telegramConversationHistory);
+
+  /// Recognizes explicit `/stop`, `/stop all`, and deterministic natural-language
+  /// emergency stop requests (`stop`, `stop task`, `cancel task`, `abort`, `clear queue`).
+  static ({bool clearQueue})? parseStopIntent(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    final lower =
+        trimmed.toLowerCase().replaceAll(RegExp(r'[!.?]+$'), '').trim();
+    final parts = lower.split(RegExp(r'\s+'));
+    final firstWord = parts.first.split('@').first;
+    final rest = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+
+    if ((firstWord == '/stop' && rest == 'all') ||
+        lower == 'stop all' ||
+        lower == 'stop all tasks' ||
+        lower == 'clear queue' ||
+        lower == 'cancel all' ||
+        lower == 'cancel queue') {
+      return (clearQueue: true);
+    }
+
+    if (firstWord == '/stop' ||
+        lower == 'stop' ||
+        lower == 'stop task' ||
+        lower == 'stop current' ||
+        lower == 'stop current task' ||
+        lower == 'please stop' ||
+        lower == 'cancel task' ||
+        lower == 'cancel current task' ||
+        lower == 'abort' ||
+        lower == 'abort task') {
+      return (clearQueue: false);
+    }
+    return null;
+  }
 
   @visibleForTesting
   void configureForTest({
@@ -429,6 +467,12 @@ class TelegramService {
         );
       }
       return;
+    } else if (action == 'queue_stop_current') {
+      await _handleStopRequest(chatId, clearQueue: false);
+      return;
+    } else if (action == 'queue_stop_all') {
+      await _handleStopRequest(chatId, clearQueue: true);
+      return;
     }
   }
 
@@ -514,17 +558,25 @@ class TelegramService {
       }
     }
 
-    // 3. Slash Commands
+    // 3. Immediate Stop Handling (slash commands & natural-language stop)
+    final stopIntent = parseStopIntent(trimmed);
+    if (stopIntent != null) {
+      await _handleStopRequest(chatId, clearQueue: stopIntent.clearQueue);
+      return;
+    }
+
+    // 4. Slash Commands
     if (trimmed.startsWith('/')) {
       final handled = await _handleSlashCommand(chatId, trimmed);
       if (handled) return;
     }
 
-    // 4. Concurrency Guard
-    if (isBusy) {
+    // 5. Interactive Guard (only block overlapping pre-queue confirmation/routing calls;
+    //    tasks already executing in TaskQueueService allow new requests to enqueue FIFO)
+    if (_isExecutingCommand) {
       await _sendMessage(
         chatId,
-        '⏳ Another task or routine is currently running. Wait for it to finish or send `/stop` to cancel.',
+        '⏳ Another request is currently running or awaiting confirmation. Wait a moment or send `/stop` (or "stop") to cancel.',
         parseMode: 'Markdown',
       );
       return;
@@ -544,13 +596,13 @@ class TelegramService {
       await CustomSkillService().init();
       await RoutineService().init();
 
-      // 5. Determine Persona & Ecosystem Intent
+      // 6. Determine Persona & Ecosystem Intent
       final router = PersonaRouterService(_aiService);
       final decision = await router.resolveRequest(trimmed);
 
       AgentPersona chosenPersona = decision.persona;
 
-      // 6. Ask user confirmation via Inline Keyboard if auto-selected and non-trivial
+      // 7. Ask user confirmation via Inline Keyboard if auto-selected and non-trivial
       final livePersonas = PersonaService().getAllPersonas();
       if (decision.wasAutoSelected &&
           !decision.isTrivialChat &&
@@ -567,7 +619,7 @@ class TelegramService {
         chosenPersona = confirmed;
       }
 
-      // 7. Routine Intent Execution / Toggle
+      // 8. Routine Intent Execution / Toggle
       if (decision.intentType == EcosystemIntentType.routine &&
           decision.matchedRoutineId != null) {
         final routine =
@@ -584,13 +636,13 @@ class TelegramService {
             await _sendMessage(chatId, msg, parseMode: 'Markdown');
             return;
           }
-          _isExecutingCommand = false; // Allow scheduler to claim execution
+          _isExecutingCommand = false; // Hand off execution to TaskQueueService
           await _triggerRoutineFromTelegram(chatId, routine.id);
           return;
         }
       }
 
-      // 8. Build Persona Ecosystem Context & Memory
+      // 9. Build Persona Ecosystem Context & Memory
       final ecosystemContext = _buildEcosystemContext(chosenPersona);
       final memoryContext = await PersonaMemoryService().buildPromptContext(
         chosenPersona,
@@ -610,7 +662,8 @@ class TelegramService {
       final action = _aiService.parseAction(aiResponse);
 
       if (action != null) {
-        final needsScreenAccess = action.action != 'send_media';
+        final needsScreenAccess =
+            action.action != 'send_media' && action.action != 'execute_task';
         if (needsScreenAccess) {
           screenElevated = true;
           await screenService.setKeepScreenOn(true);
@@ -642,11 +695,30 @@ class TelegramService {
           }
         }
 
+        if (action.action == 'execute_task') {
+          // Hand off to serialized TaskQueueService so new stop/queued requests aren't blocked
+          _isExecutingCommand = false;
+        }
+
         deliberatelyLocked = action.action == 'lock_screen';
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
           persona: chosenPersona,
+          taskSource: QueuedTaskSource.telegram,
+          onQueued: (position) {
+            onUiMessage?.call(
+              'assistant',
+              '⏳ [Telegram] Task added to queue at position #$position.',
+            );
+            unawaited(
+              _sendMessage(
+                chatId,
+                '⏳ Another task is currently running. Added to execution queue at position `#$position`.\nSend `stop` or `/stop` to halt the active task.',
+                parseMode: 'Markdown',
+              ),
+            );
+          },
           onProgress: (msg) {
             onUiMessage?.call('assistant', '⏳ $msg');
             unawaited(_sendMessage(chatId, '⏳ $msg'));
@@ -724,7 +796,8 @@ class TelegramService {
           } catch (_) {}
         }
         await screenService.setShowWhenLocked(true);
-      } else if (!RoutineSchedulerService().isRoutineRunning) {
+      } else if (!RoutineSchedulerService().isRoutineRunning &&
+          !TaskQueueService().isBusy) {
         await screenService.stopExecutionMode(returnToListener: true);
       }
     }
@@ -751,8 +824,10 @@ class TelegramService {
 • `/persona <name|auto> [task]` — Pin persona, restore Auto, or run one-shot task
 • `/skills` — List enabled Custom Skills
 • `/routines` or `/macros` — List Autonomous Routines (with quick Run/Toggle buttons)
-• `/run <routine>` — Execute a routine immediately
-• `/stop` — Emergency stop active task or routine
+• `/run <routine>` — Execute or queue a routine
+• `/queue` — View active & queued tasks
+• `/stop` (or `"stop"`, `"cancel task"`, `"abort"`) — Stop current task and advance queue
+• `/stop all` (or `"stop all"`, `"clear queue"`) — Stop current task & flush queue
 • `/screenshot` — Capture & send current phone screen
 • `/history` — View recent task/routine runs
 • `/status` — View device & service status''',
@@ -761,20 +836,43 @@ class TelegramService {
         return true;
 
       case '/stop':
-        RoutineSchedulerService().cancelActiveRoutine();
-        _actionHandler.cancelTask();
-        if (_pendingPersonaSelection != null &&
-            !_pendingPersonaSelection!.completer.isCompleted) {
-          _pendingPersonaSelection!.completer.complete(null);
+        await _handleStopRequest(
+          chatId,
+          clearQueue: args.toLowerCase() == 'all',
+        );
+        return true;
+
+      case '/queue':
+        final snapshot = TaskQueueService().snapshotNotifier.value;
+        final active = snapshot.activeTask;
+        final queued = snapshot.queuedTasks;
+        if (active == null && queued.isEmpty) {
+          await _sendMessage(chatId, '✅ Execution queue is currently empty.');
+          return true;
         }
-        if (_pendingCheckpoint != null &&
-            !_pendingCheckpoint!.completer.isCompleted) {
-          _pendingCheckpoint!.completer.complete(false);
+        final qBuf = StringBuffer('🗂 *Execution Queue*\n\n');
+        if (active != null) {
+          qBuf.writeln('▶ *Running:* ${active.title} _(${active.triggerType})_');
         }
-        _isExecutingCommand = false;
+        if (queued.isNotEmpty) {
+          qBuf.writeln('\n*Waiting (${queued.length}):*');
+          for (int i = 0; i < queued.length; i++) {
+            qBuf.writeln('${i + 1}. ${queued[i].title} _(${queued[i].triggerType})_');
+          }
+        }
         await _sendMessage(
           chatId,
-          '🛑 Emergency stop sent to active task, routine, and pending prompts.',
+          qBuf.toString(),
+          parseMode: 'Markdown',
+          replyMarkup: {
+            'inline_keyboard': [
+              [
+                {'text': '⏹ Stop Current', 'callback_data': 'queue_stop_current'},
+                if (queued.isNotEmpty)
+                  {'text': '🗑 Clear All', 'callback_data': 'queue_stop_all'},
+              ],
+            ],
+          },
         );
         return true;
 
@@ -994,9 +1092,16 @@ class TelegramService {
         final bgRunning = await screenSvc.isBackgroundServiceRunning();
         final shizukuOk = await _actionHandler.shizuku.checkAvailability();
         final personaSvc = PersonaService();
+        final queueSnap = TaskQueueService().snapshotNotifier.value;
         final modeStr = personaSvc.isAutoPersonaMode
             ? 'Auto-Select (Fallback: ${personaSvc.getDefaultFallbackPersona().name})'
             : 'Pinned: ${personaSvc.getActivePersona().name}';
+        final activeName = queueSnap.activeTask?.title;
+        final queueStr = queueSnap.isBusy
+            ? (activeName != null
+                  ? '⏳ Running "$activeName" (${queueSnap.queuedCount} queued)'
+                  : '⏳ Busy (${queueSnap.queuedCount} queued)')
+            : (isBusy ? '⏳ Busy' : '✅ Idle');
         await _sendMessage(
           chatId,
           '''📊 *PrivateAgent Status*
@@ -1004,7 +1109,7 @@ class TelegramService {
 • Background Listener: ${bgRunning ? '🟢 Active' : '⚪ Inactive'}
 • Shizuku ADB: ${shizukuOk ? '🟢 Connected' : '⚪ Unavailable'}
 • Persona Mode: $modeStr
-• Active Execution: ${isBusy ? '⏳ Busy' : '✅ Idle'}''',
+• Active Execution: $queueStr''',
           parseMode: 'Markdown',
         );
         return true;
@@ -1030,25 +1135,73 @@ class TelegramService {
     }
   }
 
+  Future<void> _handleStopRequest(
+    String chatId, {
+    required bool clearQueue,
+  }) async {
+    final hadPendingPrompt = (_pendingPersonaSelection != null &&
+            !_pendingPersonaSelection!.completer.isCompleted) ||
+        (_pendingCheckpoint != null && !_pendingCheckpoint!.completer.isCompleted);
+
+    if (_pendingPersonaSelection != null &&
+        !_pendingPersonaSelection!.completer.isCompleted) {
+      _pendingPersonaSelection!.completer.complete(null);
+    }
+    if (_pendingCheckpoint != null &&
+        !_pendingCheckpoint!.completer.isCompleted) {
+      _pendingCheckpoint!.completer.complete(false);
+    }
+    _isExecutingCommand = false;
+
+    final result = clearQueue
+        ? TaskQueueService().cancelAll()
+        : TaskQueueService().cancelCurrent();
+    if (result.stoppedTitle == null) {
+      RoutineSchedulerService().cancelActiveRoutine(clearQueue: clearQueue);
+      _actionHandler.cancelTask(clearQueue: clearQueue);
+    }
+
+    if (!TaskQueueService().isBusy) {
+      unawaited(
+        ScreenAutomationService().stopExecutionMode(returnToListener: true),
+      );
+    }
+
+    String reply;
+    if (clearQueue) {
+      final stoppedPart = result.stoppedTitle != null
+          ? 'Stopped *${result.stoppedTitle}*'
+          : 'Stopped active execution';
+      reply =
+          '🛑 Emergency stop sent: $stoppedPart and cleared ${result.clearedQueuedCount} queued task(s).';
+    } else if (result.stoppedTitle != null) {
+      final nextPart = result.nextTaskTitle != null
+          ? '\n▶ Next queued task starting: *${result.nextTaskTitle}*'
+          : '';
+      reply =
+          '🛑 Emergency stop sent to active task: *${result.stoppedTitle}*.$nextPart';
+    } else if (hadPendingPrompt) {
+      reply = '🛑 Emergency stop sent to pending confirmation prompt.';
+    } else {
+      reply =
+          '🛑 Emergency stop sent to active task, routine, and pending prompts.';
+    }
+
+    onUiMessage?.call('assistant', reply);
+    await _sendMessage(chatId, reply, parseMode: 'Markdown');
+  }
+
   Future<void> _triggerRoutineFromTelegram(
     String chatId,
     String routineId,
   ) async {
-    if (isBusy) {
-      await _sendMessage(
-        chatId,
-        '⏳ Another task or routine is already running. Send `/stop` to cancel first.',
-        parseMode: 'Markdown',
-      );
-      return;
-    }
     await RoutineService().init();
     final target = RoutineService().getRoutineById(routineId);
     if (target == null) {
       await _sendMessage(chatId, '❌ Routine not found.');
       return;
     }
-    onUiMessage?.call('user', '📩 [Telegram] Run routine: ${target.name}');
+    onUiMessage?.call('user', '📩 [Telegram] Trigger routine: ${target.name}');
     await _sendMessage(
       chatId,
       '🚀 Triggering routine: *${target.name}* (Persona: *${target.personaId}*)...',
@@ -1057,9 +1210,19 @@ class TelegramService {
     final result = await RoutineSchedulerService().triggerRoutine(
       target.id,
       isManual: true,
+      triggerType: 'telegram',
+      onQueued: (position) {
+        unawaited(
+          _sendMessage(
+            chatId,
+            '⏳ Routine *${target.name}* added to queue at position `#$position`.',
+            parseMode: 'Markdown',
+          ),
+        );
+      },
     );
-    onUiMessage?.call('assistant', '🏁 Routine finished: $result');
-    await _sendMessage(chatId, '🏁 Routine finished: $result');
+    onUiMessage?.call('assistant', '🏁 Routine finished (${target.name}): $result');
+    await _sendMessage(chatId, '🏁 Routine finished (${target.name}): $result');
   }
 
   Future<AgentPersona?> _promptPersonaConfirmation({

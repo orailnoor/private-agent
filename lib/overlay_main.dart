@@ -9,6 +9,7 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:android_intent_plus/flag.dart';
 import 'services/ai_service.dart';
 import 'services/task_executor.dart';
+import 'services/task_queue_service.dart';
 import 'services/screen_automation_service.dart';
 import 'services/app_launcher_service.dart';
 import 'services/shizuku_service.dart';
@@ -270,8 +271,19 @@ class _OverlayAppState extends State<OverlayApp> {
         },
       );
 
-      _executor!
-          .executeTask(resolvedGoal, overridePersona: targetPersona)
+      TaskQueueService()
+          .enqueue(
+            title: resolvedGoal.length > 60
+                ? '${resolvedGoal.substring(0, 57)}...'
+                : resolvedGoal,
+            source: QueuedTaskSource.overlay,
+            triggerType: 'overlay',
+            onCancel: () => _executor?.cancel(),
+            execute: () => _executor!.executeTask(
+              resolvedGoal,
+              overridePersona: targetPersona,
+            ),
+          )
           .then((res) {
             log("Overlay Task Finished");
             if (mounted) {

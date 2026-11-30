@@ -1,0 +1,666 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:private_agent/models/agent_persona.dart';
+import 'package:private_agent/models/autonomous_routine.dart';
+import 'package:private_agent/services/action_handler.dart';
+import 'package:private_agent/services/ai_service.dart';
+import 'package:private_agent/services/app_launcher_service.dart';
+import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/persona_memory_service.dart';
+import 'package:private_agent/services/persona_service.dart';
+import 'package:private_agent/services/routine_scheduler_service.dart';
+import 'package:private_agent/services/routine_service.dart';
+import 'package:private_agent/services/screen_automation_service.dart';
+import 'package:private_agent/services/shizuku_service.dart';
+import 'package:private_agent/services/task_executor.dart';
+import 'package:private_agent/services/task_queue_service.dart';
+import 'package:private_agent/services/telegram_service.dart';
+
+class _RecordedHttpCall {
+  final String endpoint;
+  final Map<String, dynamic>? body;
+
+  _RecordedHttpCall(this.endpoint, this.body);
+}
+
+class _StubTelegramHttpClient extends http.BaseClient {
+  final List<_RecordedHttpCall> calls;
+  int _msgSeq = 700;
+
+  _StubTelegramHttpClient(this.calls);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final endpoint = request.url.pathSegments.isNotEmpty
+        ? request.url.pathSegments.last
+        : request.url.path;
+    Map<String, dynamic>? bodyMap;
+    if (request is http.Request && request.body.trim().isNotEmpty) {
+      final decoded = jsonDecode(request.body);
+      if (decoded is Map<String, dynamic>) bodyMap = decoded;
+    }
+    calls.add(_RecordedHttpCall(endpoint, bodyMap));
+    _msgSeq++;
+    return http.StreamedResponse(
+      Stream<List<int>>.value(
+        utf8.encode(
+          jsonEncode({
+            'ok': true,
+            'result': {'message_id': _msgSeq},
+          }),
+        ),
+      ),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+}
+
+class _StubAiService extends AiService {
+  final String Function(String systemPrompt, String prompt)? taskResponder;
+  final String Function(String message)? chatResponder;
+
+  _StubAiService({this.taskResponder, this.chatResponder});
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<AiResponse> sendTaskMessage(
+    String systemPrompt,
+    String prompt, {
+    double? temperatureOverride,
+    int? minMaxTokens,
+  }) async {
+    final content = taskResponder != null
+        ? taskResponder!(systemPrompt, prompt)
+        : '{}';
+    return AiResponse(content, 100);
+  }
+
+  @override
+  Future<String> sendMessage(
+    String message, {
+    bool isAgentMode = true,
+    String? systemPromptAppendix,
+    double? temperatureOverride,
+    String? memoryContext,
+    String? ecosystemContext,
+    List<Map<String, String>>? historyOverride,
+  }) async {
+    if (historyOverride != null) {
+      historyOverride.add({'role': 'user', 'content': message});
+    }
+    final reply = chatResponder != null ? chatResponder!(message) : 'OK';
+    if (historyOverride != null) {
+      historyOverride.add({'role': 'assistant', 'content': reply});
+    }
+    return reply;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const accessibilityChannel = MethodChannel('com.privateagent/accessibility');
+  const notificationsChannel = MethodChannel(
+    'dexterous.com/flutter/local_notifications',
+  );
+  const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+
+  late Directory tempDir;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    tempDir = await Directory.systemTemp.createTemp('task_queue_stop_test_');
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, (MethodCall call) async {
+      return tempDir.path;
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(notificationsChannel, (MethodCall call) async {
+      return true;
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(accessibilityChannel, (MethodCall call) async {
+      switch (call.method) {
+        case 'isServiceRunning':
+        case 'isScreenInteractive':
+        case 'setKeepScreenOn':
+        case 'setTaskKeepAwake':
+        case 'setShowWhenLocked':
+        case 'startRoutineForegroundService':
+        case 'stopRoutineForegroundService':
+        case 'updateStopOverlay':
+        case 'showToast':
+        case 'pressHome':
+        case 'lockScreen':
+        case 'wakeScreen':
+        case 'dismissKeyguard':
+          return true;
+        case 'isKeyguardLocked':
+        case 'isUserInteracting':
+          return false;
+        case 'getCurrentPackage':
+          return 'com.android.settings';
+        case 'dumpScreen':
+          return [
+            {
+              'text': 'Wi-Fi',
+              'contentDescription': '',
+              'className': 'android.widget.TextView',
+              'isClickable': true,
+              'isEditable': false,
+              'isScrollable': false,
+              'bounds': {'left': 0, 'top': 100, 'right': 400, 'bottom': 200},
+              'index': 0,
+              'depth': 1,
+            },
+          ];
+        default:
+          return null;
+      }
+    });
+
+    CustomSkillService().configureForTest(
+      initialSkills: const [],
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    PersonaService().configureForTest(
+      initialPersonas: [
+        AgentPersona(
+          id: 'general_assistant',
+          name: 'General Assistant',
+          description: 'Default everyday assistant',
+          isDefault: true,
+        ),
+      ],
+      activePersonaId: 'general_assistant',
+      isAutoPersonaMode: true,
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    RoutineService().configureForTest(
+      initialRoutines: const [
+        AutonomousRoutine(
+          id: 'r_alpha',
+          name: 'Routine Alpha',
+          description: 'First scheduled routine',
+          personaId: 'general_assistant',
+          goalPrompt: 'Run alpha check',
+          successCriteria: 'Done',
+          isEnabled: true,
+        ),
+        AutonomousRoutine(
+          id: 'r_beta',
+          name: 'Routine Beta',
+          description: 'Second scheduled routine',
+          personaId: 'general_assistant',
+          goalPrompt: 'Run beta check',
+          successCriteria: 'Done',
+          isEnabled: true,
+        ),
+      ],
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    PersonaMemoryService().configureForTest(
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    TaskQueueService().configureForTest(
+      startupDelayGenerator: () => Duration.zero,
+    );
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(accessibilityChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(notificationsChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, null);
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  group('TaskQueueService Serialization, Stacking & Random Startup Jitter', () {
+    test('serializes concurrent tasks FIFO across sources and syncs Stop overlay', () async {
+      final overlayEvents = <(bool, String?, int)>[];
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => const Duration(milliseconds: 5),
+        stopOverlaySync: (visible, label, queued) async {
+          overlayEvents.add((visible, label, queued));
+        },
+      );
+
+      final order = <String>[];
+      final queuedPositions = <int>[];
+      int concurrent = 0;
+      int maxConcurrent = 0;
+      final firstStarted = Completer<void>();
+      final releaseFirst = Completer<void>();
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Task A',
+        source: QueuedTaskSource.homeChat,
+        onQueued: queuedPositions.add,
+        execute: () async {
+          concurrent++;
+          if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+          order.add('A');
+          firstStarted.complete();
+          await releaseFirst.future;
+          concurrent--;
+          return 'res_a';
+        },
+      );
+
+      await firstStarted.future;
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Task B',
+        source: QueuedTaskSource.routineScheduled,
+        routineId: 'r_alpha',
+        onQueued: queuedPositions.add,
+        execute: () async {
+          concurrent++;
+          if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+          order.add('B');
+          await Future.delayed(const Duration(milliseconds: 10));
+          concurrent--;
+          return 'res_b';
+        },
+      );
+
+      // Duplicate routineId stacks FIFO in queue as designed
+      final f3 = TaskQueueService().enqueue(
+        title: 'Task C (duplicate routine)',
+        source: QueuedTaskSource.routineScheduled,
+        routineId: 'r_alpha',
+        onQueued: queuedPositions.add,
+        execute: () async {
+          concurrent++;
+          if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+          order.add('C');
+          concurrent--;
+          return 'res_c';
+        },
+      );
+
+      expect(queuedPositions, [2, 3]);
+      expect(TaskQueueService().queuedCount, 2);
+
+      releaseFirst.complete();
+      final results = await Future.wait([f1, f2, f3]);
+
+      expect(results, ['res_a', 'res_b', 'res_c']);
+      expect(order, ['A', 'B', 'C']);
+      expect(maxConcurrent, 1);
+      expect(TaskQueueService().isBusy, isFalse);
+      expect(overlayEvents.last, (false, null, 0));
+      expect(overlayEvents.any((e) => e.$1 == true && e.$3 == 2), isTrue);
+    });
+
+    test('defaultRandomStartupDelay stays bounded between 500ms and 2500ms', () {
+      final q = TaskQueueService();
+      for (int i = 0; i < 40; i++) {
+        final d = q.defaultRandomStartupDelay();
+        expect(d.inMilliseconds, greaterThanOrEqualTo(500));
+        expect(d.inMilliseconds, lessThanOrEqualTo(2500));
+      }
+    });
+
+    test('cancelCurrent stops only active task (including mid-jitter) and starts next queued task', () async {
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => const Duration(milliseconds: 200),
+      );
+
+      bool cancelledCallbackRan = false;
+      final firstExecuted = Completer<void>();
+      final firstGate = Completer<void>();
+      final executionOrder = <String>[];
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Long Running Task',
+        source: QueuedTaskSource.telegram,
+        onCancel: () {
+          cancelledCallbackRan = true;
+          if (!firstGate.isCompleted) firstGate.complete();
+        },
+        execute: () async {
+          executionOrder.add('1');
+          firstExecuted.complete();
+          await firstGate.future;
+          return 'Task 1 stopped early';
+        },
+      );
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Queued Next Task',
+        source: QueuedTaskSource.routineScheduled,
+        execute: () async {
+          executionOrder.add('2');
+          return 'Task 2 finished';
+        },
+      );
+
+      await firstExecuted.future;
+      final cancelRes = TaskQueueService().cancelCurrent();
+      expect(cancelRes.stoppedTitle, 'Long Running Task');
+      expect(cancelRes.remainingQueuedCount, 1);
+      expect(cancelRes.nextTaskTitle, 'Queued Next Task');
+      expect(cancelledCallbackRan, isTrue);
+
+      final results = await Future.wait([f1, f2]);
+      expect(results, ['Task 1 stopped early', 'Task 2 finished']);
+      expect(executionOrder, ['1', '2']);
+    });
+
+    test('cancelAll halts active task and flushes all waiting tasks', () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      bool secondRan = false;
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Active Task',
+        source: QueuedTaskSource.homeChat,
+        onCancel: () {
+          if (!release.isCompleted) release.complete();
+        },
+        execute: () async {
+          started.complete();
+          await release.future;
+          return 'Active stopped';
+        },
+      );
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Queued Two',
+        source: QueuedTaskSource.telegram,
+        execute: () async {
+          secondRan = true;
+          return 'Should not run';
+        },
+      );
+
+      final f3 = TaskQueueService().enqueue(
+        title: 'Queued Three',
+        source: QueuedTaskSource.routineScheduled,
+        execute: () async => 'Should not run',
+      );
+
+      await started.future;
+      final res = TaskQueueService().cancelAll();
+      expect(res.stoppedTitle, 'Active Task');
+      expect(res.clearedQueuedCount, 2);
+      expect(res.remainingQueuedCount, 0);
+
+      final outcomes = await Future.wait([f1, f2, f3]);
+      expect(outcomes[0], 'Active stopped');
+      expect(outcomes[1], 'Task cancelled (queue cleared).');
+      expect(outcomes[2], 'Task cancelled (queue cleared).');
+      expect(secondRan, isFalse);
+      expect(TaskQueueService().isBusy, isFalse);
+    });
+
+    test('re-entrant enqueue inside active zone runs inline without deadlocking', () async {
+      final result = await TaskQueueService().enqueue(
+        title: 'Outer Task',
+        source: QueuedTaskSource.telegram,
+        execute: () async {
+          final inner = await TaskQueueService().enqueue(
+            title: 'Inner Nested Step',
+            source: QueuedTaskSource.homeChat,
+            execute: () async => 'inner_ok',
+          );
+          return 'outer:$inner';
+        },
+      );
+      expect(result, 'outer:inner_ok');
+    });
+  });
+
+  group('RoutineSchedulerService Queue Integration', () {
+    test('concurrent routine triggers queue FIFO and execute sequentially', () async {
+      final scheduler = RoutineSchedulerService();
+      final ran = <String>[];
+      final alphaStarted = Completer<void>();
+      final releaseAlpha = Completer<void>();
+
+      await scheduler.init(
+        onExecuteRoutine: (routine, {wasLockedInitially = false}) async {
+          ran.add(routine.id);
+          if (routine.id == 'r_alpha') {
+            alphaStarted.complete();
+            await releaseAlpha.future;
+          }
+          return 'Done ${routine.id}';
+        },
+      );
+
+      final f1 = scheduler.triggerRoutine(
+        'r_alpha',
+        isManual: true,
+        triggerType: 'timer',
+      );
+      await alphaStarted.future;
+
+      final f2 = scheduler.triggerRoutine(
+        'r_beta',
+        isManual: true,
+        triggerType: 'notification',
+      );
+
+      expect(TaskQueueService().queuedCount, 1);
+      releaseAlpha.complete();
+
+      final outcomes = await Future.wait([f1, f2]);
+      expect(outcomes, ['Done r_alpha', 'Done r_beta']);
+      expect(ran, ['r_alpha', 'r_beta']);
+    });
+  });
+
+  group('Telegram Natural-Language Stop, /stop all, /queue & Queued Requests', () {
+    test('parseStopIntent distinguishes stop/clear-queue phrases from normal queries', () {
+      expect(TelegramService.parseStopIntent('/stop'), (clearQueue: false));
+      expect(TelegramService.parseStopIntent('/stop@PrivateAgentBot'), (clearQueue: false));
+      expect(TelegramService.parseStopIntent('stop'), (clearQueue: false));
+      expect(TelegramService.parseStopIntent('Stop task!'), (clearQueue: false));
+      expect(TelegramService.parseStopIntent('cancel task'), (clearQueue: false));
+      expect(TelegramService.parseStopIntent('abort'), (clearQueue: false));
+
+      expect(TelegramService.parseStopIntent('/stop all'), (clearQueue: true));
+      expect(TelegramService.parseStopIntent('stop all'), (clearQueue: true));
+      expect(TelegramService.parseStopIntent('clear queue'), (clearQueue: true));
+
+      expect(TelegramService.parseStopIntent('how do I stop spam calls?'), isNull);
+      expect(TelegramService.parseStopIntent('open spotify and play non stop music'), isNull);
+    });
+
+    test('natural-language "stop task" halts active task and starts next queued item, and /queue + /stop all clear all', () async {
+      final httpCalls = <_RecordedHttpCall>[];
+      final telegram = TelegramService(
+        ActionHandler(),
+        _StubAiService(),
+        clientFactory: () => _StubTelegramHttpClient(httpCalls),
+      )..configureForTest(botToken: 'TEST_TOKEN');
+
+      final firstStarted = Completer<void>();
+      final firstGate = Completer<void>();
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Messaging Task',
+        source: QueuedTaskSource.telegram,
+        onCancel: () {
+          if (!firstGate.isCompleted) firstGate.complete();
+        },
+        execute: () async {
+          firstStarted.complete();
+          await firstGate.future;
+          return 'Task cancelled.';
+        },
+      );
+
+      final secondGate = Completer<void>();
+      final f2 = TaskQueueService().enqueue(
+        title: 'Routine Beta',
+        source: QueuedTaskSource.routineScheduled,
+        onCancel: () {
+          if (!secondGate.isCompleted) secondGate.complete();
+        },
+        execute: () async {
+          await secondGate.future;
+          return 'Beta finished';
+        },
+      );
+
+      final f3 = TaskQueueService().enqueue(
+        title: 'Check Inbox',
+        source: QueuedTaskSource.homeChat,
+        execute: () async => 'Inbox checked',
+      );
+
+      await firstStarted.future;
+
+      // 1. Inspect queue via /queue
+      await telegram.handleIncomingMessageForTest('chat_q', '/queue', messageId: 'q1');
+      final queueText = httpCalls.last.body?['text']?.toString() ?? '';
+      expect(queueText, allOf(contains('Messaging Task'), contains('Routine Beta'), contains('Check Inbox')));
+
+      // 2. Natural-language "stop task" stops ONLY Messaging Task and lets Routine Beta start
+      await telegram.handleIncomingMessageForTest('chat_q', 'stop task', messageId: 'q2');
+      final stopText = httpCalls.last.body?['text']?.toString() ?? '';
+      expect(stopText, allOf(contains('Messaging Task'), contains('Routine Beta')));
+
+      await f1;
+      await Future.delayed(const Duration(milliseconds: 20));
+      expect(TaskQueueService().activeTask?.title, 'Routine Beta');
+
+      // 3. `/stop all` clears Routine Beta + waiting Check Inbox
+      await telegram.handleIncomingMessageForTest('chat_q', '/stop all', messageId: 'q3');
+      final stopAllText = httpCalls.last.body?['text']?.toString() ?? '';
+      expect(stopAllText, allOf(contains('Routine Beta'), contains('cleared 1 queued')));
+
+      await Future.wait([f2, f3]);
+      expect(TaskQueueService().isBusy, isFalse);
+    });
+
+    test('concurrent Telegram automation request queues instead of rejecting when queue is busy', () async {
+      final httpCalls = <_RecordedHttpCall>[];
+      final fakeAi = _StubAiService(
+        chatResponder: (msg) => jsonEncode({
+          'action': 'execute_task',
+          'params': {'goal': msg},
+          'response': 'Running $msg',
+        }),
+        taskResponder: (_, __) => jsonEncode({
+          'action': 'done',
+          'params': {},
+          'reasoning': 'Completed immediately.',
+          'is_complete': true,
+          'final_response': 'Email summary complete.',
+        }),
+      );
+      final telegram = TelegramService(
+        ActionHandler(),
+        fakeAi,
+        clientFactory: () => _StubTelegramHttpClient(httpCalls),
+      )..configureForTest(botToken: 'TEST_TOKEN');
+
+      final runningStarted = Completer<void>();
+      final releaseRunning = Completer<void>();
+      final bgTask = TaskQueueService().enqueue(
+        title: 'Existing Background Routine',
+        source: QueuedTaskSource.routineScheduled,
+        execute: () async {
+          runningStarted.complete();
+          await releaseRunning.future;
+          return 'Routine done';
+        },
+      );
+      await runningStarted.future;
+
+      // Incoming explicit-persona Telegram task while background routine is running
+      final tgFuture = telegram.handleIncomingMessageForTest(
+        'chat_q2',
+        '@General Assistant summarize unread emails',
+        messageId: 'q_msg_2',
+      );
+
+      for (int i = 0;
+          i < 100 &&
+              !httpCalls.any(
+                (c) =>
+                    c.endpoint == 'sendMessage' &&
+                    (c.body?['text']?.toString().contains('position `#2`') ?? false),
+              );
+          i++) {
+        await Future.delayed(const Duration(milliseconds: 10));
+      }
+
+      expect(
+        httpCalls.any(
+          (c) =>
+              c.endpoint == 'sendMessage' &&
+              (c.body?['text']?.toString().contains('position `#2`') ?? false),
+        ),
+        isTrue,
+      );
+
+      releaseRunning.complete();
+      await Future.wait([bgTask, tgFuture]);
+
+      expect(
+        httpCalls.any(
+          (c) =>
+              c.endpoint == 'sendMessage' &&
+              (c.body?['text']?.toString().contains('Email summary complete.') ?? false),
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('TaskExecutor Cancellable Delays', () {
+    test('TaskExecutor.cancel() aborts mid-step delay immediately', () async {
+      final neverEndingAi = _StubAiService(
+        taskResponder: (_, __) => jsonEncode({
+          'action': 'wait',
+          'params': {},
+          'reasoning': 'Wait step.',
+          'is_complete': false,
+        }),
+      );
+      final executor = TaskExecutor(
+        aiService: neverEndingAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      final sw = Stopwatch()..start();
+      final future = executor.executeTask('Wait on screen');
+      await Future.delayed(const Duration(milliseconds: 60));
+      executor.cancel();
+      final result = await future;
+      sw.stop();
+
+      expect(result, contains('cancelled'));
+      // Normally step 0 waits 1200ms before reading screen; cancel breaks immediately
+      expect(sw.elapsedMilliseconds, lessThan(900));
+    });
+  });
+}

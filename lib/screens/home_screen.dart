@@ -23,6 +23,7 @@ import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/task_executor.dart';
+import '../services/task_queue_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/app_launcher_service.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
@@ -291,6 +292,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           action,
           aiService: _aiService,
           persona: activePersona,
+          taskSource: QueuedTaskSource.homeChat,
+          onQueued: (position) {
+            if (mounted) {
+              setState(() {
+                _messages.add(
+                  ChatMessage(
+                    role: 'assistant',
+                    content:
+                        '⏳ Task added to execution queue at position #$position.',
+                  ),
+                );
+              });
+              _scrollToBottom();
+            }
+          },
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
@@ -834,67 +850,106 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
               ),
 
-              // Think loading indicator
-              if (_isLoading)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.start,
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.indigoAccent,
+              // Active task / queue & thinking indicator
+              ValueListenableBuilder<TaskQueueSnapshot>(
+                valueListenable: TaskQueueService().snapshotNotifier,
+                builder: (context, queueSnapshot, _) {
+                  if (!_isLoading && !queueSnapshot.isBusy) {
+                    return const SizedBox.shrink();
+                  }
+                  final activeTitle = queueSnapshot.activeTask?.title;
+                  final queuedCount = queueSnapshot.queuedCount;
+                  final statusText = activeTitle != null
+                      ? (queuedCount > 0
+                            ? 'Running: $activeTitle (+$queuedCount queued)'
+                            : 'Running: $activeTitle')
+                      : 'Thinking...';
+
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.indigoAccent,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Thinking...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? const Color(0xFF9E9BAC)
-                              : const Color(0xFF6C6A7C),
-                          fontWeight: FontWeight.w500,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark
+                                  ? const Color(0xFF9E9BAC)
+                                  : const Color(0xFF6C6A7C),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () {
-                          _actionHandler.cancelTask();
-                          setState(() {
-                            _isLoading = false;
-                          });
-                        },
-                        icon: const Icon(
-                          Icons.stop_circle_rounded,
-                          size: 16,
-                          color: Colors.redAccent,
-                        ),
-                        label: const Text(
-                          'Stop',
-                          style: TextStyle(
+                        if (queuedCount > 0) ...[
+                          const SizedBox(width: 6),
+                          TextButton(
+                            onPressed: () => _actionHandler.cancelTask(clearQueue: true),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Clear Queue',
+                              style: TextStyle(
+                                color: Colors.orangeAccent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        TextButton.icon(
+                          onPressed: () {
+                            _actionHandler.cancelTask();
+                            if (mounted) {
+                              setState(() {
+                                _isLoading = false;
+                              });
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.stop_circle_rounded,
+                            size: 16,
                             color: Colors.redAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                          ),
+                          label: const Text(
+                            'Stop',
+                            style: TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                      ],
+                    ),
+                  );
+                },
+              ),
 
               // Custom Input bar
               _buildInputBar(isDark),

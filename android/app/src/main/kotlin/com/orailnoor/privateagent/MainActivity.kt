@@ -1028,6 +1028,14 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
 
+                        "updateStopOverlay" -> {
+                            val visible = call.argument<Boolean>("visible") ?: false
+                            val label = call.argument<String>("label")
+                            val queuedCount = call.argument<Int>("queuedCount") ?: 0
+                            AgentAccessibilityService.updateStopOverlay(visible, label, queuedCount)
+                            result.success(true)
+                        }
+
                         "lockScreen" -> {
                             AgentAccessibilityService.clearAllKeepAwake()
                             currentActivity?.applyKeepScreenOn(false)

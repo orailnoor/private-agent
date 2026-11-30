@@ -506,15 +506,48 @@ class MacroForegroundService : Service() {
             .putString("telegram_last_chat_id", chatId)
             .apply()
 
-        // Handle emergency stop directly
-        if (text.trim() == "/stop") {
-            Log.d(TAG, "Telegram emergency stop requested")
+        // Handle emergency stop directly (/stop, /stop all, or natural-language stop commands)
+        val normalizedCmd = text.trim().lowercase()
+        val slashCmd = normalizedCmd.split(Regex("\\s+")).firstOrNull()?.split("@")?.firstOrNull() ?: ""
+        val isStopAllCmd = normalizedCmd == "/stop all" ||
+            normalizedCmd == "stop all" ||
+            normalizedCmd == "clear queue"
+        val isStopCurrentCmd = !isStopAllCmd && (
+            slashCmd == "/stop" ||
+            normalizedCmd == "stop" ||
+            normalizedCmd == "stop task" ||
+            normalizedCmd == "stop current" ||
+            normalizedCmd == "stop current task" ||
+            normalizedCmd == "cancel" ||
+            normalizedCmd == "cancel task" ||
+            normalizedCmd == "abort" ||
+            normalizedCmd == "abort task"
+        )
+
+        if (isStopAllCmd || isStopCurrentCmd) {
+            Log.d(TAG, "Telegram stop requested (clearQueue=$isStopAllCmd): '$text'")
             MacroWakeReceiver.releaseWakeLock()
             MacroWakeReceiver.onRoutineStopCallback?.invoke()
-            Handler(Looper.getMainLooper()).post {
-                MainActivity.channelSink?.invokeMethod("onRoutineStopped", null)
+            if (!(MainActivity.isDartReady && MainActivity.channelSink != null)) {
+                Handler(Looper.getMainLooper()).post {
+                    MainActivity.channelSink?.invokeMethod(
+                        "onRoutineStopped",
+                        mapOf("clearQueue" to isStopAllCmd)
+                    )
+                }
+                sendTelegramMessageDirectly(
+                    token,
+                    chatId,
+                    if (isStopAllCmd) {
+                        "🛑 Emergency stop & clear-queue signal received."
+                    } else {
+                        "🛑 Emergency stop signal received."
+                    }
+                )
+                return
             }
-            sendTelegramMessageDirectly(token, chatId, "🛑 Emergency stop signal received.")
+            val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
+            MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
             return
         }
 

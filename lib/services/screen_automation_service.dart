@@ -642,6 +642,23 @@ class ScreenAutomationService {
     }
   }
 
+  /// Sync the native draggable floating Stop pill across apps
+  Future<bool> updateStopOverlayState({
+    required bool visible,
+    String? label,
+    int queuedCount = 0,
+  }) async {
+    try {
+      return await _invoke<bool>('updateStopOverlay', {
+        'visible': visible,
+        if (label != null) 'label': label,
+        'queuedCount': queuedCount,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Check if Display Over Other Apps (SYSTEM_ALERT_WINDOW) is granted
   Future<bool> checkOverlayPermission() async {
     try {

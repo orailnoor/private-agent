@@ -10,6 +10,7 @@ import 'system_control_service.dart';
 import 'shizuku_service.dart';
 import 'screen_automation_service.dart';
 import 'task_executor.dart';
+import 'task_queue_service.dart';
 import 'ai_service.dart';
 
 class ActionHandler {
@@ -32,6 +33,8 @@ class ActionHandler {
     AgentAction action, {
     AiService? aiService,
     AgentPersona? persona,
+    QueuedTaskSource taskSource = QueuedTaskSource.homeChat,
+    void Function(int position)? onQueued,
     void Function(String)? onProgress,
     Future<bool> Function(String)? onConfirmationRequired,
   }) async {
@@ -255,19 +258,38 @@ class ActionHandler {
             result = 'AI service not available for task execution.';
             break;
           }
-          _currentExecutor = TaskExecutor(
-            aiService: aiService,
-            screenService: _screenAutomation,
-            appLauncher: _appLauncher,
-            shizukuService: _shizuku,
-            onProgress: onProgress,
-            onConfirmationRequired: onConfirmationRequired,
+          final queueTitle = persona != null ? '[${persona.name}] $goal' : goal;
+          result = await TaskQueueService().enqueue(
+            title: queueTitle.length > 60
+                ? '${queueTitle.substring(0, 57)}...'
+                : queueTitle,
+            source: taskSource,
+            triggerType:
+                taskSource == QueuedTaskSource.telegram ? 'telegram' : 'chat',
+            onQueued: onQueued,
+            onCancel: () => _currentExecutor?.cancel(),
+            execute: () async {
+              final executor = TaskExecutor(
+                aiService: aiService,
+                screenService: _screenAutomation,
+                appLauncher: _appLauncher,
+                shizukuService: _shizuku,
+                onProgress: onProgress,
+                onConfirmationRequired: onConfirmationRequired,
+              );
+              _currentExecutor = executor;
+              try {
+                return await executor.executeTask(
+                  goal,
+                  overridePersona: persona,
+                );
+              } finally {
+                if (identical(_currentExecutor, executor)) {
+                  _currentExecutor = null;
+                }
+              }
+            },
           );
-          result = await _currentExecutor!.executeTask(
-            goal,
-            overridePersona: persona,
-          );
-          _currentExecutor = null;
           break;
 
         default:
@@ -289,8 +311,13 @@ class ActionHandler {
     }
   }
 
-  /// Cancel the currently running task
-  void cancelTask() {
+  /// Cancel the currently running task (and optionally clear the queue)
+  void cancelTask({bool clearQueue = false}) {
     _currentExecutor?.cancel();
+    if (clearQueue) {
+      TaskQueueService().cancelAll();
+    } else {
+      TaskQueueService().cancelCurrent();
+    }
   }
 }

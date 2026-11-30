@@ -60,9 +60,26 @@ class TaskExecutor {
   /// Cancel the currently running task — takes effect immediately
   void cancel() {
     _cancelled = true;
-    if (_cancelCompleter != null && !_cancelCompleter!.isCompleted) {
-      _cancelCompleter!.complete();
+    final completer = _cancelCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
     }
+  }
+
+  /// Waits for [duration] unless [cancel] is invoked, returning `false` on cancel.
+  Future<bool> _cancellableDelay(Duration duration) async {
+    if (_cancelled) return false;
+    final completer = _cancelCompleter;
+    if (completer == null) {
+      await Future.delayed(duration);
+      return !_cancelled;
+    }
+    if (completer.isCompleted) return false;
+    await Future.any<void>([
+      Future<void>.delayed(duration),
+      completer.future,
+    ]);
+    return !_cancelled;
   }
 
   static const String _taskSystemPrompt = '''
@@ -158,6 +175,7 @@ Rules:
       "[TaskExecutor] executeTask() CALLED with goal: $userGoal (sandbox=$isSandboxMode, persona=${effectivePersona.id})",
     );
     _cancelled = false;
+    _cancelCompleter = Completer<void>();
 
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] Checking if accessibility service is running...",
@@ -421,7 +439,19 @@ Rules:
       } else if (lastAction == 'scroll') {
         delay = 1000; // Scrolling is relatively fast
       }
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        results.add('Task cancelled by user.');
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          step,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
+      }
 
       // 1. Read the current screen text
       final screenContent = _aiService.useScreenCompression
@@ -503,7 +533,13 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       // 3. Get AI response — races against cancel signal so Stop works immediately
       String response;
       try {
-        _cancelCompleter = Completer<void>();
+        _cancelCompleter ??= Completer<void>();
+        if (_cancelled) {
+          results.add('Task cancelled by user.');
+          _report('Task cancelled.');
+          await _screenService.showToast('Task Cancelled');
+          return 'Task cancelled.';
+        }
         final aiFuture = _aiService.sendTaskMessage(
           _taskSystemPrompt,
           prompt,
@@ -1136,7 +1172,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       else if (step.action == 'scroll')
         delay = 1000;
 
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        return false;
+      }
 
       bool success = false;
       String actionResult = '';
@@ -1367,6 +1405,7 @@ Has the success criteria been completely met?
     bool wasLockedInitially = false,
   }) async {
     _cancelled = false;
+    _cancelCompleter = Completer<void>();
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
     final List<Map<String, dynamic>> memoryObservations = [];
@@ -1501,7 +1540,22 @@ Has the success criteria been completely met?
       } else if (lastAction == 'scroll') {
         delay = 1000;
       }
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        _report('Routine cancelled by user.');
+        results.add('Routine cancelled by user.');
+        executionTrace.add({
+          'info': 'Routine cancelled by user.',
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        await TaskHistoryLogger.logTask(
+          routine.goalPrompt,
+          'Cancelled',
+          totalTokens,
+          step,
+          executionTrace,
+        );
+        return 'Routine cancelled.';
+      }
 
       // Read screen
       final screenContent = await _screenService.getScreenDescription();
@@ -1580,7 +1634,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
 
       String response;
       try {
-        _cancelCompleter = Completer<void>();
+        _cancelCompleter ??= Completer<void>();
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
         final aiFuture = _aiService.sendTaskMessage(
           _taskSystemPrompt,
           prompt,

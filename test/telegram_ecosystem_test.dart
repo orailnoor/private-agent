@@ -22,6 +22,7 @@ import 'package:private_agent/services/routine_service.dart';
 import 'package:private_agent/services/screen_automation_service.dart';
 import 'package:private_agent/services/shizuku_service.dart';
 import 'package:private_agent/services/task_executor.dart';
+import 'package:private_agent/services/task_queue_service.dart';
 import 'package:private_agent/services/telegram_service.dart';
 
 class _RecordedTelegramCall {
@@ -332,6 +333,9 @@ void main() {
     PersonaMemoryService().configureForTest(
       directoryProvider: () async => tempDir,
       skipDiskIo: true,
+    );
+    TaskQueueService().configureForTest(
+      startupDelayGenerator: () => Duration.zero,
     );
   });
 
