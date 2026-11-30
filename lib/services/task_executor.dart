@@ -12,6 +12,7 @@ import 'recovery_engine.dart';
 import 'skill_router_service.dart';
 import '../models/saved_skill.dart';
 import '../models/custom_skill.dart';
+import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import 'persona_service.dart';
 import 'routine_ledger_service.dart';
@@ -101,37 +102,45 @@ Rules:
 ''';
 
   /// Extract JSON safely even if wrapped in markdown or conversational text
-  String _extractJson(String text) {
-    // 1. Try to find a markdown json code block
-    final codeBlockRegex = RegExp(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```');
-    final match = codeBlockRegex.firstMatch(text);
-    if (match != null) {
-      return match.group(1)!;
-    }
+  String _extractJson(String text) => AiService.extractJsonObject(text);
 
-    // 2. Fallback: find the first { and the last }
-    final startIndex = text.indexOf('{');
-    final endIndex = text.lastIndexOf('}');
-    if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
-      return text.substring(startIndex, endIndex + 1);
-    }
-
-    return text.trim();
-  }
-
-  /// Execute a multi-step task with LLM guidance
-  Future<String> executeTask(String userGoal) async {
+  /// Execute a multi-step task with LLM guidance.
+  /// Optional [sandboxSkill], [sandboxPersona], and [sandboxParameters] allow
+  /// isolated on-device evaluation of draft Skills/Personas from the Hub without
+  /// touching saved SkillMemory or global active persona settings.
+  Future<String> executeTask(
+    String userGoal, {
+    CustomSkill? sandboxSkill,
+    AgentPersona? sandboxPersona,
+    Map<String, String>? sandboxParameters,
+  }) async {
     await _screenService.setTaskKeepAwake(true, owner: 'task_executor');
     try {
-      return await _executeTaskInternal(userGoal);
+      return await _executeTaskInternal(
+        userGoal,
+        sandboxSkill: sandboxSkill,
+        sandboxPersona: sandboxPersona,
+        sandboxParameters: sandboxParameters,
+      );
     } finally {
       await _screenService.setTaskKeepAwake(false, owner: 'task_executor');
     }
   }
 
-  Future<String> _executeTaskInternal(String userGoal) async {
+  Future<String> _executeTaskInternal(
+    String userGoal, {
+    CustomSkill? sandboxSkill,
+    AgentPersona? sandboxPersona,
+    Map<String, String>? sandboxParameters,
+  }) async {
+    final isSandboxMode = sandboxSkill != null || sandboxPersona != null;
+    final effectivePersona = sandboxPersona ?? PersonaService().getActivePersona();
+    final personaModifier = effectivePersona.systemPromptModifier.trim().isNotEmpty
+        ? '\nPERSONA INSTRUCTIONS (${effectivePersona.name}):\n${effectivePersona.systemPromptModifier.trim()}\n'
+        : '';
+
     await ScreenAutomationService.logToNative(
-      "[TaskExecutor] executeTask() CALLED with goal: $userGoal",
+      "[TaskExecutor] executeTask() CALLED with goal: $userGoal (sandbox=$isSandboxMode, persona=${effectivePersona.id})",
     );
     _cancelled = false;
 
@@ -174,8 +183,9 @@ Rules:
       }
     }
 
-    // Check skill memory first
-    final savedSkill = await _skillMemory.findSkill(userGoal);
+    // Check skill memory first (bypassed during sandbox evaluation runs)
+    final savedSkill =
+        isSandboxMode ? null : await _skillMemory.findSkill(userGoal);
     if (savedSkill != null && savedSkill.isReliable) {
       _report(
         'Found saved skill! Replaying ${savedSkill.steps.length} steps...',
@@ -205,25 +215,94 @@ Rules:
 
     // Check Custom Skill Recipes (Hybrid Workflow SOPs)
     SkillMatchResult? matchedSkillResult;
-    try {
-      final router = SkillRouterService(_aiService);
-      matchedSkillResult = await router
-          .routeTask(userGoal)
-          .timeout(const Duration(seconds: 25), onTimeout: () => null);
-    } catch (e) {
-      developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
+    if (sandboxSkill != null) {
+      if (sandboxParameters != null && sandboxParameters.isNotEmpty) {
+        matchedSkillResult = SkillMatchResult(
+          skill: sandboxSkill,
+          extractedParameters: Map<String, String>.from(sandboxParameters),
+          confidence: 1.0,
+          matchSource: 'direct_sandbox',
+        );
+      } else {
+        try {
+          final router = SkillRouterService(_aiService);
+          matchedSkillResult = await router
+              .routeTaskWithSkills(
+                userGoal,
+                [sandboxSkill],
+                temperatureOverride: effectivePersona.temperatureOverride,
+              )
+              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+        } catch (_) {}
+        matchedSkillResult ??= SkillMatchResult(
+          skill: sandboxSkill,
+          extractedParameters: const {},
+          confidence: 1.0,
+          matchSource: 'direct_sandbox',
+        );
+      }
+    } else {
+      try {
+        final router = SkillRouterService(_aiService);
+        if (sandboxPersona != null) {
+          final scoped = CustomSkillService().getSkillsByIds(
+            sandboxPersona.assignedSkillIds,
+            includeDisabled: false,
+            includeDrafts: false,
+          );
+          matchedSkillResult = await router
+              .routeTaskWithSkills(
+                userGoal,
+                scoped,
+                temperatureOverride: sandboxPersona.temperatureOverride,
+              )
+              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+        } else {
+          matchedSkillResult = await router
+              .routeTask(userGoal)
+              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+        }
+      } catch (e) {
+        developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
+      }
     }
 
     final CustomSkill? activeRecipe = matchedSkillResult?.skill;
+    final List<ResolvedRecipeStep> expandedRecipeSteps = activeRecipe != null
+        ? CustomSkillService()
+            .resolveExpandedSteps(
+              activeRecipe,
+              parameters: matchedSkillResult?.extractedParameters ?? const {},
+            )
+            .steps
+        : const [];
     int recipeStepIndex = 0;
 
-    if (activeRecipe != null && activeRecipe.steps.isNotEmpty) {
+    if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
       results.add('Matched Custom Skill: ${activeRecipe.name}');
-      _report('Executing Skill Recipe: "${activeRecipe.name}" (${activeRecipe.steps.length} steps)...');
+      executionTrace.add({
+        'info': 'Matched Custom Skill: ${activeRecipe.name}',
+        'matched_skill_id': activeRecipe.id,
+        'matched_skill_name': activeRecipe.name,
+        'persona_id': effectivePersona.id,
+        'timestamp': DateTime.now().toIso8601String(),
+      });
+      _report(
+        'Executing Skill Recipe: "${activeRecipe.name}" (${expandedRecipeSteps.length} steps)...',
+      );
+    } else {
+      executionTrace.add({
+        'info': 'Active Persona: ${effectivePersona.name}',
+        'persona_id': effectivePersona.id,
+        'timestamp': DateTime.now().toIso8601String(),
+      });
     }
 
     // Smart pre-launch shortcuts: execute common sequences without LLM
-    final shortcut = _getNavigationShortcut(userGoal);
+    // Skipped when executing a Custom Skill recipe or sandbox run so recipe steps stay aligned.
+    final shortcut = (activeRecipe == null && !isSandboxMode)
+        ? _getNavigationShortcut(userGoal)
+        : null;
     String lastAction = '';
     int sameActionCount = 0;
     int consecutiveFailures = 0;
@@ -339,14 +418,15 @@ Rules:
 
       // Check recipe step and confirmation checkpoint
       String recipeDirective = '';
-      if (activeRecipe != null && recipeStepIndex < activeRecipe.steps.length) {
-        final currentRecipeStep = activeRecipe.steps[recipeStepIndex];
-        final instruction = matchedSkillResult!.applyParameters(currentRecipeStep.instruction);
+      if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
+        final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+        final currentRecipeStep = resolvedStep.step;
+        final instruction = resolvedStep.applyParameters(currentRecipeStep.instruction);
 
         // Check if this step requires confirmation checkpoint
         if (currentRecipeStep.requiresConfirmation && onConfirmationRequired != null) {
           final confirmPrompt = currentRecipeStep.confirmationMessage != null
-              ? matchedSkillResult.applyParameters(currentRecipeStep.confirmationMessage!)
+              ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
               : 'The agent is ready to execute: "$instruction". Proceed?';
           _report('Waiting for confirmation: $confirmPrompt');
           final confirmed = await onConfirmationRequired!(confirmPrompt);
@@ -358,10 +438,14 @@ Rules:
           }
         }
 
+        final subSkillNote = resolvedStep.isFromSubSkill
+            ? ' (from referenced skill "${resolvedStep.sourceSkillName}")'
+            : '';
+
         recipeDirective = '''
-ACTIVE SKILL RECIPE: "${activeRecipe.name}"
-RECIPE TARGET STEP (${recipeStepIndex + 1}/${activeRecipe.steps.length}): $instruction
-${currentRecipeStep.expectedElementHint != null ? 'HINT ELEMENT: "${matchedSkillResult.applyParameters(currentRecipeStep.expectedElementHint!)}"' : ''}
+ACTIVE SKILL RECIPE: "${activeRecipe.name}"$subSkillNote
+RECIPE TARGET STEP (${recipeStepIndex + 1}/${expandedRecipeSteps.length}): $instruction
+${currentRecipeStep.expectedElementHint != null ? 'HINT ELEMENT: "${resolvedStep.applyParameters(currentRecipeStep.expectedElementHint!)}"' : ''}
 ${currentRecipeStep.actionTypeHint != null ? 'SUGGESTED ACTION TYPE: ${currentRecipeStep.actionTypeHint}' : ''}
 Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved on the current screen, you will move to the next.
 ''';
@@ -370,7 +454,7 @@ Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved o
       // 2. Build the prompt (system prompt is sent separately via sendTaskMessage)
       final prompt =
           '''TASK: $userGoal
-$recipeDirective
+$personaModifier$recipeDirective
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
@@ -381,7 +465,11 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       String response;
       try {
         _cancelCompleter = Completer<void>();
-        final aiFuture = _aiService.sendTaskMessage(_taskSystemPrompt, prompt);
+        final aiFuture = _aiService.sendTaskMessage(
+          _taskSystemPrompt,
+          prompt,
+          temperatureOverride: effectivePersona.temperatureOverride,
+        );
 
         // Race: whichever finishes first wins
         final result = await Future.any([
@@ -493,6 +581,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           final retryResponse = await _aiService.sendTaskMessage(
             _taskSystemPrompt,
             prompt,
+            temperatureOverride: effectivePersona.temperatureOverride,
           );
           totalTokens += retryResponse.totalTokens;
           developer.log(
@@ -739,9 +828,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         lastFailedAction = '';
         executedSteps.add(ActionStep(action: action, params: params));
 
-        if (activeRecipe != null && recipeStepIndex < activeRecipe.steps.length) {
+        if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
           recipeStepIndex++;
-          if (recipeStepIndex >= activeRecipe.steps.length) {
+          if (recipeStepIndex >= expandedRecipeSteps.length) {
             _report('Skill recipe finished all planned steps.');
           }
         }
@@ -778,8 +867,10 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.isNotEmpty ? executionTrace : results,
         );
 
-        // Save to skill memory
-        await _skillMemory.saveSkill(userGoal, executedSteps);
+        // Save to skill memory (skip during isolated sandbox evaluation runs)
+        if (!isSandboxMode) {
+          await _skillMemory.saveSkill(userGoal, executedSteps);
+        }
 
         await _screenService.showToast('Task Complete!');
         // Wait 4 seconds so the user can see the result before jumping back
@@ -1305,7 +1396,11 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       String response;
       try {
         _cancelCompleter = Completer<void>();
-        final aiFuture = _aiService.sendTaskMessage(_taskSystemPrompt, prompt);
+        final aiFuture = _aiService.sendTaskMessage(
+          _taskSystemPrompt,
+          prompt,
+          temperatureOverride: persona.temperatureOverride,
+        );
         final result = await Future.any([
           aiFuture.then((r) => r),
           _cancelCompleter!.future.then((_) => null),

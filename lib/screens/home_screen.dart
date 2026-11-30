@@ -211,8 +211,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     try {
       final isAgent = _mode == 'agent';
+      final activePersona = PersonaService().getActivePersona();
       final stream = _aiService
-          .sendMessageStream(text.trim(), isAgentMode: isAgent)
+          .sendMessageStream(
+            text.trim(),
+            isAgentMode: isAgent,
+            systemPromptAppendix: activePersona.systemPromptModifier,
+            temperatureOverride: activePersona.temperatureOverride,
+          )
           .timeout(
             const Duration(seconds: 90),
             onTimeout: (sink) {
@@ -1090,7 +1096,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Navigator.pop(context);
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const SkillsPersonasScreen()),
+                MaterialPageRoute(
+                  builder: (_) => SkillsPersonasScreen(aiService: _aiService),
+                ),
               ).then((_) => setState(() {}));
             },
           ),
@@ -1280,7 +1288,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const SkillsPersonasScreen()),
+                MaterialPageRoute(
+                  builder: (_) => SkillsPersonasScreen(aiService: _aiService),
+                ),
               ).then((_) => setState(() {}));
             },
           ),
@@ -1324,8 +1334,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) =>
-                          const SkillsPersonasScreen(initialTabIndex: 2),
+                      builder: (_) => SkillsPersonasScreen(
+                        initialTabIndex: 2,
+                        aiService: _aiService,
+                      ),
                     ),
                   ).then((_) => setState(() {}));
                 },
