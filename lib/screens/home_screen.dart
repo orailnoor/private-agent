@@ -228,8 +228,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       String? ecosystemContext;
       if (isAgent) {
-        final scopedSkills = CustomSkillService().getSkillsForPersona(
-          activePersona,
+        final scopedSkills = CustomSkillService().getSkillsByIds(
+          activePersona.assignedSkillIds,
+          includeDisabled: false,
+          includeDrafts: false,
         );
         if (scopedSkills.isNotEmpty) {
           ecosystemContext =
