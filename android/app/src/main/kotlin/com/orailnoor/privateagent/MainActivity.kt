@@ -417,15 +417,9 @@ class MainActivity : FlutterActivity() {
                 putExtra("telegram_text", text)
                 putExtra("telegram_msg_id", messageId)
             }
-            try {
-                appCtx.startActivity(launchIntent)
-            } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "startActivity for Telegram failed: ${e.message}")
-            }
 
             if (isDartReady && channelSink != null && currentActivity != null) {
                 android.util.Log.d("MainActivity", "Dart ready; pushing onTelegramMessageReceived with ACK")
-                currentActivity?.applyKeepScreenOn(true)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (isDartReady && channelSink != null) {
                         channelSink?.invokeMethod("onTelegramMessageReceived", msgMap, object : MethodChannel.Result {
@@ -434,15 +428,24 @@ class MainActivity : FlutterActivity() {
                             }
                             override fun error(code: String, msg: String?, details: Any?) {
                                 android.util.Log.w("MainActivity", "Dart ACK error for telegram $messageId: $msg")
+                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                             }
                             override fun notImplemented() {
                                 android.util.Log.w("MainActivity", "Dart handler notImplemented for telegram $messageId")
+                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                             }
                         })
+                    } else {
+                        try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                     }
                 }
             } else {
-                android.util.Log.d("MainActivity", "Dart not ready (isDartReady=$isDartReady); persisted in queue for startup drain")
+                android.util.Log.d("MainActivity", "Dart not ready (isDartReady=$isDartReady); launching MainActivity & persisting in queue")
+                try {
+                    appCtx.startActivity(launchIntent)
+                } catch (e: Exception) {
+                    android.util.Log.e("MainActivity", "startActivity for Telegram failed: ${e.message}")
+                }
             }
         }
 
@@ -468,6 +471,10 @@ class MainActivity : FlutterActivity() {
             }
             persistTelegramCallbackQueue(appCtx)
 
+            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
+
             if (isDartReady && channelSink != null) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (isDartReady && channelSink != null) {
@@ -477,15 +484,18 @@ class MainActivity : FlutterActivity() {
                             }
                             override fun error(code: String, msg: String?, details: Any?) {
                                 android.util.Log.w("MainActivity", "Dart ACK error for callback $callbackId: $msg")
+                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                             }
-                            override fun notImplemented() {}
+                            override fun notImplemented() {
+                                android.util.Log.w("MainActivity", "Dart handler notImplemented for callback $callbackId")
+                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
+                            }
                         })
+                    } else {
+                        try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                     }
                 }
             } else {
-                val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
                 try {
                     appCtx.startActivity(launchIntent)
                 } catch (e: Exception) {
@@ -1295,6 +1305,10 @@ class MainActivity : FlutterActivity() {
 
 class BackgroundEngineReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+        if (MainActivity.isDartReady && MainActivity.channelSink != null) {
+            android.util.Log.d("PrivateAgent", "Foreground Dart channel already ready; skipping cached engine overwrite")
+            return
+        }
         val engine = io.flutter.embedding.engine.FlutterEngineCache
             .getInstance()
             .get("myCachedEngine")

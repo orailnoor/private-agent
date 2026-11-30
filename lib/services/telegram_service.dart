@@ -205,6 +205,7 @@ class TelegramService {
     bool? autoProceedOnPersonaTimeout,
     bool? attachScreenshotOnTaskComplete,
   }) async {
+    final credentialsChanged = _botToken != botToken || _isEnabled != isEnabled;
     _botToken = botToken;
     _isEnabled = isEnabled;
     if (chatId != null && chatId.isNotEmpty) {
@@ -237,27 +238,25 @@ class TelegramService {
     }
 
     if (_isEnabled && _botToken.isNotEmpty) {
-      await startPolling();
+      await startPolling(forceReload: credentialsChanged);
     } else {
       stopPolling();
     }
-    await ScreenAutomationService().reloadTelegramPoller(
-      botToken: _botToken,
-      telegramEnabled: _isEnabled,
-    );
   }
 
-  Future<void> startPolling() async {
-    if (_isPolling) return;
+  Future<void> startPolling({bool forceReload = false}) async {
+    if (_isPolling && !forceReload) return;
     _isPolling = true;
     await ScreenAutomationService().startBackgroundService(
       botToken: _botToken,
       telegramEnabled: _isEnabled,
     );
-    await ScreenAutomationService().reloadTelegramPoller(
-      botToken: _botToken,
-      telegramEnabled: _isEnabled,
-    );
+    if (forceReload) {
+      await ScreenAutomationService().reloadTelegramPoller(
+        botToken: _botToken,
+        telegramEnabled: _isEnabled,
+      );
+    }
   }
 
   void stopPolling() {
@@ -333,16 +332,24 @@ class TelegramService {
     final parts = data.split(':');
     final action = parts.first;
 
-    if (action == 'persona_confirm' || action == 'persona_pick') {
+    if (action == 'pc' ||
+        action == 'pp' ||
+        action == 'persona_confirm' ||
+        action == 'persona_pick') {
       if (parts.length >= 3) {
         final reqId = parts[1];
-        final personaId = parts.sublist(2).join(':');
+        final target = parts.sublist(2).join(':');
         final pending = _pendingPersonaSelection;
         if (pending != null &&
             pending.requestId == reqId &&
             !pending.completer.isCompleted) {
-          final chosen = PersonaService().getPersonaById(personaId) ??
-              pending.suggestedPersona;
+          final optionIndex = int.tryParse(target);
+          final AgentPersona chosen = (optionIndex != null &&
+                  optionIndex >= 0 &&
+                  optionIndex < pending.options.length)
+              ? pending.options[optionIndex]
+              : (PersonaService().getPersonaById(target) ??
+                  pending.suggestedPersona);
           pending.completer.complete(chosen);
           await _editMessageText(
             chatId,
@@ -352,7 +359,7 @@ class TelegramService {
           return;
         }
       }
-    } else if (action == 'persona_cancel') {
+    } else if (action == 'px' || action == 'persona_cancel') {
       if (parts.length >= 2) {
         final reqId = parts[1];
         final pending = _pendingPersonaSelection;
@@ -717,6 +724,8 @@ class TelegramService {
           } catch (_) {}
         }
         await screenService.setShowWhenLocked(true);
+      } else if (!RoutineSchedulerService().isRoutineRunning) {
+        await screenService.stopExecutionMode(returnToListener: true);
       }
     }
   }
@@ -1058,39 +1067,42 @@ class TelegramService {
     required PersonaRoutingDecision decision,
     required List<AgentPersona> allPersonas,
   }) async {
-    final reqId = 'pr_${DateTime.now().microsecondsSinceEpoch}';
+    final reqId = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final others = allPersonas
+        .where((p) => p.id != decision.persona.id)
+        .toList();
+    final orderedOptions = <AgentPersona>[decision.persona, ...others];
+
     final completer = Completer<AgentPersona?>();
     _pendingPersonaSelection = _PendingPersonaSelection(
       requestId: reqId,
       chatId: chatId,
       suggestedPersona: decision.persona,
+      options: orderedOptions,
       completer: completer,
     );
 
-    final others = allPersonas
-        .where((p) => p.id != decision.persona.id)
-        .toList();
     final keyboard = <List<Map<String, String>>>[
       [
         {
           'text': '✅ Use ${decision.persona.name}',
-          'callback_data': 'persona_confirm:$reqId:${decision.persona.id}',
+          'callback_data': 'pc:$reqId:0',
         },
       ],
       for (int i = 0; i < others.length; i += 2)
         [
           {
             'text': '🔄 ${others[i].name}',
-            'callback_data': 'persona_pick:$reqId:${others[i].id}',
+            'callback_data': 'pp:$reqId:${i + 1}',
           },
           if (i + 1 < others.length)
             {
               'text': '🔄 ${others[i + 1].name}',
-              'callback_data': 'persona_pick:$reqId:${others[i + 1].id}',
+              'callback_data': 'pp:$reqId:${i + 2}',
             },
         ],
       [
-        {'text': '❌ Cancel', 'callback_data': 'persona_cancel:$reqId'},
+        {'text': '❌ Cancel', 'callback_data': 'px:$reqId'},
       ],
     ];
 
@@ -1113,21 +1125,14 @@ class TelegramService {
       replyMarkup: {'inline_keyboard': keyboard},
     );
 
+    bool timedOut = false;
     final timer = Timer(_confirmationTimeout, () {
       if (!completer.isCompleted) {
+        timedOut = true;
         if (_autoProceedOnPersonaTimeout) {
           completer.complete(decision.persona);
-          unawaited(_sendMessage(
-            chatId,
-            '⏱️ Confirmation timed out — auto-proceeding with *${decision.persona.name}*.',
-            parseMode: 'Markdown',
-          ));
         } else {
           completer.complete(null);
-          unawaited(_sendMessage(
-            chatId,
-            '⌛ Persona confirmation timed out. Request cancelled safely.',
-          ));
         }
       }
     });
@@ -1136,6 +1141,20 @@ class TelegramService {
     timer.cancel();
     if (_pendingPersonaSelection?.requestId == reqId) {
       _pendingPersonaSelection = null;
+    }
+    if (timedOut) {
+      if (_autoProceedOnPersonaTimeout) {
+        await _sendMessage(
+          chatId,
+          '⏱️ Confirmation timed out — auto-proceeding with *${decision.persona.name}*.',
+          parseMode: 'Markdown',
+        );
+      } else {
+        await _sendMessage(
+          chatId,
+          '⌛ Persona confirmation timed out. Request cancelled safely.',
+        );
+      }
     }
     return selected;
   }
@@ -1292,7 +1311,7 @@ class TelegramService {
     try {
       final url =
           Uri.parse('https://api.telegram.org/bot$_botToken/editMessageText');
-      await client
+      final resp = await client
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
@@ -1304,7 +1323,21 @@ class TelegramService {
             }),
           )
           .timeout(const Duration(seconds: 10));
-    } catch (_) {
+      if (resp.statusCode != 200) {
+        await client
+            .post(
+              url,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'chat_id': chatId,
+                'message_id': parsedMsgId,
+                'text': text,
+              }),
+            )
+            .timeout(const Duration(seconds: 10));
+      }
+    } catch (e) {
+      developer.log('editMessageText failed: $e', name: 'TelegramService');
     } finally {
       client.close();
     }
@@ -1540,12 +1573,14 @@ class _PendingPersonaSelection {
   final String requestId;
   final String chatId;
   final AgentPersona suggestedPersona;
+  final List<AgentPersona> options;
   final Completer<AgentPersona?> completer;
 
   const _PendingPersonaSelection({
     required this.requestId,
     required this.chatId,
     required this.suggestedPersona,
+    required this.options,
     required this.completer,
   });
 }

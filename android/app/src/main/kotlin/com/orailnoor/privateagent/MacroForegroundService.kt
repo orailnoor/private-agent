@@ -74,14 +74,32 @@ class MacroForegroundService : Service() {
 
         fun reloadTelegramPoller(botToken: String? = null, telegramEnabled: Boolean? = null) {
             instance?.let { service ->
+                val prefs = service.getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                val prevToken = prefs.getString("telegram_bot_token", null)
+                val prevEnabled = prefs.getBoolean("telegram_enabled", false)
+                val nextToken = botToken ?: prevToken
+                val nextEnabled = telegramEnabled ?: prevEnabled
+                val configChanged = (botToken != null && botToken != prevToken) ||
+                    (telegramEnabled != null && telegramEnabled != prevEnabled)
+
                 if (botToken != null || telegramEnabled != null) {
-                    val prefs = service.getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE).edit()
-                    botToken?.let { prefs.putString("telegram_bot_token", it) }
-                    telegramEnabled?.let { prefs.putBoolean("telegram_enabled", it) }
-                    prefs.apply()
+                    prefs.edit().apply {
+                        botToken?.let { putString("telegram_bot_token", it) }
+                        telegramEnabled?.let { putBoolean("telegram_enabled", it) }
+                        apply()
+                    }
                 }
-                service.stopTelegramPoller()
-                service.startTelegramPoller()
+
+                if (!nextEnabled || nextToken.isNullOrEmpty()) {
+                    service.stopTelegramPoller()
+                    return
+                }
+                if (configChanged || !service.isPollingTelegram || service.pollingThread?.isAlive != true) {
+                    service.stopTelegramPoller()
+                    service.startTelegramPoller()
+                } else {
+                    Log.d(TAG, "Telegram poller already active with matching config; skipping redundant restart")
+                }
             }
         }
 
@@ -117,9 +135,16 @@ class MacroForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var screenBrightWakeLock: PowerManager.WakeLock? = null
 
+    @Volatile
     private var isPollingTelegram = false
+    @Volatile
+    private var pollerGeneration: Long = 0L
+    @Volatile
+    private var activePollConnection: HttpURLConnection? = null
     private var pollingThread: Thread? = null
+    @Volatile
     private var lastUpdateId: Long = 0
+    @Volatile
     private var lastDispatchedUpdateId: Long = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -175,15 +200,21 @@ class MacroForegroundService : Service() {
                 releaseScreenBrightLock()
                 acquireLocks()
 
-                // Save credentials passed in intent if present
+                // Save credentials passed in intent if present and restart poller if config changed
                 val tokenExtra = intent?.getStringExtra("telegram_bot_token")
                 val enabledExtra = intent?.getBooleanExtra("telegram_enabled", false) ?: false
-                if (!tokenExtra.isNullOrEmpty()) {
-                    getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
-                        .edit()
+                if (tokenExtra != null) {
+                    val prefs = getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                    val prevToken = prefs.getString("telegram_bot_token", null)
+                    val prevEnabled = prefs.getBoolean("telegram_enabled", false)
+                    val changed = (tokenExtra != prevToken) || (enabledExtra != prevEnabled)
+                    prefs.edit()
                         .putString("telegram_bot_token", tokenExtra)
                         .putBoolean("telegram_enabled", enabledExtra)
                         .apply()
+                    if (changed) {
+                        stopTelegramPoller()
+                    }
                 }
 
                 startTelegramPoller()
@@ -310,12 +341,13 @@ class MacroForegroundService : Service() {
             ownPrefs.edit().putString("last_poller_token", token).apply()
         }
 
-        if (isPollingTelegram) return
+        if (isPollingTelegram && pollingThread?.isAlive == true) return
+        val generation = ++pollerGeneration
         isPollingTelegram = true
 
         pollingThread = Thread({
-            Log.d(TAG, "Native Telegram background poller thread started")
-            while (isPollingTelegram) {
+            Log.d(TAG, "Native Telegram background poller thread started (gen=$generation)")
+            while (isPollingTelegram && pollerGeneration == generation) {
                 try {
                     val currentPrefs = getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
                     val flPrefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -332,15 +364,19 @@ class MacroForegroundService : Service() {
                         break
                     }
 
-                    pollTelegramUpdates(currentToken)
+                    pollTelegramUpdates(currentToken, generation)
                 } catch (e: Exception) {
-                    Log.e(TAG, "Telegram polling cycle error: ${e.message}")
-                    try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+                    if (isPollingTelegram && pollerGeneration == generation) {
+                        Log.e(TAG, "Telegram polling cycle error: ${e.message}")
+                        try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+                    }
                 }
             }
-            isPollingTelegram = false
-            Log.d(TAG, "Native Telegram background poller thread stopped")
-        }, "TelegramPollerThread").apply {
+            if (pollerGeneration == generation) {
+                isPollingTelegram = false
+            }
+            Log.d(TAG, "Native Telegram background poller thread stopped (gen=$generation)")
+        }, "TelegramPollerThread-$generation").apply {
             isDaemon = true
             start()
         }
@@ -348,12 +384,17 @@ class MacroForegroundService : Service() {
 
     @Synchronized
     private fun stopTelegramPoller() {
+        pollerGeneration++
         isPollingTelegram = false
+        try {
+            activePollConnection?.disconnect()
+        } catch (_: Exception) {}
+        activePollConnection = null
         pollingThread?.interrupt()
         pollingThread = null
     }
 
-    private fun pollTelegramUpdates(token: String) {
+    private fun pollTelegramUpdates(token: String, generation: Long) {
         var connection: HttpURLConnection? = null
         try {
             val url = URL("https://api.telegram.org/bot$token/getUpdates")
@@ -364,6 +405,7 @@ class MacroForegroundService : Service() {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
+            activePollConnection = connection
 
             val body = JSONObject().apply {
                 if (lastUpdateId > 0) {
@@ -376,6 +418,8 @@ class MacroForegroundService : Service() {
             connection.outputStream.use { os ->
                 os.write(body.toByteArray(Charsets.UTF_8))
             }
+
+            if (!isPollingTelegram || pollerGeneration != generation) return
 
             val responseCode = connection.responseCode
             if (responseCode == 200) {
@@ -406,10 +450,12 @@ class MacroForegroundService : Service() {
                                 val cbMsg = callbackQuery.optJSONObject("message")
                                 val cbChat = cbMsg?.optJSONObject("chat")
                                 val cbFrom = callbackQuery.optJSONObject("from")
-                                val cbChatId = (cbChat?.optLong("id", 0) ?: cbFrom?.optLong("id", 0) ?: 0L).toString()
+                                val cbChatId = (cbChat?.optLong("id", 0L)?.takeIf { it != 0L }
+                                    ?: cbFrom?.optLong("id", 0L)
+                                    ?: 0L).toString()
                                 val cbMsgId = cbMsg?.optLong("message_id", 0L)?.toString() ?: ""
                                 if (callbackId.isNotEmpty() && cbChatId != "0" && data.isNotEmpty()) {
-                                    onIncomingTelegramCallback(callbackId, cbChatId, cbMsgId, data, updateId)
+                                    onIncomingTelegramCallback(callbackId, cbChatId, cbMsgId, data, token, updateId)
                                 }
                             }
                         }
@@ -417,17 +463,20 @@ class MacroForegroundService : Service() {
                 }
             } else if (responseCode == 409) {
                 Log.w(TAG, "Telegram 409 Conflict: waiting before retry...")
-                Thread.sleep(5000)
+                Thread.sleep(3000)
             } else {
                 Log.w(TAG, "Telegram getUpdates HTTP $responseCode")
                 Thread.sleep(2000)
             }
         } catch (e: Exception) {
-            if (isPollingTelegram) {
+            if (isPollingTelegram && pollerGeneration == generation) {
                 Log.w(TAG, "Network issue during Telegram polling: ${e.message}")
                 Thread.sleep(2000)
             }
         } finally {
+            if (activePollConnection === connection) {
+                activePollConnection = null
+            }
             connection?.disconnect()
         }
     }
@@ -490,6 +539,7 @@ class MacroForegroundService : Service() {
         chatId: String,
         messageId: String,
         data: String,
+        token: String,
         updateId: Long
     ) {
         if (updateId > 0 && updateId <= lastDispatchedUpdateId) {
@@ -505,7 +555,35 @@ class MacroForegroundService : Service() {
         }
 
         Log.d(TAG, "Incoming Telegram callback (updateId=$updateId): data='$data' from chat $chatId")
+        acquireLocks()
+        answerCallbackQueryDirectly(token, callbackId)
         MainActivity.dispatchTelegramCallback(this, callbackId, chatId, messageId, data)
+    }
+
+    private fun answerCallbackQueryDirectly(token: String, callbackId: String) {
+        if (token.isEmpty() || callbackId.isEmpty()) return
+        Thread({
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("https://api.telegram.org/bot$token/answerCallbackQuery")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val body = JSONObject().apply {
+                    put("callback_query_id", callbackId)
+                }.toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct answerCallbackQuery failed: ${e.message}")
+            } finally {
+                conn?.disconnect()
+            }
+        }, "TelegramAnswerCallbackThread").start()
     }
 
     private fun sendTelegramMessageDirectly(token: String, chatId: String, text: String) {

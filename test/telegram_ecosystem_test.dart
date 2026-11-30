@@ -645,10 +645,16 @@ void main() {
         (c) => c.endpoint == 'sendMessage' && c.jsonBody?['reply_markup'] != null,
       );
       final keyboard = promptCall.jsonBody!['reply_markup']['inline_keyboard'] as List;
+      for (final row in keyboard) {
+        for (final btn in (row as List)) {
+          final cbData = btn['callback_data'] as String;
+          expect(utf8.encode(cbData).length, lessThanOrEqualTo(64));
+        }
+      }
       final confirmCallbackData =
           (keyboard.first as List).first['callback_data'] as String;
-      expect(confirmCallbackData, startsWith('persona_confirm:'));
-      expect(confirmCallbackData, endsWith(':social_manager'));
+      expect(confirmCallbackData, startsWith('pc:'));
+      expect(confirmCallbackData, endsWith(':0'));
 
       // User taps Confirm button
       await telegram.handleIncomingCallbackForTest(
@@ -680,6 +686,107 @@ void main() {
               c.endpoint == 'sendMessage' &&
               c.jsonBody!['text'].toString().contains('Social Media Manager') &&
               c.jsonBody!['text'].toString().contains('Caption ready'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('picking alternate persona button with long custom ID stays <= 64 bytes and overrides persona', () async {
+      final longCustom = AgentPersona(
+        id: 'persona_custom_very_long_identifier_exceeding_sixty_four_bytes_limit_check',
+        name: 'Research_Analyst_Pro',
+        description: 'Deep web and document analysis helper',
+        systemPromptModifier: 'Cite evidence concisely.',
+      );
+      PersonaService().configureForTest(
+        initialPersonas: [...testPersonas, longCustom],
+        activePersonaId: 'general_assistant',
+        isAutoPersonaMode: true,
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      final recordedCalls = <_RecordedTelegramCall>[];
+      final fakeAi = _FakeEcosystemAiService(
+        taskResponder: (sys, prompt) => jsonEncode({
+          'persona_id': 'social_manager',
+          'confidence': 0.85,
+          'intent_type': 'chat',
+          'rationale': 'Initial suggestion.',
+        }),
+        chatResponder: ({
+          required message,
+          systemPromptAppendix,
+          memoryContext,
+          ecosystemContext,
+          historyOverride,
+        }) => 'Researched answer for $message',
+      );
+      final telegram = TelegramService(
+        ActionHandler(),
+        fakeAi,
+        clientFactory: () => _FakeTelegramHttpClient(recordedCalls),
+        confirmationTimeout: const Duration(seconds: 2),
+      )..configureForTest(botToken: 'TEST_TOKEN');
+
+      final future = telegram.handleIncomingMessageForTest(
+        'chat_long',
+        'Analyze this quarterly market report',
+        messageId: 'msg_long_1',
+      );
+
+      for (int i = 0;
+          i < 100 &&
+              !recordedCalls.any(
+                (c) =>
+                    c.endpoint == 'sendMessage' &&
+                    c.jsonBody?['reply_markup'] != null,
+              );
+          i++) {
+        await Future.delayed(const Duration(milliseconds: 10));
+      }
+
+      final promptCall = recordedCalls.lastWhere(
+        (c) => c.endpoint == 'sendMessage' && c.jsonBody?['reply_markup'] != null,
+      );
+      final keyboard = promptCall.jsonBody!['reply_markup']['inline_keyboard'] as List;
+      String? customPickCallback;
+      for (final row in keyboard) {
+        for (final btn in (row as List)) {
+          final cbData = btn['callback_data'] as String;
+          expect(utf8.encode(cbData).length, lessThanOrEqualTo(64));
+          if ((btn['text'] as String).contains('Research_Analyst_Pro')) {
+            customPickCallback = cbData;
+          }
+        }
+      }
+      expect(customPickCallback, isNotNull);
+      expect(customPickCallback, startsWith('pp:'));
+
+      await telegram.handleIncomingCallbackForTest(
+        'cb_long_1',
+        'chat_long',
+        '502',
+        customPickCallback!,
+      );
+      await future;
+
+      expect(fakeAi.chatCallCount, 1);
+      expect(fakeAi.recordedSystemAppendices.single, contains('Cite evidence concisely'));
+      expect(
+        recordedCalls.any(
+          (c) =>
+              c.endpoint == 'editMessageText' &&
+              c.jsonBody!['text'].toString().contains('Research_Analyst_Pro'),
+        ),
+        isTrue,
+      );
+      expect(
+        recordedCalls.any(
+          (c) =>
+              c.endpoint == 'sendMessage' &&
+              c.jsonBody!['text'].toString().contains('Research_Analyst_Pro') &&
+              c.jsonBody!['text'].toString().contains('Researched answer'),
         ),
         isTrue,
       );
