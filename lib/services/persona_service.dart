@@ -104,6 +104,9 @@ class PersonaService {
   }
 
   AgentPersona getActivePersona() {
+    if (_isAutoPersonaMode) {
+      return getDefaultFallbackPersona();
+    }
     final live = getAllPersonas();
     for (final p in live) {
       if (p.id == _activePersonaId) return p;
@@ -148,6 +151,7 @@ class PersonaService {
       await prefs.setBool('auto_persona_mode', enabled);
     }
     autoPersonaModeNotifier.value = enabled;
+    _updateActiveNotifier();
     personasChangedNotifier.value++;
   }
 

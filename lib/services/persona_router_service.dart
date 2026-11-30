@@ -455,8 +455,11 @@ ${jsonEncode(routineCatalog)}
     if (clean.isEmpty || clean.length > 18) return false;
     const greetings = {
       'hi',
+      'hi there',
       'hello',
+      'hello there',
       'hey',
+      'hey there',
       'ok',
       'okay',
       'thanks',

@@ -234,7 +234,7 @@ void main() {
               'isClickable': false,
               'isEditable': false,
               'isScrollable': false,
-              'bounds': '[0,100][800,250]',
+              'bounds': {'left': 0, 'top': 100, 'right': 800, 'bottom': 250},
               'index': 0,
               'depth': 1,
             },
