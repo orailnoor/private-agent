@@ -458,12 +458,17 @@ void main() {
       );
       await alphaStarted.future;
 
+      final betaQueued = Completer<int>();
       final f2 = scheduler.triggerRoutine(
         'r_beta',
         isManual: true,
         triggerType: 'notification',
+        onQueued: (position) {
+          if (!betaQueued.isCompleted) betaQueued.complete(position);
+        },
       );
 
+      expect(await betaQueued.future, 2);
       expect(TaskQueueService().queuedCount, 1);
       releaseAlpha.complete();
 
