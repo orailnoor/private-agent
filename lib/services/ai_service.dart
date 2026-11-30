@@ -109,13 +109,16 @@ SIMPLE ACTIONS (single step only):
 - read_screen: {} - Read what's currently on the screen
 - press_back: {} - Press the back button
 - lock_screen: {} - Lock the phone screen (ONLY use when the user deliberately asks to lock the phone)
+- take_screenshot: {} - Captures the current screen and shares it as an image
+- send_media: {"media_type": "photo|video|document|any", "query": "optional keyword or filename", "latest": true} - Finds a matching photo, video, or file on the phone to send back
 
 MULTI-STEP TASK (for anything that requires more than one action):
 - execute_task: {"goal": "description of the full task"} - Automatically reads screen, taps, scrolls, types step by step
 
 CRITICAL RULES:
 1. If the user request contains "and" or involves MULTIPLE steps (open + search, open + send, open + find, etc.), you MUST use execute_task. NEVER use open_app for these.
-2. execute_task handles everything: opening apps, finding elements, clicking, typing, scrolling.
+2. execute_task handles everything: opening apps, finding elements, clicking, typing, scrolling, and reading screen information.
+3. If the request matches any ACTIVE PERSONA CUSTOM SKILLS listed below, ALWAYS use execute_task with a clear goal so the skill recipe executes.
 
 Examples of when to use execute_task:
 - "Create a new alarm for 7 AM" → execute_task with goal "Create a new alarm for 7 AM"
@@ -240,10 +243,14 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     String basePrompt,
     String? appendix, {
     String? memoryContext,
+    String? ecosystemContext,
   }) {
     final buf = StringBuffer(basePrompt);
     if (appendix != null && appendix.trim().isNotEmpty) {
       buf.write('\n\nACTIVE PERSONA INSTRUCTIONS:\n${appendix.trim()}');
+    }
+    if (ecosystemContext != null && ecosystemContext.trim().isNotEmpty) {
+      buf.write('\n\n${ecosystemContext.trim()}');
     }
     if (memoryContext != null && memoryContext.trim().isNotEmpty) {
       buf.write('\n\n${memoryContext.trim()}');
@@ -272,21 +279,25 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   }
 
   /// Send a message to the AI and get a response.
+  /// Pass [historyOverride] to maintain an isolated conversation history (e.g. Telegram).
   Future<String> sendMessage(
     String message, {
     bool isAgentMode = true,
     String? systemPromptAppendix,
     double? temperatureOverride,
     String? memoryContext,
+    String? ecosystemContext,
+    List<Map<String, String>>? historyOverride,
   }) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
-    _conversationHistory.add({'role': 'user', 'content': message});
+    final activeHistory = historyOverride ?? _conversationHistory;
+    activeHistory.add({'role': 'user', 'content': message});
 
-    if (_conversationHistory.length > 20) {
-      _conversationHistory.removeRange(0, _conversationHistory.length - 20);
+    if (activeHistory.length > 20) {
+      activeHistory.removeRange(0, activeHistory.length - 20);
     }
 
     try {
@@ -295,10 +306,11 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         basePrompt,
         systemPromptAppendix,
         memoryContext: memoryContext,
+        ecosystemContext: ecosystemContext,
       );
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
-        ..._conversationHistory,
+        ...activeHistory,
       ];
 
       final requestUrl = _resolveCompletionsUrl();
@@ -386,10 +398,13 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         );
       }
 
-      _conversationHistory.add({
+      activeHistory.add({
         'role': 'assistant',
         'content': assistantMessage,
       });
+      if (activeHistory.length > 20) {
+        activeHistory.removeRange(0, activeHistory.length - 20);
+      }
 
       return assistantMessage;
     } catch (e) {
@@ -405,6 +420,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     String? systemPromptAppendix,
     double? temperatureOverride,
     String? memoryContext,
+    String? ecosystemContext,
   }) async* {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
@@ -422,6 +438,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         basePrompt,
         systemPromptAppendix,
         memoryContext: memoryContext,
+        ecosystemContext: ecosystemContext,
       );
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},

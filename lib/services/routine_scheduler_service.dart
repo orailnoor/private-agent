@@ -30,6 +30,10 @@ class RoutineSchedulerService {
   /// Callback when a Telegram message is received natively
   void Function(String chatId, String text, {String? messageId})? onTelegramMessageCallback;
 
+  /// Callback when a Telegram inline keyboard callback_query is received natively
+  void Function(String callbackId, String chatId, String messageId, String data)?
+      onTelegramCallbackCallback;
+
   bool get isRoutineRunning => _isRoutineRunning;
   String? get activeRunningRoutineId => _activeRunningRoutineId;
 
@@ -63,6 +67,15 @@ class RoutineSchedulerService {
           final msgId = call.arguments['messageId'] as String?;
           if (chatId.isNotEmpty && text.isNotEmpty) {
             onTelegramMessageCallback?.call(chatId, text, messageId: msgId);
+          }
+          return true;
+        case 'onTelegramCallbackReceived':
+          final callbackId = call.arguments['callbackId'] as String? ?? '';
+          final chatId = call.arguments['chatId'] as String? ?? '';
+          final msgId = call.arguments['messageId'] as String? ?? '';
+          final data = call.arguments['data'] as String? ?? '';
+          if (callbackId.isNotEmpty && chatId.isNotEmpty && data.isNotEmpty) {
+            onTelegramCallbackCallback?.call(callbackId, chatId, msgId, data);
           }
           return true;
       }

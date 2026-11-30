@@ -74,7 +74,8 @@ Respond with ONLY a JSON object (no markdown, no code fences):
   "action": "action_name",
   "params": {"key": "value"},
   "reasoning": "why you chose this action",
-  "is_complete": false
+  "is_complete": false,
+  "final_response": "optional full answer or extracted text for the user when completing an informational task"
 }
 
 Available actions:
@@ -99,6 +100,7 @@ Rules:
 - After typing a search query, use `press_enter` once. If the screen does not change, click the exact visible suggestion text. Do not repeat the same submit action more than twice.
 - Never scroll or swipe more than three times in a row. After three scrolls, choose the best visible result or take a different action instead of continuing to browse indefinitely.
 - Set is_complete=true ONLY when the task is fully done.
+- When finishing an informational/reading task (e.g., summarizing messages, reading emails, checking values on screen), include the complete extracted details in "final_response".
 - If you need to find something by scrolling, scroll and then check the screen again.
 - If you need to open an app (like Wikipedia, Spotify, etc.) and you cannot find it after a couple of scrolls, ASSUME it is not installed. Immediately open Chrome or Google to search for the info on the web instead.
 - If stuck after 3 attempts, set is_complete=true and explain in reasoning.
@@ -112,10 +114,13 @@ Rules:
   /// Optional [sandboxSkill], [sandboxPersona], and [sandboxParameters] allow
   /// isolated on-device evaluation of draft Skills/Personas from the Hub without
   /// touching saved SkillMemory or global active persona settings.
+  /// Optional [overridePersona] applies a per-request persona (e.g. from Auto-Select
+  /// or Telegram confirmation) without changing global active settings.
   Future<String> executeTask(
     String userGoal, {
     CustomSkill? sandboxSkill,
     AgentPersona? sandboxPersona,
+    AgentPersona? overridePersona,
     Map<String, String>? sandboxParameters,
   }) async {
     await _screenService.setTaskKeepAwake(true, owner: 'task_executor');
@@ -124,6 +129,7 @@ Rules:
         userGoal,
         sandboxSkill: sandboxSkill,
         sandboxPersona: sandboxPersona,
+        overridePersona: overridePersona,
         sandboxParameters: sandboxParameters,
       );
     } finally {
@@ -135,10 +141,15 @@ Rules:
     String userGoal, {
     CustomSkill? sandboxSkill,
     AgentPersona? sandboxPersona,
+    AgentPersona? overridePersona,
     Map<String, String>? sandboxParameters,
   }) async {
     final isSandboxMode = sandboxSkill != null || sandboxPersona != null;
-    final effectivePersona = sandboxPersona ?? PersonaService().getActivePersona();
+    final effectivePersona = sandboxPersona ??
+        overridePersona ??
+        (PersonaService().isAutoPersonaMode
+            ? PersonaService().getDefaultFallbackPersona()
+            : PersonaService().getActivePersona());
     final personaModifier = effectivePersona.systemPromptModifier.trim().isNotEmpty
         ? '\nPERSONA INSTRUCTIONS (${effectivePersona.name}):\n${effectivePersona.systemPromptModifier.trim()}\n'
         : '';
@@ -267,24 +278,18 @@ Rules:
     } else {
       try {
         final router = SkillRouterService(_aiService);
-        if (sandboxPersona != null) {
-          final scoped = CustomSkillService().getSkillsByIds(
-            sandboxPersona.assignedSkillIds,
-            includeDisabled: false,
-            includeDrafts: false,
-          );
-          matchedSkillResult = await router
-              .routeTaskWithSkills(
-                userGoal,
-                scoped,
-                temperatureOverride: sandboxPersona.temperatureOverride,
-              )
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
-        } else {
-          matchedSkillResult = await router
-              .routeTask(userGoal)
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
-        }
+        final scoped = CustomSkillService().getSkillsByIds(
+          effectivePersona.assignedSkillIds,
+          includeDisabled: false,
+          includeDrafts: false,
+        );
+        matchedSkillResult = await router
+            .routeTaskWithSkills(
+              userGoal,
+              scoped,
+              temperatureOverride: effectivePersona.temperatureOverride,
+            )
+            .timeout(const Duration(seconds: 25), onTimeout: () => null);
       } catch (e) {
         developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
       }
@@ -652,6 +657,15 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       final action = actionJson['action'] as String? ?? 'done';
       final params = actionJson['params'] as Map<String, dynamic>? ?? {};
       final reasoning = actionJson['reasoning'] as String? ?? '';
+      final finalResponse =
+          (actionJson['final_response']?.toString() ??
+                  params['final_response']?.toString() ??
+                  params['summary']?.toString() ??
+                  '')
+              .trim();
+      final resolvedCompletionText = finalResponse.isNotEmpty
+          ? finalResponse
+          : (reasoning.trim().isEmpty ? 'Done.' : reasoning.trim());
       final isComplete = actionJson['is_complete'] == true;
 
       developer.log(
@@ -807,11 +821,11 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           break;
 
         case 'done':
-          results.add('Task complete: $reasoning');
-          _report('Task complete: $reasoning');
+          results.add('Task complete: $resolvedCompletionText');
+          _report('Task complete: $resolvedCompletionText');
           await _notificationService.showTaskCompleteNotification(
             'Task Completed',
-            reasoning.trim().isEmpty ? 'Agent finished its goal.' : reasoning,
+            resolvedCompletionText,
           );
           _recordObservation(
             memoryObservations,
@@ -819,7 +833,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             action: action,
             params: params,
             reasoning: reasoning,
-            result: 'Task complete',
+            result: resolvedCompletionText,
             success: true,
             screenContent: screenContent,
           );
@@ -830,12 +844,12 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               source: 'task',
               goalOrQuery: userGoal,
               outcome: 'success',
-              finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+              finalReply: resolvedCompletionText,
               observations: memoryObservations,
             ));
           }
           await _screenService.showToast('Task completed');
-          return reasoning.trim().isEmpty ? 'Done.' : reasoning.trim();
+          return resolvedCompletionText;
 
         default:
           actionResult = 'Unknown action: $action';
@@ -975,7 +989,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             source: 'task',
             goalOrQuery: userGoal,
             outcome: 'success',
-            finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+            finalReply: resolvedCompletionText,
             observations: memoryObservations,
           ));
         }
@@ -983,7 +997,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         await _screenService.showToast('Task Complete!');
         // Wait 4 seconds so the user can see the result before jumping back
         await Future.delayed(const Duration(seconds: 4));
-        return reasoning.trim().isEmpty ? 'Done.' : reasoning.trim();
+        return resolvedCompletionText;
       }
     }
 

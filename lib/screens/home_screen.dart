@@ -17,6 +17,7 @@ import 'task_history_screen.dart';
 import 'skills_personas_screen.dart';
 import '../services/persona_service.dart';
 import '../services/persona_memory_service.dart';
+import '../services/persona_router_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
@@ -213,18 +214,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     try {
       final isAgent = _mode == 'agent';
-      final activePersona = PersonaService().getActivePersona();
+      final trimmedInput = text.trim();
+      final routingDecision = await PersonaRouterService(
+        _aiService,
+      ).resolveRequest(trimmedInput);
+      final activePersona = routingDecision.persona;
+      final effectiveQuery = routingDecision.effectiveQuery.isNotEmpty
+          ? routingDecision.effectiveQuery
+          : trimmedInput;
       final memoryContext = await PersonaMemoryService().buildPromptContext(
         activePersona,
-        queryText: text.trim(),
+        queryText: effectiveQuery,
       );
+      String? ecosystemContext;
+      if (isAgent) {
+        final scopedSkills = CustomSkillService().getSkillsForPersona(
+          activePersona,
+        );
+        if (scopedSkills.isNotEmpty) {
+          ecosystemContext =
+              'Active Persona: ${activePersona.name}\nScoped Skills Available: ${scopedSkills.map((s) => '${s.name} (${s.description})').join('; ')}';
+        }
+      }
       final stream = _aiService
           .sendMessageStream(
-            text.trim(),
+            effectiveQuery,
             isAgentMode: isAgent,
             systemPromptAppendix: activePersona.systemPromptModifier,
             temperatureOverride: activePersona.temperatureOverride,
             memoryContext: memoryContext,
+            ecosystemContext: ecosystemContext,
           )
           .timeout(
             const Duration(seconds: 90),
@@ -246,6 +265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _messages[assistantIndex] = ChatMessage(
               role: 'assistant',
               content: accumulated,
+              personaName: activePersona.name,
             );
           });
           _scrollToBottom();
@@ -262,12 +282,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _messages.removeAt(assistantIndex);
         });
 
-        await _showTaskProgressOverlay('Starting: ${text.trim()}');
+        await _showTaskProgressOverlay('Starting: $trimmedInput');
 
-        // Execute the action (pass aiService for multi-step tasks)
+        // Execute the action (pass aiService & resolved persona for multi-step tasks)
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
+          persona: activePersona,
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
@@ -283,18 +304,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onConfirmationRequired: (prompt) => _showConfirmationDialog(prompt),
         );
 
+        final isTaskAction = action.action == 'execute_task';
+        final successContent = isTaskAction &&
+                result.details != null &&
+                result.details!.trim().isNotEmpty
+            ? result.details!.trim()
+            : (action.response.isNotEmpty
+                  ? action.response
+                  : (result.details ?? 'Done.'));
+
         setState(() {
           _messages.add(
             ChatMessage(
               role: 'assistant',
               content: result.success
-                  ? (action.response.isNotEmpty
-                        ? action.response
-                        : (result.details ?? 'Done.'))
+                  ? successContent
                   : (action.response.isNotEmpty
                         ? '${action.response}\n\n⚠️ ${result.details}'
                         : '⚠️ ${result.details}'),
               actionResult: result,
+              personaName: activePersona.name,
             ),
           );
         });
@@ -317,7 +346,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               persona: activePersona,
               aiService: _aiService,
               source: 'chat',
-              goalOrQuery: text.trim(),
+              goalOrQuery: effectiveQuery,
               outcome: 'success',
               finalReply: result.details ?? action.response,
             ));
@@ -331,7 +360,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           persona: activePersona,
           aiService: _aiService,
           source: 'chat',
-          goalOrQuery: text.trim(),
+          goalOrQuery: effectiveQuery,
           outcome: 'info',
           finalReply: accumulated,
         ));
@@ -1259,68 +1288,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildPersonaSelectorBar(bool isDark) {
-    final personas = PersonaService().getAllPersonas();
-    final activePersona = PersonaService().getActivePersona();
+    final personaService = PersonaService();
+    return ValueListenableBuilder<bool>(
+      valueListenable: personaService.autoPersonaModeNotifier,
+      builder: (context, isAutoMode, _) {
+        final personas = personaService.getAllPersonas();
+        final activePersona = personaService.getActivePersona();
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Row(
-                children: [
-                  ...personas.map((persona) {
-                    final isSelected = persona.id == activePersona.id;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        avatar: Icon(
-                          _getPersonaIcon(persona.avatarIcon),
-                          size: 15,
-                          color: isSelected ? Colors.white : Theme.of(context).primaryColor,
-                        ),
-                        label: Text(
-                          persona.name,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                            color: isSelected
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          avatar: Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 15,
+                            color: isAutoMode
                                 ? Colors.white
-                                : (isDark ? Colors.white70 : Colors.black87),
+                                : Theme.of(context).primaryColor,
                           ),
+                          label: Text(
+                            'Auto',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight:
+                                  isAutoMode ? FontWeight.bold : FontWeight.w500,
+                              color: isAutoMode
+                                  ? Colors.white
+                                  : (isDark ? Colors.white70 : Colors.black87),
+                            ),
+                          ),
+                          selected: isAutoMode,
+                          selectedColor: Theme.of(context).primaryColor,
+                          onSelected: (selected) async {
+                            if (selected) {
+                              await personaService.setAutoPersonaMode(true);
+                              if (mounted) setState(() {});
+                            }
+                          },
                         ),
-                        selected: isSelected,
-                        selectedColor: Theme.of(context).primaryColor,
-                        onSelected: (selected) async {
-                          if (selected) {
-                            await PersonaService().setActivePersona(persona.id);
-                            setState(() {});
-                          }
-                        },
                       ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.tune_rounded, size: 20),
-            tooltip: 'Personas & Skills Hub',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SkillsPersonasScreen(aiService: _aiService),
+                      ...personas.map((persona) {
+                        final isSelected =
+                            !isAutoMode && persona.id == activePersona.id;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            avatar: Icon(
+                              _getPersonaIcon(persona.avatarIcon),
+                              size: 15,
+                              color: isSelected
+                                  ? Colors.white
+                                  : Theme.of(context).primaryColor,
+                            ),
+                            label: Text(
+                              persona.name,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: isSelected
+                                    ? FontWeight.bold
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? Colors.white
+                                    : (isDark ? Colors.white70 : Colors.black87),
+                              ),
+                            ),
+                            selected: isSelected,
+                            selectedColor: Theme.of(context).primaryColor,
+                            onSelected: (selected) async {
+                              if (selected) {
+                                await personaService.pinPersona(persona.id);
+                                if (mounted) setState(() {});
+                              }
+                            },
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ).then((_) => setState(() {}));
-            },
+              ),
+              IconButton(
+                icon: const Icon(Icons.tune_rounded, size: 20),
+                tooltip: 'Personas & Skills Hub',
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          SkillsPersonasScreen(aiService: _aiService),
+                    ),
+                  ).then((_) => setState(() {}));
+                },
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 

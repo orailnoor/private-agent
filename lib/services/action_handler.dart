@@ -1,4 +1,6 @@
+import 'package:permission_handler/permission_handler.dart';
 import '../models/agent_action.dart';
+import '../models/agent_persona.dart';
 import '../models/chat_message.dart';
 import 'app_launcher_service.dart';
 import 'contacts_service.dart';
@@ -29,11 +31,14 @@ class ActionHandler {
   Future<AgentActionResult> execute(
     AgentAction action, {
     AiService? aiService,
+    AgentPersona? persona,
     void Function(String)? onProgress,
     Future<bool> Function(String)? onConfirmationRequired,
   }) async {
     try {
       String result;
+      bool actionSuccess = true;
+      Map<String, dynamic>? metadata;
 
       switch (action.action) {
         case 'open_app':
@@ -152,6 +157,93 @@ class ActionHandler {
           await Future.delayed(const Duration(milliseconds: 150));
           final locked = await _screenAutomation.lockScreen();
           result = locked ? 'Screen locked.' : 'Could not lock screen.';
+          actionSuccess = locked;
+          break;
+
+        case 'take_screenshot':
+          final base64Img = await _screenAutomation.takeScreenshot();
+          if (base64Img != null && base64Img.isNotEmpty) {
+            result = 'Screenshot captured successfully.';
+            metadata = {
+              'media_type': 'screenshot',
+              'base64': base64Img,
+            };
+          } else {
+            actionSuccess = false;
+            result =
+                'Could not capture screenshot. Ensure Accessibility Service is active on Android 11+.';
+          }
+          break;
+
+        case 'send_media':
+          final mediaType =
+              (action.params['media_type'] as String? ?? 'any').toLowerCase();
+          final query = action.params['query'] as String?;
+          final explicitPath = action.params['path'] as String?;
+
+          if (explicitPath != null && explicitPath.trim().isNotEmpty) {
+            final cached =
+                await _screenAutomation.copyMediaToCache(explicitPath.trim());
+            if (cached != null && cached.isNotEmpty) {
+              final extName = explicitPath.split('/').last;
+              result = 'Prepared file "$extName" for sharing.';
+              metadata = {
+                'media_type': mediaType == 'any' ? 'document' : mediaType,
+                'file_path': cached,
+                'file_name': extName,
+              };
+            } else {
+              actionSuccess = false;
+              result = 'Could not read file at "$explicitPath" (or exceeds 50MB limit).';
+            }
+          } else {
+            var matches = await _screenAutomation.queryDeviceMedia(
+              mediaType: mediaType,
+              query: query,
+              limit: 5,
+            );
+            if (matches.isEmpty) {
+              try {
+                if (mediaType == 'photo' || mediaType == 'image' || mediaType == 'any') {
+                  await Permission.photos.request();
+                }
+                if (mediaType == 'video' || mediaType == 'any') {
+                  await Permission.videos.request();
+                }
+                await Permission.storage.request();
+              } catch (_) {}
+              matches = await _screenAutomation.queryDeviceMedia(
+                mediaType: mediaType,
+                query: query,
+                limit: 5,
+              );
+            }
+            if (matches.isEmpty) {
+              actionSuccess = false;
+              result = query != null && query.trim().isNotEmpty
+                  ? 'No matching $mediaType found for "$query".'
+                  : 'No $mediaType files found on device storage.';
+            } else {
+              final best = matches.first;
+              final uri = best['uri']?.toString() ?? '';
+              final name = best['name']?.toString() ?? 'media';
+              final cached =
+                  await _screenAutomation.copyMediaToCache(uri, fileName: name);
+              if (cached == null || cached.isEmpty) {
+                actionSuccess = false;
+                result =
+                    'Found "$name", but could not prepare it (check media permissions or 50MB Telegram size limit).';
+              } else {
+                result = 'Prepared ${best['mediaType']} "$name".';
+                metadata = {
+                  'media_type': best['mediaType']?.toString() ?? mediaType,
+                  'file_path': cached,
+                  'file_name': name,
+                  'mime_type': best['mimeType']?.toString(),
+                };
+              }
+            }
+          }
           break;
 
         // ─── Multi-Step Task Execution ────────────────────────
@@ -159,6 +251,7 @@ class ActionHandler {
         case 'execute_task':
           final goal = action.params['goal'] as String? ?? action.response;
           if (aiService == null) {
+            actionSuccess = false;
             result = 'AI service not available for task execution.';
             break;
           }
@@ -170,7 +263,10 @@ class ActionHandler {
             onProgress: onProgress,
             onConfirmationRequired: onConfirmationRequired,
           );
-          result = await _currentExecutor!.executeTask(goal);
+          result = await _currentExecutor!.executeTask(
+            goal,
+            overridePersona: persona,
+          );
           _currentExecutor = null;
           break;
 
@@ -180,8 +276,9 @@ class ActionHandler {
 
       return AgentActionResult(
         actionType: action.action,
-        success: true,
+        success: actionSuccess,
         details: result,
+        metadata: metadata,
       );
     } catch (e) {
       return AgentActionResult(

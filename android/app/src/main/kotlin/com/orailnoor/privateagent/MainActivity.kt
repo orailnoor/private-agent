@@ -223,8 +223,11 @@ class MainActivity : FlutterActivity() {
         private val pendingRoutineIds = java.util.Collections.synchronizedList(mutableListOf<String>())
         private val pendingTelegramMessages = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
         private val seenTelegramMsgIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        private val pendingTelegramCallbacks = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
+        private val seenTelegramCallbackIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private const val PREFS_NAME = "PrivateAgentPrefs"
         private const val KEY_TELEGRAM_QUEUE = "pending_telegram_queue"
+        private const val KEY_TELEGRAM_CB_QUEUE = "pending_telegram_cb_queue"
         private const val KEY_ROUTINE_QUEUE = "pending_routine_queue"
         const val FILE_PICKER_REQUEST_CODE = 4123
 
@@ -234,6 +237,7 @@ class MainActivity : FlutterActivity() {
                 !(intent?.getStringExtra("trigger_routine_id").isNullOrEmpty())
             return hasIntentTrigger ||
                 synchronized(pendingTelegramMessages) { pendingTelegramMessages.isNotEmpty() } ||
+                synchronized(pendingTelegramCallbacks) { pendingTelegramCallbacks.isNotEmpty() } ||
                 synchronized(pendingRoutineIds) { pendingRoutineIds.isNotEmpty() }
         }
 
@@ -256,6 +260,29 @@ class MainActivity : FlutterActivity() {
                     .commit()
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Failed to persist telegram queue: ${e.message}")
+            }
+        }
+
+        private fun persistTelegramCallbackQueue(context: android.content.Context) {
+            try {
+                val arr = org.json.JSONArray()
+                synchronized(pendingTelegramCallbacks) {
+                    for (cb in pendingTelegramCallbacks) {
+                        val obj = org.json.JSONObject().apply {
+                            put("callbackId", cb["callbackId"] ?: "")
+                            put("chatId", cb["chatId"] ?: "")
+                            put("messageId", cb["messageId"] ?: "")
+                            put("data", cb["data"] ?: "")
+                        }
+                        arr.put(obj)
+                    }
+                }
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TELEGRAM_CB_QUEUE, arr.toString())
+                    .commit()
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Failed to persist telegram callback queue: ${e.message}")
             }
         }
 
@@ -309,9 +336,46 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                val cbJson = prefs.getString(KEY_TELEGRAM_CB_QUEUE, null)
+                if (!cbJson.isNullOrEmpty()) {
+                    val arr = org.json.JSONArray(cbJson)
+                    synchronized(pendingTelegramCallbacks) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val cbId = obj.optString("callbackId", "")
+                            val cId = obj.optString("chatId", "")
+                            val mId = obj.optString("messageId", "")
+                            val data = obj.optString("data", "")
+                            if (cbId.isNotEmpty() && cId.isNotEmpty() && data.isNotEmpty()) {
+                                val exists = pendingTelegramCallbacks.any { it["callbackId"] == cbId }
+                                if (!exists && !seenTelegramCallbackIds.contains(cbId)) {
+                                    pendingTelegramCallbacks.add(
+                                        mapOf(
+                                            "callbackId" to cbId,
+                                            "chatId" to cId,
+                                            "messageId" to mId,
+                                            "data" to data
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Failed to load persisted queues: ${e.message}")
             }
+        }
+
+        private fun removePendingTelegramCallback(context: android.content.Context, callbackId: String) {
+            synchronized(pendingTelegramCallbacks) {
+                if (callbackId.isNotEmpty()) {
+                    pendingTelegramCallbacks.removeAll { it["callbackId"] == callbackId }
+                } else if (pendingTelegramCallbacks.isNotEmpty()) {
+                    pendingTelegramCallbacks.removeAt(0)
+                }
+            }
+            persistTelegramCallbackQueue(context)
         }
 
         private fun removePendingTelegramMessage(context: android.content.Context, messageId: String) {
@@ -379,6 +443,54 @@ class MainActivity : FlutterActivity() {
                 }
             } else {
                 android.util.Log.d("MainActivity", "Dart not ready (isDartReady=$isDartReady); persisted in queue for startup drain")
+            }
+        }
+
+        fun dispatchTelegramCallback(
+            context: android.content.Context,
+            callbackId: String,
+            chatId: String,
+            messageId: String,
+            data: String
+        ) {
+            val appCtx = context.applicationContext
+            if (callbackId.isNotEmpty() && !seenTelegramCallbackIds.add(callbackId)) {
+                return
+            }
+            val cbMap = mapOf(
+                "callbackId" to callbackId,
+                "chatId" to chatId,
+                "messageId" to messageId,
+                "data" to data
+            )
+            synchronized(pendingTelegramCallbacks) {
+                pendingTelegramCallbacks.add(cbMap)
+            }
+            persistTelegramCallbackQueue(appCtx)
+
+            if (isDartReady && channelSink != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (isDartReady && channelSink != null) {
+                        channelSink?.invokeMethod("onTelegramCallbackReceived", cbMap, object : MethodChannel.Result {
+                            override fun success(res: Any?) {
+                                removePendingTelegramCallback(appCtx, callbackId)
+                            }
+                            override fun error(code: String, msg: String?, details: Any?) {
+                                android.util.Log.w("MainActivity", "Dart ACK error for callback $callbackId: $msg")
+                            }
+                            override fun notImplemented() {}
+                        })
+                    }
+                }
+            } else {
+                val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                }
+                try {
+                    appCtx.startActivity(launchIntent)
+                } catch (e: Exception) {
+                    android.util.Log.e("MainActivity", "startActivity for Telegram callback failed: ${e.message}")
+                }
             }
         }
 
@@ -773,6 +885,17 @@ class MainActivity : FlutterActivity() {
                             result.success(list)
                         }
 
+                        "getPendingTelegramCallbacks" -> {
+                            loadPersistedQueues(context)
+                            val list = synchronized(pendingTelegramCallbacks) {
+                                val copy = pendingTelegramCallbacks.toList()
+                                pendingTelegramCallbacks.clear()
+                                copy
+                            }
+                            persistTelegramCallbackQueue(context)
+                            result.success(list)
+                        }
+
                         "reloadTelegramPoller" -> {
                             val botToken = call.argument<String>("botToken")
                             val telegramEnabled = call.argument<Boolean>("telegramEnabled")
@@ -1008,6 +1131,158 @@ class MainActivity : FlutterActivity() {
                             } catch (e: Exception) {
                                 android.util.Log.e("PrivateAgent", "Failed to save file to downloads", e)
                                 result.error("SAVE_ERROR", e.message, null)
+                            }
+                        }
+
+                        "queryDeviceMedia" -> {
+                            val mediaType = call.argument<String>("mediaType") ?: "any"
+                            val query = call.argument<String>("query")?.trim()?.lowercase() ?: ""
+                            val limit = (call.argument<Number>("limit")?.toInt() ?: 8).coerceIn(1, 30)
+                            Thread({
+                                try {
+                                    val results = mutableListOf<Map<String, Any>>()
+
+                                    fun scanStore(contentUri: Uri, resolvedType: String) {
+                                        val projection = arrayOf(
+                                            android.provider.MediaStore.MediaColumns._ID,
+                                            android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                                            android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                                            android.provider.MediaStore.MediaColumns.SIZE,
+                                            android.provider.MediaStore.MediaColumns.DATE_ADDED
+                                        )
+                                        val sortOrder = "${android.provider.MediaStore.MediaColumns.DATE_ADDED} DESC"
+                                        context.contentResolver.query(contentUri, projection, null, null, sortOrder)?.use { cursor ->
+                                            val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID)
+                                            val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
+                                            val mimeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.MIME_TYPE)
+                                            val sizeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.SIZE)
+                                            val dateCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.DATE_ADDED)
+                                            var scanned = 0
+                                            while (cursor.moveToNext() && scanned < 150) {
+                                                scanned++
+                                                val id = cursor.getLong(idCol)
+                                                val name = cursor.getString(nameCol) ?: ""
+                                                if (query.isNotEmpty() && !name.lowercase().contains(query)) continue
+                                                val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
+                                                val size = cursor.getLong(sizeCol)
+                                                val dateAdded = cursor.getLong(dateCol)
+                                                val itemUri = android.content.ContentUris.withAppendedId(contentUri, id)
+                                                results.add(
+                                                    mapOf(
+                                                        "uri" to itemUri.toString(),
+                                                        "name" to name,
+                                                        "mimeType" to mime,
+                                                        "sizeBytes" to size,
+                                                        "dateAdded" to dateAdded,
+                                                        "mediaType" to resolvedType
+                                                    )
+                                                )
+                                                if (results.size >= limit * 2) break
+                                            }
+                                        }
+                                    }
+
+                                    if (mediaType == "photo" || mediaType == "image" || mediaType == "any") {
+                                        scanStore(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo")
+                                    }
+                                    if (mediaType == "video" || mediaType == "any") {
+                                        scanStore(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video")
+                                    }
+                                    if (mediaType == "document" || mediaType == "file" || mediaType == "any") {
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                            scanStore(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, "document")
+                                        } else {
+                                            val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                                                android.os.Environment.DIRECTORY_DOWNLOADS
+                                            )
+                                            dir?.listFiles()?.sortedByDescending { it.lastModified() }?.take(50)?.forEach { f ->
+                                                if (f.isFile && (query.isEmpty() || f.name.lowercase().contains(query))) {
+                                                    results.add(
+                                                        mapOf(
+                                                            "uri" to f.absolutePath,
+                                                            "name" to f.name,
+                                                            "mimeType" to "application/octet-stream",
+                                                            "sizeBytes" to f.length(),
+                                                            "dateAdded" to (f.lastModified() / 1000L),
+                                                            "mediaType" to "document"
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    results.sortByDescending { (it["dateAdded"] as? Long) ?: 0L }
+                                    val finalItems = results.take(limit)
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        result.success(finalItems)
+                                    }
+                                } catch (e: Exception) {
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        result.error("MEDIA_QUERY_ERROR", e.message, null)
+                                    }
+                                }
+                            }, "MediaQueryThread").start()
+                        }
+
+                        "copyMediaToCache" -> {
+                            val uriOrPath = call.argument<String>("uriOrPath") ?: ""
+                            val fileName = call.argument<String>("fileName") ?: "media_${System.currentTimeMillis()}"
+                            if (uriOrPath.isEmpty()) {
+                                result.error("INVALID_ARG", "uriOrPath is required", null)
+                            } else {
+                                Thread({
+                                    try {
+                                        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                        val outFile = java.io.File(context.cacheDir, "tg_media_${System.currentTimeMillis()}_$safeName")
+                                        val maxBytes = 50L * 1024L * 1024L
+                                        var total = 0L
+
+                                        val inputStream = if (uriOrPath.startsWith("content://")) {
+                                            context.contentResolver.openInputStream(Uri.parse(uriOrPath))
+                                        } else {
+                                            val f = java.io.File(uriOrPath)
+                                            if (f.exists() && f.isFile) java.io.FileInputStream(f) else null
+                                        }
+
+                                        if (inputStream == null) {
+                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                result.error("OPEN_FAILED", "Could not open media source", null)
+                                            }
+                                        } else {
+                                            var exceededLimit = false
+                                            inputStream.use { inp ->
+                                                java.io.FileOutputStream(outFile).use { out ->
+                                                    val buf = ByteArray(8192)
+                                                    while (true) {
+                                                        val n = inp.read(buf)
+                                                        if (n <= 0) break
+                                                        total += n
+                                                        if (total > maxBytes) {
+                                                            exceededLimit = true
+                                                            break
+                                                        }
+                                                        out.write(buf, 0, n)
+                                                    }
+                                                }
+                                            }
+                                            if (exceededLimit) {
+                                                outFile.delete()
+                                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                    result.error("FILE_TOO_LARGE", "Media exceeds Telegram 50MB Bot API upload limit", null)
+                                                }
+                                            } else {
+                                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                    result.success(outFile.absolutePath)
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            result.error("COPY_FAILED", e.message, null)
+                                        }
+                                    }
+                                }, "MediaCopyThread").start()
                             }
                         }
 

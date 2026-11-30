@@ -46,6 +46,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   late TextEditingController _telegramTokenController;
   bool _obscureKey = true;
   bool _telegramEnabled = false;
+  bool _autoProceedOnPersonaTimeout = false;
+  bool _attachScreenshotOnTask = false;
   double _maxSteps = 15;
   bool _disableMaxSteps = false;
   late TextEditingController _maxTokensController;
@@ -79,6 +81,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       text: widget.telegramService.botToken,
     );
     _telegramEnabled = widget.telegramService.isEnabled;
+    _autoProceedOnPersonaTimeout =
+        widget.telegramService.autoProceedOnPersonaTimeout;
+    _attachScreenshotOnTask =
+        widget.telegramService.attachScreenshotOnTaskComplete;
     _maxSteps = widget.aiService.rawMaxSteps.toDouble();
     _disableMaxSteps = widget.aiService.disableMaxSteps;
     _temperature = widget.aiService.temperature;
@@ -233,6 +239,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     widget.telegramService.saveSettings(
       botToken: _telegramTokenController.text.trim(),
       isEnabled: _telegramEnabled,
+      autoProceedOnPersonaTimeout: _autoProceedOnPersonaTimeout,
+      attachScreenshotOnTaskComplete: _attachScreenshotOnTask,
     );
 
     widget.aiService.saveMaxSteps(_maxSteps.toInt());
@@ -853,6 +861,30 @@ class _SettingsScreenState extends State<SettingsScreen>
                 value: _telegramEnabled,
                 onChanged: (val) {
                   setState(() => _telegramEnabled = val);
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
+              SwitchListTile(
+                title: const Text('Auto-Proceed After Persona Timeout'),
+                subtitle: const Text(
+                  'If a Telegram persona confirmation times out (2 min), continue with the suggested persona instead of cancelling',
+                ),
+                value: _autoProceedOnPersonaTimeout,
+                onChanged: (val) {
+                  setState(() => _autoProceedOnPersonaTimeout = val);
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
+              SwitchListTile(
+                title: const Text('Attach Screenshot After Telegram Tasks'),
+                subtitle: const Text(
+                  'Send a final screenshot when a Telegram UI automation task completes',
+                ),
+                value: _attachScreenshotOnTask,
+                onChanged: (val) {
+                  setState(() => _attachScreenshotOnTask = val);
                   _autoSave();
                 },
                 contentPadding: EdgeInsets.zero,

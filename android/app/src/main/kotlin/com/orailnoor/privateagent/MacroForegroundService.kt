@@ -370,7 +370,7 @@ class MacroForegroundService : Service() {
                     put("offset", lastUpdateId + 1)
                 }
                 put("timeout", 20)
-                put("allowed_updates", JSONArray().put("message"))
+                put("allowed_updates", JSONArray().put("message").put("callback_query"))
             }.toString()
 
             connection.outputStream.use { os ->
@@ -397,6 +397,19 @@ class MacroForegroundService : Service() {
                                 val chatId = chat?.optLong("id", 0)?.toString() ?: ""
                                 if (text.isNotEmpty() && chatId.isNotEmpty()) {
                                     onIncomingTelegramMessage(chatId, text, token, updateId)
+                                }
+                            }
+                            val callbackQuery = update.optJSONObject("callback_query")
+                            if (callbackQuery != null) {
+                                val callbackId = callbackQuery.optString("id", "")
+                                val data = callbackQuery.optString("data", "")
+                                val cbMsg = callbackQuery.optJSONObject("message")
+                                val cbChat = cbMsg?.optJSONObject("chat")
+                                val cbFrom = callbackQuery.optJSONObject("from")
+                                val cbChatId = (cbChat?.optLong("id", 0) ?: cbFrom?.optLong("id", 0) ?: 0L).toString()
+                                val cbMsgId = cbMsg?.optLong("message_id", 0L)?.toString() ?: ""
+                                if (callbackId.isNotEmpty() && cbChatId != "0" && data.isNotEmpty()) {
+                                    onIncomingTelegramCallback(callbackId, cbChatId, cbMsgId, data, updateId)
                                 }
                             }
                         }
@@ -470,6 +483,29 @@ class MacroForegroundService : Service() {
         // Dispatch via persistent queue/channel bridge with ACK guarantee
         val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
         MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
+    }
+
+    private fun onIncomingTelegramCallback(
+        callbackId: String,
+        chatId: String,
+        messageId: String,
+        data: String,
+        updateId: Long
+    ) {
+        if (updateId > 0 && updateId <= lastDispatchedUpdateId) {
+            Log.d(TAG, "Skipping duplicate callback updateId=$updateId")
+            return
+        }
+        if (updateId > lastDispatchedUpdateId) {
+            lastDispatchedUpdateId = updateId
+            getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                .edit()
+                .putLong("last_dispatched_update_id", lastDispatchedUpdateId)
+                .apply()
+        }
+
+        Log.d(TAG, "Incoming Telegram callback (updateId=$updateId): data='$data' from chat $chatId")
+        MainActivity.dispatchTelegramCallback(this, callbackId, chatId, messageId, data)
     }
 
     private fun sendTelegramMessageDirectly(token: String, chatId: String, text: String) {
