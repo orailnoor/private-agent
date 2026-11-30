@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_persona.dart';
-import 'custom_skill_service.dart';
 
 class PersonaService {
   static final PersonaService _instance = PersonaService._internal();
@@ -14,11 +13,32 @@ class PersonaService {
   List<AgentPersona> _personas = [];
   String _activePersonaId = 'general_assistant';
   bool _isLoaded = false;
+  bool _skipDiskIoForTest = false;
+  Future<Directory> Function()? _directoryProvider;
 
   final ValueNotifier<AgentPersona?> activePersonaNotifier = ValueNotifier(null);
+  final ValueNotifier<int> personasChangedNotifier = ValueNotifier(0);
+
+  @visibleForTesting
+  void configureForTest({
+    List<AgentPersona>? initialPersonas,
+    String activePersonaId = 'general_assistant',
+    Future<Directory> Function()? directoryProvider,
+    bool skipDiskIo = false,
+  }) {
+    _personas = initialPersonas != null ? List.from(initialPersonas) : [];
+    _activePersonaId = activePersonaId;
+    _directoryProvider = directoryProvider;
+    _skipDiskIoForTest = skipDiskIo;
+    _isLoaded = true;
+    _updateActiveNotifier();
+    personasChangedNotifier.value++;
+  }
 
   Future<File> get _localFile async {
-    final directory = await getApplicationDocumentsDirectory();
+    final directory = _directoryProvider != null
+        ? await _directoryProvider!()
+        : await getApplicationDocumentsDirectory();
     return File('${directory.path}/personas.json');
   }
 
@@ -46,26 +66,48 @@ class PersonaService {
     }
 
     _updateActiveNotifier();
+    personasChangedNotifier.value++;
     _isLoaded = true;
   }
 
-  List<AgentPersona> getAllPersonas() {
-    return List.unmodifiable(_personas);
+  List<AgentPersona> getAllPersonas({bool includeDrafts = false}) {
+    if (includeDrafts) return List.unmodifiable(_personas);
+    return List.unmodifiable(_personas.where((p) => !p.isDraft));
+  }
+
+  List<AgentPersona> getDraftPersonas() {
+    return List.unmodifiable(_personas.where((p) => p.isDraft));
+  }
+
+  AgentPersona? getDraftForPersona(String parentPersonaId) {
+    for (final persona in _personas) {
+      if (persona.draftOfPersonaId == parentPersonaId) return persona;
+    }
+    return null;
+  }
+
+  AgentPersona? getPersonaById(String id) {
+    for (final p in _personas) {
+      if (p.id == id) return p;
+    }
+    return null;
   }
 
   AgentPersona getActivePersona() {
-    try {
-      return _personas.firstWhere((p) => p.id == _activePersonaId);
-    } catch (_) {
-      return _personas.isNotEmpty ? _personas.first : _getDefaultPersonas().first;
+    final live = getAllPersonas();
+    for (final p in live) {
+      if (p.id == _activePersonaId) return p;
     }
+    return live.isNotEmpty ? live.first : _getDefaultPersonas().first;
   }
 
   Future<void> setActivePersona(String id) async {
-    if (_personas.any((p) => p.id == id)) {
+    if (_personas.any((p) => p.id == id && !p.isDraft)) {
       _activePersonaId = id;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('active_persona_id', id);
+      if (!_skipDiskIoForTest) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('active_persona_id', id);
+      }
       _updateActiveNotifier();
     }
   }
@@ -81,64 +123,190 @@ class PersonaService {
     if (_activePersonaId == persona.id) {
       _updateActiveNotifier();
     }
+    personasChangedNotifier.value++;
   }
 
-  Future<void> deletePersona(String id) async {
-    if (_personas.length <= 1) return; // Prevent deleting the last persona
-    _personas.removeWhere((p) => p.id == id);
-    if (_activePersonaId == id) {
-      _activePersonaId = _personas.first.id;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('active_persona_id', _activePersonaId);
+  Future<AgentPersona> saveDraft(AgentPersona draft) async {
+    final parentId = draft.draftOfPersonaId;
+    if (parentId != null && parentId.isNotEmpty) {
+      _personas.removeWhere(
+        (p) => p.isDraft && p.draftOfPersonaId == parentId && p.id != draft.id,
+      );
+    }
+    final index = _personas.indexWhere((p) => p.id == draft.id);
+    if (index >= 0) {
+      _personas[index] = draft;
+    } else {
+      _personas.add(draft);
+    }
+    await _saveAll();
+    personasChangedNotifier.value++;
+    return draft;
+  }
+
+  Future<AgentPersona?> promoteDraft(String draftId) async {
+    final draft = getPersonaById(draftId);
+    if (draft == null) return null;
+
+    final parentId = draft.draftOfPersonaId;
+    final parentIndex =
+        parentId != null ? _personas.indexWhere((p) => p.id == parentId) : -1;
+
+    if (parentIndex < 0) {
+      final standalone = draft.copyWith(clearDraftOfPersonaId: true);
+      await savePersona(standalone);
+      return standalone;
+    }
+
+    final original = _personas[parentIndex];
+    final snapshot = original.toJson(includeSnapshot: false);
+
+    final promoted = draft.copyWith(
+      id: original.id,
+      isDefault: original.isDefault,
+      clearDraftOfPersonaId: true,
+      previousVersionSnapshot: snapshot,
+    );
+
+    _personas[parentIndex] = promoted;
+    _personas.removeWhere((p) => p.id == draftId);
+    await _saveAll();
+    if (_activePersonaId == original.id) {
+      _updateActiveNotifier();
+    }
+    personasChangedNotifier.value++;
+    return promoted;
+  }
+
+  Future<AgentPersona?> promoteDraftAsNew(
+    String draftId, {
+    String? customName,
+  }) async {
+    final draft = getPersonaById(draftId);
+    if (draft == null) return null;
+
+    final created = draft.copyWith(
+      id: 'persona_${DateTime.now().microsecondsSinceEpoch}',
+      name: customName ?? draft.name.replaceAll(RegExp(r'\s*\(AI Draft\)$'), ''),
+      isDefault: false,
+      clearDraftOfPersonaId: true,
+      clearPreviousVersionSnapshot: true,
+    );
+
+    _personas.removeWhere((p) => p.id == draftId);
+    _personas.add(created);
+    await _saveAll();
+    personasChangedNotifier.value++;
+    return created;
+  }
+
+  Future<AgentPersona?> rollbackPersona(String personaId) async {
+    final index = _personas.indexWhere((p) => p.id == personaId);
+    if (index < 0) return null;
+
+    final current = _personas[index];
+    final snapshot = current.previousVersionSnapshot;
+    if (snapshot == null) return null;
+
+    final restored = AgentPersona.fromJson(snapshot).copyWith(
+      id: current.id,
+      isDefault: current.isDefault,
+      clearDraftOfPersonaId: true,
+      clearPreviousVersionSnapshot: true,
+    );
+
+    _personas[index] = restored;
+    await _saveAll();
+    if (_activePersonaId == personaId) {
+      _updateActiveNotifier();
+    }
+    personasChangedNotifier.value++;
+    return restored;
+  }
+
+  Future<void> discardDraft(String draftId) async {
+    _personas.removeWhere((p) => p.id == draftId && p.isDraft);
+    await _saveAll();
+    personasChangedNotifier.value++;
+  }
+
+  Future<void> removeSkillReferences(String skillId) async {
+    var changed = false;
+    for (int i = 0; i < _personas.length; i++) {
+      final p = _personas[i];
+      if (p.assignedSkillIds.contains(skillId)) {
+        _personas[i] = p.copyWith(
+          assignedSkillIds:
+              p.assignedSkillIds.where((id) => id != skillId).toList(),
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _saveAll();
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
+  }
+
+  Future<void> applyImportedPersonas(List<AgentPersona> importedPersonas) async {
+    for (final persona in importedPersonas) {
+      final cleanPersona = persona.copyWith(
+        clearDraftOfPersonaId: true,
+        clearPreviousVersionSnapshot: true,
+      );
+      final idx = _personas.indexWhere((p) => p.id == cleanPersona.id);
+      if (idx >= 0) {
+        _personas[idx] = cleanPersona;
+      } else {
+        _personas.add(cleanPersona);
+      }
     }
     await _saveAll();
     _updateActiveNotifier();
+    personasChangedNotifier.value++;
+  }
+
+  Future<void> deletePersona(String id) async {
+    final liveCount = getAllPersonas().length;
+    final target = getPersonaById(id);
+    if (target != null && !target.isDraft && liveCount <= 1) {
+      return; // Prevent deleting the last active persona
+    }
+    _personas.removeWhere((p) => p.id == id || p.draftOfPersonaId == id);
+    if (_activePersonaId == id) {
+      final remaining = getAllPersonas();
+      if (remaining.isNotEmpty) {
+        _activePersonaId = remaining.first.id;
+        if (!_skipDiskIoForTest) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('active_persona_id', _activePersonaId);
+        }
+      }
+    }
+    await _saveAll();
+    _updateActiveNotifier();
+    personasChangedNotifier.value++;
   }
 
   void _updateActiveNotifier() {
     activePersonaNotifier.value = getActivePersona();
   }
 
-  String exportPersonasJson() {
-    return const JsonEncoder.withIndent('  ')
-        .convert(_personas.map((p) => p.toJson()).toList());
-  }
-
-  Future<int> importPersonasJson(String jsonString) async {
-    try {
-      final decoded = jsonDecode(jsonString);
-      if (decoded is! List) return 0;
-      int count = 0;
-      for (final item in decoded) {
-        if (item is Map<String, dynamic>) {
-          final persona = AgentPersona.fromJson(item);
-          final index = _personas.indexWhere((p) => p.id == persona.id);
-          if (index >= 0) {
-            _personas[index] = persona;
-          } else {
-            _personas.add(persona);
-          }
-          count++;
-        }
-      }
-      await _saveAll();
-      _updateActiveNotifier();
-      return count;
-    } catch (_) {
-      return 0;
-    }
-  }
-
   Future<void> resetToDefaults() async {
     _personas = _getDefaultPersonas();
     _activePersonaId = _personas.first.id;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('active_persona_id', _activePersonaId);
+    if (!_skipDiskIoForTest) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('active_persona_id', _activePersonaId);
+    }
     await _saveAll();
     _updateActiveNotifier();
+    personasChangedNotifier.value++;
   }
 
   Future<void> _saveAll() async {
+    if (_skipDiskIoForTest) return;
     try {
       final file = await _localFile;
       final encoded = jsonEncode(_personas.map((p) => p.toJson()).toList());
@@ -151,34 +319,42 @@ class PersonaService {
       AgentPersona(
         id: 'general_assistant',
         name: 'General Assistant',
-        description: 'Omni-purpose phone automation and conversation assistant with all skills enabled.',
+        description:
+            'Omni-purpose phone automation and conversation assistant with all skills enabled.',
         avatarIcon: 'smart_toy',
-        systemPromptModifier: 'You are an all-around Android automation assistant. Maintain clear and helpful reasoning.',
+        systemPromptModifier:
+            'You are an all-around Android automation assistant. Maintain clear and helpful reasoning.',
         assignedSkillIds: ['whatsapp_send', 'youtube_search', 'wifi_toggle'],
         isDefault: true,
       ),
       AgentPersona(
         id: 'messaging_specialist',
         name: 'Messaging Agent',
-        description: 'Focused exclusively on messaging, chats, contacts, calls, and email communications.',
+        description:
+            'Focused exclusively on messaging, chats, contacts, calls, and email communications.',
         avatarIcon: 'chat',
-        systemPromptModifier: 'You are a messaging specialist. Prioritize communication accuracy and always verify recipient contact names carefully before sending.',
+        systemPromptModifier:
+            'You are a messaging specialist. Prioritize communication accuracy and always verify recipient contact names carefully before sending.',
         assignedSkillIds: ['whatsapp_send'],
       ),
       AgentPersona(
         id: 'device_operator',
         name: 'Device Operator',
-        description: 'Expert in system settings, Wi-Fi, Bluetooth, volume, alarms, and OS controls.',
+        description:
+            'Expert in system settings, Wi-Fi, Bluetooth, volume, alarms, and OS controls.',
         avatarIcon: 'settings_suggest',
-        systemPromptModifier: 'You are a device settings operator. Execute system modifications concisely and confirm status changes cleanly.',
+        systemPromptModifier:
+            'You are a device settings operator. Execute system modifications concisely and confirm status changes cleanly.',
         assignedSkillIds: ['wifi_toggle'],
       ),
       AgentPersona(
         id: 'media_agent',
         name: 'Media & Entertainment',
-        description: 'Specialized in YouTube, music, media browsing, and video playback.',
+        description:
+            'Specialized in YouTube, music, media browsing, and video playback.',
         avatarIcon: 'play_circle_filled',
-        systemPromptModifier: 'You are a media navigation assistant. Help find videos, podcasts, and media efficiently.',
+        systemPromptModifier:
+            'You are a media navigation assistant. Help find videos, podcasts, and media efficiently.',
         assignedSkillIds: ['youtube_search'],
       ),
     ];

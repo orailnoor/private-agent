@@ -11,10 +11,27 @@ class RoutineService {
 
   List<AutonomousRoutine> _routines = [];
   bool _isLoaded = false;
+  bool _skipDiskIoForTest = false;
+  Future<Directory> Function()? _directoryProvider;
   final ValueNotifier<int> routinesChangedNotifier = ValueNotifier(0);
 
+  @visibleForTesting
+  void configureForTest({
+    List<AutonomousRoutine>? initialRoutines,
+    Future<Directory> Function()? directoryProvider,
+    bool skipDiskIo = false,
+  }) {
+    _routines = initialRoutines != null ? List.from(initialRoutines) : [];
+    _directoryProvider = directoryProvider;
+    _skipDiskIoForTest = skipDiskIo;
+    _isLoaded = true;
+    routinesChangedNotifier.value++;
+  }
+
   Future<File> get _localFile async {
-    final directory = await getApplicationDocumentsDirectory();
+    final directory = _directoryProvider != null
+        ? await _directoryProvider!()
+        : await getApplicationDocumentsDirectory();
     return File('${directory.path}/autonomous_routines.json');
   }
 
@@ -54,11 +71,18 @@ class RoutineService {
   }
 
   AutonomousRoutine? getRoutineById(String id) {
-    try {
-      return _routines.firstWhere((r) => r.id == id);
-    } catch (_) {
-      return null;
+    for (final r in _routines) {
+      if (r.id == id) return r;
     }
+    return null;
+  }
+
+  List<AutonomousRoutine> findReferencingPersona(String personaId) {
+    return _routines.where((r) => r.personaId == personaId).toList();
+  }
+
+  List<AutonomousRoutine> findReferencingSkill(String skillId) {
+    return _routines.where((r) => r.unlockSkillId == skillId).toList();
   }
 
   Future<void> saveRoutine(AutonomousRoutine routine) async {
@@ -101,7 +125,8 @@ class RoutineService {
       final routine = _routines[idx];
       final isSuccess = status == 'success';
       final newFailures = isSuccess ? 0 : routine.consecutiveFailures + 1;
-      final shouldPause = newFailures >= routine.guardrails.pauseOnConsecutiveFailures;
+      final shouldPause =
+          newFailures >= routine.guardrails.pauseOnConsecutiveFailures;
 
       _routines[idx] = routine.copyWith(
         lastRunTime: DateTime.now(),
@@ -115,36 +140,24 @@ class RoutineService {
     }
   }
 
-  String exportCatalogJson() {
-    const encoder = JsonEncoder.withIndent('  ');
-    return encoder.convert(_routines.map((r) => r.toJson()).toList());
-  }
-
-  Future<int> importCatalogJson(String jsonStr) async {
+  Future<void> applyImportedRoutines(
+    List<AutonomousRoutine> importedRoutines,
+  ) async {
     await init();
-    final decoded = jsonDecode(jsonStr);
-    if (decoded is! List) {
-      throw const FormatException('Expected a JSON array of routines');
-    }
-    int importedCount = 0;
-    for (final item in decoded) {
-      if (item is Map<String, dynamic>) {
-        final routine = AutonomousRoutine.fromJson(item);
-        final existingIdx = _routines.indexWhere((r) => r.id == routine.id);
-        if (existingIdx >= 0) {
-          _routines[existingIdx] = routine;
-        } else {
-          _routines.add(routine);
-        }
-        importedCount++;
+    for (final routine in importedRoutines) {
+      final existingIdx = _routines.indexWhere((r) => r.id == routine.id);
+      if (existingIdx >= 0) {
+        _routines[existingIdx] = routine;
+      } else {
+        _routines.add(routine);
       }
     }
     await _saveAll();
     routinesChangedNotifier.value++;
-    return importedCount;
   }
 
   Future<void> _saveAll() async {
+    if (_skipDiskIoForTest) return;
     try {
       final file = await _localFile;
       final jsonStr = jsonEncode(_routines.map((r) => r.toJson()).toList());
@@ -161,7 +174,7 @@ class RoutineService {
         name: 'WhatsApp Unread Checker & Auto-Responder',
         description:
             'Periodically checks WhatsApp for unread messages and replies politely according to persona instructions.',
-        personaId: 'personal_assistant',
+        personaId: 'general_assistant',
         goalPrompt:
             'Open WhatsApp. Look for chats with unread messages. Open each unread chat, read the recent message, and reply politely if a response is expected. Do not reply to messages you have already responded to. Return to the chat list when done.',
         successCriteria:
@@ -172,7 +185,7 @@ class RoutineService {
           intervalMinutes: 30,
           activeHourStart: 9,
           activeHourEnd: 21,
-          isEnabled: false, // Default off until user configures
+          isEnabled: false,
         ),
         guardrails: RoutineGuardrails(
           maxStepsPerRun: 12,
