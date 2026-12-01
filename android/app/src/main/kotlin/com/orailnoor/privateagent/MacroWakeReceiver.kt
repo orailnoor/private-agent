@@ -67,16 +67,15 @@ class MacroWakeReceiver : BroadcastReceiver() {
                 // Start Foreground Service in execution mode
                 MacroForegroundService.startExecution(context, "Executing scheduled routine...")
 
-                // Notify Flutter via race-free queue/channel dispatcher
+                // Boot/ensure persistent Dart engine and dispatch via race-free queue/channel bridge
+                AgentEngineManager.ensureEngineRunningAsync(context)
                 onRoutineTriggerCallback?.invoke(routineId)
                 MainActivity.dispatchRoutineTrigger(context, routineId)
             }
 
             action.endsWith(".STOP_ROUTINE") -> {
                 Log.d(TAG, "Stop routine requested by user")
-                releaseWakeLock()
-                onRoutineStopCallback?.invoke()
-                MainActivity.channelSink?.invokeMethod("onRoutineStopped", null)
+                MainActivity.dispatchEmergencyStop(context, clearQueue = false)
                 MacroForegroundService.startListener(context)
             }
 

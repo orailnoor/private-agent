@@ -534,6 +534,74 @@ class ScreenAutomationService {
     }
   }
 
+  /// Drain all pending Telegram inline-keyboard callback queries queued before Dart became ready
+  Future<List<Map<String, String>>> getPendingTelegramCallbacks() async {
+    try {
+      final res = await _invoke<List>('getPendingTelegramCallbacks');
+      if (res == null) return [];
+      return res
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Drain any emergency stop request recorded natively while Dart channel was detached
+  Future<({bool requested, bool clearQueue})> consumePendingStop() async {
+    try {
+      final res = await _invoke<Map>('consumePendingStop');
+      if (res == null) return (requested: false, clearQueue: false);
+      return (
+        requested: res['requested'] == true,
+        clearQueue: res['clearQueue'] == true,
+      );
+    } catch (e) {
+      return (requested: false, clearQueue: false);
+    }
+  }
+
+  /// Query local device media (photos, videos, documents) via Android MediaStore
+  Future<List<Map<String, dynamic>>> queryDeviceMedia({
+    String mediaType = 'any',
+    String? query,
+    int limit = 8,
+  }) async {
+    try {
+      final res = await _channel.invokeMethod<List>('queryDeviceMedia', {
+        'mediaType': mediaType,
+        if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+        'limit': limit,
+      }).timeout(const Duration(seconds: 10));
+      if (res == null) return [];
+      return res
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      developer.log('Failed to query device media: $e', name: 'PrivateAgent');
+      return [];
+    }
+  }
+
+  /// Copies a content:// URI or file path into app cache (enforces 50MB limit)
+  Future<String?> copyMediaToCache(
+    String uriOrPath, {
+    String? fileName,
+  }) async {
+    try {
+      return await _channel.invokeMethod<String>('copyMediaToCache', {
+        'uriOrPath': uriOrPath,
+        if (fileName != null && fileName.trim().isNotEmpty)
+          'fileName': fileName.trim(),
+      }).timeout(const Duration(seconds: 20));
+    } catch (e) {
+      developer.log('Failed to copy media to cache: $e', name: 'PrivateAgent');
+      return null;
+    }
+  }
+
   /// Signal native service to reload Telegram poller configuration
   Future<bool> reloadTelegramPoller({
     String? botToken,
@@ -582,6 +650,23 @@ class ScreenAutomationService {
       return await _invoke<bool>('setTaskKeepAwake', {
         'enabled': enabled,
         'owner': owner,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Sync the native draggable floating Stop pill across apps
+  Future<bool> updateStopOverlayState({
+    required bool visible,
+    String? label,
+    int queuedCount = 0,
+  }) async {
+    try {
+      return await _invoke<bool>('updateStopOverlay', {
+        'visible': visible,
+        if (label != null) 'label': label,
+        'queuedCount': queuedCount,
       }) ?? false;
     } catch (e) {
       return false;

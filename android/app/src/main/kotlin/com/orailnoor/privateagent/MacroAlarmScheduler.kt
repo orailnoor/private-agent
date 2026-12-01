@@ -33,7 +33,10 @@ object MacroAlarmScheduler {
         }
 
         val pendingIntent = PendingIntent.getBroadcast(context, requestCode, intent, flags)
-        val triggerAtMillis = System.currentTimeMillis() + (delaySeconds * 1000L)
+        // Add 0-3000ms bounded random jitter for scheduled alarms so routines sharing
+        // the same minute boundary do not contend for shared execution locks simultaneously.
+        val jitterMs = if (delaySeconds > 0) kotlin.random.Random.nextLong(0L, 3001L) else 0L
+        val triggerAtMillis = System.currentTimeMillis() + (delaySeconds * 1000L) + jitterMs
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

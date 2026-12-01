@@ -9,12 +9,16 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:android_intent_plus/flag.dart';
 import 'services/ai_service.dart';
 import 'services/task_executor.dart';
+import 'services/task_queue_service.dart';
 import 'services/screen_automation_service.dart';
 import 'services/app_launcher_service.dart';
 import 'services/shizuku_service.dart';
 import 'services/chat_history_service.dart';
 import 'services/persona_service.dart';
 import 'services/persona_memory_service.dart';
+import 'services/persona_router_service.dart';
+import 'services/custom_skill_service.dart';
+import 'services/routine_service.dart';
 import 'models/chat_message.dart';
 import 'widgets/message_bubble.dart';
 import 'config/flavor_config.dart';
@@ -141,7 +145,9 @@ class _OverlayAppState extends State<OverlayApp> {
     // 3. Initialize AI Service, active Persona, and Persona Memory
     await _aiService.init();
     try {
+      await CustomSkillService().init();
       await PersonaService().init();
+      await RoutineService().init();
       await PersonaMemoryService()
           .loadMemory(PersonaService().getActivePersona().id);
     } catch (e) {
@@ -235,6 +241,14 @@ class _OverlayAppState extends State<OverlayApp> {
     }
 
     try {
+      final routingDecision = await PersonaRouterService(
+        _aiService,
+      ).resolveRequest(userTask);
+      final targetPersona = routingDecision.persona;
+      final resolvedGoal = routingDecision.effectiveQuery.isNotEmpty
+          ? routingDecision.effectiveQuery
+          : userTask;
+
       // Execute the task directly in the overlay isolate!
       _executor = TaskExecutor(
         aiService: _aiService,
@@ -257,14 +271,26 @@ class _OverlayAppState extends State<OverlayApp> {
         },
       );
 
-      _executor!
-          .executeTask(userTask)
+      TaskQueueService()
+          .enqueue(
+            title: resolvedGoal.length > 60
+                ? '${resolvedGoal.substring(0, 57)}...'
+                : resolvedGoal,
+            source: QueuedTaskSource.overlay,
+            triggerType: 'overlay',
+            onCancel: () => _executor?.cancel(),
+            execute: () => _executor!.executeTask(
+              resolvedGoal,
+              overridePersona: targetPersona,
+            ),
+          )
           .then((res) {
             log("Overlay Task Finished");
             if (mounted) {
               final resultMessage = ChatMessage(
                 role: 'assistant',
                 content: res,
+                personaName: targetPersona.name,
               );
               setState(() {
                 _isSent = false;

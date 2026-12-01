@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../models/autonomous_routine.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
+import 'task_queue_service.dart';
 import 'telegram_service.dart';
 
 class RoutineSchedulerService {
@@ -30,8 +31,18 @@ class RoutineSchedulerService {
   /// Callback when a Telegram message is received natively
   void Function(String chatId, String text, {String? messageId})? onTelegramMessageCallback;
 
-  bool get isRoutineRunning => _isRoutineRunning;
-  String? get activeRunningRoutineId => _activeRunningRoutineId;
+  /// Callback when a Telegram inline keyboard callback_query is received natively
+  void Function(String callbackId, String chatId, String messageId, String data)?
+      onTelegramCallbackCallback;
+
+  bool get isRoutineRunning {
+    final activeSource = TaskQueueService().activeTask?.source;
+    return _isRoutineRunning ||
+        activeSource == QueuedTaskSource.routineScheduled ||
+        activeSource == QueuedTaskSource.routineManual;
+  }
+  String? get activeRunningRoutineId =>
+      _activeRunningRoutineId ?? TaskQueueService().activeTask?.routineId;
 
   Future<void> init({
     Future<String> Function(AutonomousRoutine routine, {bool wasLockedInitially})?
@@ -52,7 +63,9 @@ class RoutineSchedulerService {
           }
           return true;
         case 'onRoutineStopped':
-          cancelActiveRoutine();
+          final args = call.arguments;
+          final clearQueue = args is Map ? (args['clearQueue'] == true) : false;
+          cancelActiveRoutine(clearQueue: clearQueue);
           return true;
         case 'onBackgroundServiceStopped':
           debugPrint('Background service stopped by user notification action');
@@ -63,6 +76,15 @@ class RoutineSchedulerService {
           final msgId = call.arguments['messageId'] as String?;
           if (chatId.isNotEmpty && text.isNotEmpty) {
             onTelegramMessageCallback?.call(chatId, text, messageId: msgId);
+          }
+          return true;
+        case 'onTelegramCallbackReceived':
+          final callbackId = call.arguments['callbackId'] as String? ?? '';
+          final chatId = call.arguments['chatId'] as String? ?? '';
+          final msgId = call.arguments['messageId'] as String? ?? '';
+          final data = call.arguments['data'] as String? ?? '';
+          if (callbackId.isNotEmpty && chatId.isNotEmpty && data.isNotEmpty) {
+            onTelegramCallbackCallback?.call(callbackId, chatId, msgId, data);
           }
           return true;
       }
@@ -76,11 +98,20 @@ class RoutineSchedulerService {
 
   /// Drain any pending routine triggers queued before Dart handler became ready
   Future<void> drainPendingRoutines() async {
+    await drainPendingStop();
     final pendingRoutines = await _screenService.getPendingRoutines();
     for (final routineId in pendingRoutines) {
       if (routineId.isNotEmpty) {
         unawaited(triggerRoutine(routineId));
       }
+    }
+  }
+
+  /// Consume any emergency stop tapped while the MethodChannel was unavailable
+  Future<void> drainPendingStop() async {
+    final pending = await _screenService.consumePendingStop();
+    if (pending.requested) {
+      cancelActiveRoutine(clearQueue: pending.clearQueue);
     }
   }
 
@@ -176,21 +207,40 @@ class RoutineSchedulerService {
     }
   }
 
-  /// Trigger execution of a routine (called by AlarmManager or manual run)
+  /// Enqueues execution of a routine onto [TaskQueueService] (called by AlarmManager,
+  /// manual run, Telegram, or future event triggers).
   Future<String> triggerRoutine(
     String routineId, {
     bool isManual = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
+    void Function(int position)? onQueued,
   }) async {
-    if (_isRoutineRunning) {
-      debugPrint('Another routine is already running. Skipping $routineId');
-      return 'Busy';
-    }
-
     await _routineService.init();
     final routine = _routineService.getRoutineById(routineId);
     if (routine == null) return 'Routine not found';
 
-    // 1. Idle Screen Gating: check if user is actively using the screen
+    return await TaskQueueService().enqueue(
+      title: routine.name,
+      source: isManual
+          ? QueuedTaskSource.routineManual
+          : QueuedTaskSource.routineScheduled,
+      routineId: routine.id,
+      triggerType: triggerType ?? (isManual ? 'manual' : 'timer'),
+      triggerPayload: triggerPayload,
+      onQueued: onQueued,
+      onCancel: () {
+        onCancelExecutionCallback?.call();
+      },
+      execute: () => _executeQueuedRoutine(routine, isManual: isManual),
+    );
+  }
+
+  Future<String> _executeQueuedRoutine(
+    AutonomousRoutine routine, {
+    bool isManual = false,
+  }) async {
+    // 1. Idle Screen Gating right before taking screen focus for automated triggers
     if (!isManual) {
       final userActive = await _screenService.isUserInteracting(windowMs: 30000);
       if (userActive) {
@@ -206,7 +256,6 @@ class RoutineSchedulerService {
           event: 'postponed',
           reason: 'User is actively interacting with the device',
         ));
-        // Postpone for 5 minutes
         await _channel.invokeMethod('scheduleRoutineAlarm', {
           'routineId': routine.id,
           'delaySeconds': 300,
@@ -215,7 +264,6 @@ class RoutineSchedulerService {
       }
     }
 
-    // Notify Telegram about routine being triggered by schedule
     if (!isManual) {
       unawaited(TelegramService.notifyRoutineActivity(
         routineName: routine.name,
@@ -225,7 +273,7 @@ class RoutineSchedulerService {
     }
 
     _isRoutineRunning = true;
-    _activeRunningRoutineId = routineId;
+    _activeRunningRoutineId = routine.id;
 
     bool wasLockedInitially = false;
 
@@ -235,7 +283,7 @@ class RoutineSchedulerService {
       await _screenService.setTaskKeepAwake(true, owner: 'routine_scheduler');
       wasLockedInitially = await _screenService.isKeyguardLocked();
 
-      // 3. Waking screen if display is off
+      // 3. Wake screen if display is off
       final isInteractive = await _screenService.isScreenInteractive();
       if (!isInteractive || wasLockedInitially) {
         await _screenService.wakeScreen();
@@ -290,21 +338,24 @@ class RoutineSchedulerService {
       }
       return 'Error: $e';
     } finally {
-      // 6. Release keep-screen-on & bright wake lock BEFORE locking screen
+      // 6. Release keep-screen-on & bright wake lock; defer re-lock/listener transition
+      //    when another queued task is immediately waiting behind this one.
+      final hasMoreQueued = TaskQueueService().hasQueuedTasks;
       await _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler');
-      await _screenService.setKeepScreenOn(false);
-      await _screenService.stopExecutionMode(returnToListener: true);
+      if (!hasMoreQueued) {
+        await _screenService.setKeepScreenOn(false);
+        await _screenService.stopExecutionMode(returnToListener: true);
 
-      // 7. Security restoration: re-lock if originally locked (unless already locked)
-      if (wasLockedInitially && !(await _screenService.isKeyguardLocked())) {
-        try {
-          await _screenService.pressHome();
-          await Future.delayed(const Duration(milliseconds: 600));
-          await _screenService.lockScreen();
-          await Future.delayed(const Duration(milliseconds: 300));
-        } catch (_) {}
+        if (wasLockedInitially && !(await _screenService.isKeyguardLocked())) {
+          try {
+            await _screenService.pressHome();
+            await Future.delayed(const Duration(milliseconds: 600));
+            await _screenService.lockScreen();
+            await Future.delayed(const Duration(milliseconds: 300));
+          } catch (_) {}
+        }
+        await _screenService.setShowWhenLocked(true);
       }
-      await _screenService.setShowWhenLocked(true);
 
       _isRoutineRunning = false;
       _activeRunningRoutineId = null;
@@ -314,10 +365,21 @@ class RoutineSchedulerService {
     }
   }
 
-  /// Emergency cancel currently active routine
-  void cancelActiveRoutine() {
+  /// Emergency cancel currently active routine (and optionally clear the queue).
+  void cancelActiveRoutine({bool clearQueue = false}) {
+    if (clearQueue) {
+      TaskQueueService().cancelAll();
+    } else {
+      TaskQueueService().cancelCurrent();
+    }
     if (_isRoutineRunning) {
       onCancelExecutionCallback?.call();
+    }
+    if (!TaskQueueService().isBusy) {
+      unawaited(
+        _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler'),
+      );
+      unawaited(_screenService.stopExecutionMode(returnToListener: true));
     }
   }
 }

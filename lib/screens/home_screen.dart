@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_message.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
+import '../services/agent_runtime_service.dart';
 import '../services/voice_service.dart';
 import '../widgets/message_bubble.dart';
 import '../services/telegram_service.dart';
@@ -17,11 +18,13 @@ import 'task_history_screen.dart';
 import 'skills_personas_screen.dart';
 import '../services/persona_service.dart';
 import '../services/persona_memory_service.dart';
+import '../services/persona_router_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/task_executor.dart';
+import '../services/task_queue_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/app_launcher_service.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
@@ -39,11 +42,12 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final AiService _aiService = AiService();
-  final ActionHandler _actionHandler = ActionHandler();
+  final AgentRuntimeService _runtime = AgentRuntimeService();
+  AiService get _aiService => _runtime.aiService;
+  ActionHandler get _actionHandler => _runtime.actionHandler;
+  TelegramService get _telegramService => _runtime.telegramService;
   final VoiceService _voiceService = VoiceService();
   final NotificationService _notificationService = NotificationService();
-  late final TelegramService _telegramService;
 
   final List<ChatMessage> _messages = [];
   bool _isLoading = false;
@@ -58,12 +62,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
   Timer? _overlayHistoryTimer;
+  int _chatRequestGeneration = 0;
+  VoidCallback? _stopObserverDisposer;
+  StreamSubscription<ChatMessage>? _telegramUiSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _telegramService = TelegramService(_actionHandler, _aiService);
+    _runtime.hasAttachedUiListener = true;
+    final bufferedTelegram = _runtime.takePendingUiMessages();
+    if (bufferedTelegram.isNotEmpty) {
+      _messages.addAll(bufferedTelegram);
+    }
+    _telegramUiSub = _runtime.telegramUiStream.listen((msg) {
+      if (!mounted) return;
+      setState(() {
+        _messages.add(msg);
+      });
+      _scrollToBottom();
+    });
+    _stopObserverDisposer = TaskQueueService().addStopObserver((_) {
+      _chatRequestGeneration++;
+      _actionHandler.cancelTask(clearQueue: false);
+      if (mounted && _isLoading) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    });
     _initServices();
     _startOverlayHistorySync();
     // Register as the handler for overlay bubble tasks
@@ -71,79 +98,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _initServices() async {
-    try { await _aiService.init(); } catch (e) { developer.log('AiService init error: $e', name: 'PrivateAgent'); }
-    try { await CustomSkillService().init(); } catch (e) { developer.log('CustomSkillService init error: $e', name: 'PrivateAgent'); }
-    try { await PersonaService().init(); } catch (e) { developer.log('PersonaService init error: $e', name: 'PrivateAgent'); }
-    try { await PersonaMemoryService().loadMemory(PersonaService().getActivePersona().id); } catch (e) { developer.log('PersonaMemoryService init error: $e', name: 'PrivateAgent'); }
-    try { await RoutineService().init(); } catch (e) { developer.log('RoutineService init error: $e', name: 'PrivateAgent'); }
-    try { await RoutineLedgerService().init(); } catch (e) { developer.log('RoutineLedgerService init error: $e', name: 'PrivateAgent'); }
-
-    TaskExecutor? activeRoutineExecutor;
-    try {
-      await RoutineSchedulerService().init(
-        onExecuteRoutine: (routine, {wasLockedInitially = false}) async {
-          activeRoutineExecutor = TaskExecutor(
-            aiService: _aiService,
-            screenService: ScreenAutomationService(),
-            appLauncher: AppLauncherService(),
-            shizukuService: _actionHandler.shizuku,
-            onProgress: (msg) {
-              developer.log('Routine progress: $msg', name: 'PrivateAgent');
-            },
-            onConfirmationRequired: (prompt) async {
-              if (_telegramService.isEnabled) {
-                return await _telegramService.requestConfirmation(prompt);
-              }
-              return true;
-            },
-          );
-          return await activeRoutineExecutor!.executeAutonomousRoutine(
-            routine,
-            wasLockedInitially: wasLockedInitially,
-          );
-        },
-        onCancelExecution: () {
-          activeRoutineExecutor?.cancel();
-        },
-      );
-    } catch (e) {
-      developer.log('RoutineSchedulerService init error: $e', name: 'PrivateAgent');
-    }
-
-    _telegramService.onUiMessage = (role, text) {
-      if (!mounted) return;
+    await _runtime.ensureInitialized();
+    final newlyBuffered = _runtime.takePendingUiMessages();
+    if (newlyBuffered.isNotEmpty && mounted) {
       setState(() {
-        _messages.add(ChatMessage(role: role, content: text));
+        _messages.addAll(newlyBuffered);
       });
       _scrollToBottom();
-    };
-
-    try {
-      await _telegramService.init();
-    } catch (e) {
-      developer.log('TelegramService init error: $e', name: 'PrivateAgent');
     }
 
-    // Signal native Android side that Dart MethodChannel handlers are ready, then drain queued triggers
-    final screenService = ScreenAutomationService();
-    await screenService.markDartReady();
-    unawaited(RoutineSchedulerService().drainPendingRoutines());
-    unawaited(_telegramService.checkPendingMessages());
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final bgServiceEnabled = prefs.getBool('background_service_enabled') ?? true;
-      if (bgServiceEnabled || _telegramService.isEnabled) {
-        await screenService.startBackgroundService(
-          botToken: _telegramService.botToken,
-          telegramEnabled: _telegramService.isEnabled,
-        );
-      }
-    } catch (e) {
-      developer.log('Background service start error: $e', name: 'PrivateAgent');
-    }
-
-    // Run secondary UI/helper inits non-blocking so they never stall remote automation or lockscreen startup
+    // Run Activity-bound UI/helper inits non-blocking after runtime services are active
     unawaited(() async {
       try {
         await _notificationService.requestPermission().timeout(const Duration(seconds: 5));
@@ -154,11 +118,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _voiceService.init().timeout(const Duration(seconds: 5));
       } catch (e) {
         developer.log('VoiceService init skipped: $e', name: 'PrivateAgent');
-      }
-      try {
-        await _actionHandler.shizuku.checkAvailability().timeout(const Duration(seconds: 3));
-      } catch (e) {
-        developer.log('Shizuku check skipped: $e', name: 'PrivateAgent');
       }
     }());
 
@@ -195,6 +154,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (text.trim().isEmpty) return;
 
     final userMessage = ChatMessage(role: 'user', content: text.trim());
+    final chatGen = ++_chatRequestGeneration;
     setState(() {
       _messages.add(userMessage);
       _isLoading = true;
@@ -213,18 +173,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     try {
       final isAgent = _mode == 'agent';
-      final activePersona = PersonaService().getActivePersona();
+      final trimmedInput = text.trim();
+      final routingDecision = await PersonaRouterService(
+        _aiService,
+      ).resolveRequest(trimmedInput);
+      if (chatGen != _chatRequestGeneration) return;
+      final activePersona = routingDecision.persona;
+      final effectiveQuery = routingDecision.effectiveQuery.isNotEmpty
+          ? routingDecision.effectiveQuery
+          : trimmedInput;
       final memoryContext = await PersonaMemoryService().buildPromptContext(
         activePersona,
-        queryText: text.trim(),
+        queryText: effectiveQuery,
       );
+      if (chatGen != _chatRequestGeneration) return;
+      String? ecosystemContext;
+      if (isAgent) {
+        final scopedSkills = CustomSkillService().getSkillsByIds(
+          activePersona.assignedSkillIds,
+          includeDisabled: false,
+          includeDrafts: false,
+        );
+        if (scopedSkills.isNotEmpty) {
+          ecosystemContext =
+              'Active Persona: ${activePersona.name}\nScoped Skills Available: ${scopedSkills.map((s) => '${s.name} (${s.description})').join('; ')}';
+        }
+      }
       final stream = _aiService
           .sendMessageStream(
-            text.trim(),
+            effectiveQuery,
             isAgentMode: isAgent,
             systemPromptAppendix: activePersona.systemPromptModifier,
             temperatureOverride: activePersona.temperatureOverride,
             memoryContext: memoryContext,
+            ecosystemContext: ecosystemContext,
           )
           .timeout(
             const Duration(seconds: 90),
@@ -240,34 +222,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       String accumulated = '';
 
       await for (final chunk in stream) {
+        if (chatGen != _chatRequestGeneration) return;
         accumulated += chunk;
         if (mounted) {
           setState(() {
             _messages[assistantIndex] = ChatMessage(
               role: 'assistant',
               content: accumulated,
+              personaName: activePersona.name,
             );
           });
           _scrollToBottom();
         }
       }
+      if (chatGen != _chatRequestGeneration) return;
       await _saveSession();
 
       // Check if it's an action
       final action = _aiService.parseAction(accumulated);
 
       if (action != null) {
+        if (chatGen != _chatRequestGeneration) return;
         // If it's an action, we remove the raw JSON message from display
         setState(() {
           _messages.removeAt(assistantIndex);
         });
 
-        await _showTaskProgressOverlay('Starting: ${text.trim()}');
+        await _showTaskProgressOverlay('Starting: $trimmedInput');
 
-        // Execute the action (pass aiService for multi-step tasks)
+        // Execute the action (pass aiService & resolved persona for multi-step tasks)
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
+          persona: activePersona,
+          taskSource: QueuedTaskSource.homeChat,
+          onQueued: (position) {
+            if (mounted) {
+              setState(() {
+                _messages.add(
+                  ChatMessage(
+                    role: 'assistant',
+                    content:
+                        '⏳ Task added to execution queue at position #$position.',
+                  ),
+                );
+              });
+              _scrollToBottom();
+            }
+          },
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
@@ -283,18 +285,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onConfirmationRequired: (prompt) => _showConfirmationDialog(prompt),
         );
 
+        final isTaskAction = action.action == 'execute_task';
+        final successContent = isTaskAction &&
+                result.details != null &&
+                result.details!.trim().isNotEmpty
+            ? result.details!.trim()
+            : (action.response.isNotEmpty
+                  ? action.response
+                  : (result.details ?? 'Done.'));
+
         setState(() {
           _messages.add(
             ChatMessage(
               role: 'assistant',
               content: result.success
-                  ? (action.response.isNotEmpty
-                        ? action.response
-                        : (result.details ?? 'Done.'))
+                  ? successContent
                   : (action.response.isNotEmpty
                         ? '${action.response}\n\n⚠️ ${result.details}'
                         : '⚠️ ${result.details}'),
               actionResult: result,
+              personaName: activePersona.name,
             ),
           );
         });
@@ -317,7 +327,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               persona: activePersona,
               aiService: _aiService,
               source: 'chat',
-              goalOrQuery: text.trim(),
+              goalOrQuery: effectiveQuery,
               outcome: 'success',
               finalReply: result.details ?? action.response,
             ));
@@ -331,7 +341,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           persona: activePersona,
           aiService: _aiService,
           source: 'chat',
-          goalOrQuery: text.trim(),
+          goalOrQuery: effectiveQuery,
           outcome: 'info',
           finalReply: accumulated,
         ));
@@ -478,10 +488,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _overlayHistoryTimer?.cancel();
+    _telegramUiSub?.cancel();
+    _telegramUiSub = null;
+    _runtime.hasAttachedUiListener = false;
+    _stopObserverDisposer?.call();
+    _stopObserverDisposer = null;
     _textController.dispose();
     _scrollController.dispose();
     _voiceService.dispose();
-    _telegramService.dispose();
+    // Keep AgentRuntimeService.telegramService active across UI Activity detachment.
     super.dispose();
   }
 
@@ -803,67 +818,122 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
               ),
 
-              // Think loading indicator
-              if (_isLoading)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.start,
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.indigoAccent,
+              // Active task / queue & thinking indicator
+              ValueListenableBuilder<TaskQueueSnapshot>(
+                valueListenable: TaskQueueService().snapshotNotifier,
+                builder: (context, queueSnapshot, _) {
+                  if (!_isLoading && !queueSnapshot.isBusy) {
+                    return const SizedBox.shrink();
+                  }
+                  final activeTitle = queueSnapshot.activeTask?.title;
+                  final queuedCount = queueSnapshot.queuedCount;
+                  final statusText = activeTitle != null
+                      ? (queuedCount > 0
+                            ? 'Running: $activeTitle (+$queuedCount queued)'
+                            : 'Running: $activeTitle')
+                      : 'Thinking...';
+
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.indigoAccent,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Thinking...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? const Color(0xFF9E9BAC)
-                              : const Color(0xFF6C6A7C),
-                          fontWeight: FontWeight.w500,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: InkWell(
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const TaskHistoryScreen(
+                                    initialTabIndex: 1,
+                                  ),
+                                ),
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark
+                                      ? const Color(0xFF9E9BAC)
+                                      : const Color(0xFF6C6A7C),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () {
-                          _actionHandler.cancelTask();
-                          setState(() {
-                            _isLoading = false;
-                          });
-                        },
-                        icon: const Icon(
-                          Icons.stop_circle_rounded,
-                          size: 16,
-                          color: Colors.redAccent,
-                        ),
-                        label: const Text(
-                          'Stop',
-                          style: TextStyle(
+                        if (queuedCount > 0) ...[
+                          const SizedBox(width: 6),
+                          TextButton(
+                            onPressed: () => _actionHandler.cancelTask(clearQueue: true),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Clear Queue',
+                              style: TextStyle(
+                                color: Colors.orangeAccent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        TextButton.icon(
+                          onPressed: () {
+                            _actionHandler.cancelTask();
+                            if (mounted) {
+                              setState(() {
+                                _isLoading = false;
+                              });
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.stop_circle_rounded,
+                            size: 16,
                             color: Colors.redAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                          ),
+                          label: const Text(
+                            'Stop',
+                            style: TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                      ],
+                    ),
+                  );
+                },
+              ),
 
               // Custom Input bar
               _buildInputBar(isDark),
@@ -1259,68 +1329,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildPersonaSelectorBar(bool isDark) {
-    final personas = PersonaService().getAllPersonas();
-    final activePersona = PersonaService().getActivePersona();
+    final personaService = PersonaService();
+    return ValueListenableBuilder<bool>(
+      valueListenable: personaService.autoPersonaModeNotifier,
+      builder: (context, isAutoMode, _) {
+        final personas = personaService.getAllPersonas();
+        final activePersona = personaService.getActivePersona();
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Row(
-                children: [
-                  ...personas.map((persona) {
-                    final isSelected = persona.id == activePersona.id;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        avatar: Icon(
-                          _getPersonaIcon(persona.avatarIcon),
-                          size: 15,
-                          color: isSelected ? Colors.white : Theme.of(context).primaryColor,
-                        ),
-                        label: Text(
-                          persona.name,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                            color: isSelected
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          avatar: Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 15,
+                            color: isAutoMode
                                 ? Colors.white
-                                : (isDark ? Colors.white70 : Colors.black87),
+                                : Theme.of(context).primaryColor,
                           ),
+                          label: Text(
+                            'Auto',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight:
+                                  isAutoMode ? FontWeight.bold : FontWeight.w500,
+                              color: isAutoMode
+                                  ? Colors.white
+                                  : (isDark ? Colors.white70 : Colors.black87),
+                            ),
+                          ),
+                          selected: isAutoMode,
+                          selectedColor: Theme.of(context).primaryColor,
+                          onSelected: (selected) async {
+                            if (selected) {
+                              await personaService.setAutoPersonaMode(true);
+                              if (mounted) setState(() {});
+                            }
+                          },
                         ),
-                        selected: isSelected,
-                        selectedColor: Theme.of(context).primaryColor,
-                        onSelected: (selected) async {
-                          if (selected) {
-                            await PersonaService().setActivePersona(persona.id);
-                            setState(() {});
-                          }
-                        },
                       ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.tune_rounded, size: 20),
-            tooltip: 'Personas & Skills Hub',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SkillsPersonasScreen(aiService: _aiService),
+                      ...personas.map((persona) {
+                        final isSelected =
+                            !isAutoMode && persona.id == activePersona.id;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            avatar: Icon(
+                              _getPersonaIcon(persona.avatarIcon),
+                              size: 15,
+                              color: isSelected
+                                  ? Colors.white
+                                  : Theme.of(context).primaryColor,
+                            ),
+                            label: Text(
+                              persona.name,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: isSelected
+                                    ? FontWeight.bold
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? Colors.white
+                                    : (isDark ? Colors.white70 : Colors.black87),
+                              ),
+                            ),
+                            selected: isSelected,
+                            selectedColor: Theme.of(context).primaryColor,
+                            onSelected: (selected) async {
+                              if (selected) {
+                                await personaService.pinPersona(persona.id);
+                                if (mounted) setState(() {});
+                              }
+                            },
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ).then((_) => setState(() {}));
-            },
+              ),
+              IconButton(
+                icon: const Icon(Icons.tune_rounded, size: 20),
+                tooltip: 'Personas & Skills Hub',
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          SkillsPersonasScreen(aiService: _aiService),
+                    ),
+                  ).then((_) => setState(() {}));
+                },
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 

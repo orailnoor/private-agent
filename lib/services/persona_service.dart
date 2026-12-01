@@ -13,25 +13,32 @@ class PersonaService {
 
   List<AgentPersona> _personas = [];
   String _activePersonaId = 'general_assistant';
+  bool _isAutoPersonaMode = true;
   bool _isLoaded = false;
   bool _skipDiskIoForTest = false;
   Future<Directory> Function()? _directoryProvider;
 
   final ValueNotifier<AgentPersona?> activePersonaNotifier = ValueNotifier(null);
+  final ValueNotifier<bool> autoPersonaModeNotifier = ValueNotifier(true);
   final ValueNotifier<int> personasChangedNotifier = ValueNotifier(0);
+
+  bool get isAutoPersonaMode => _isAutoPersonaMode;
 
   @visibleForTesting
   void configureForTest({
     List<AgentPersona>? initialPersonas,
     String activePersonaId = 'general_assistant',
+    bool isAutoPersonaMode = true,
     Future<Directory> Function()? directoryProvider,
     bool skipDiskIo = false,
   }) {
     _personas = initialPersonas != null ? List.from(initialPersonas) : [];
     _activePersonaId = activePersonaId;
+    _isAutoPersonaMode = isAutoPersonaMode;
     _directoryProvider = directoryProvider;
     _skipDiskIoForTest = skipDiskIo;
     _isLoaded = true;
+    autoPersonaModeNotifier.value = isAutoPersonaMode;
     _updateActiveNotifier();
     personasChangedNotifier.value++;
   }
@@ -47,6 +54,8 @@ class PersonaService {
     if (_isLoaded) return;
     final prefs = await SharedPreferences.getInstance();
     _activePersonaId = prefs.getString('active_persona_id') ?? 'general_assistant';
+    _isAutoPersonaMode = prefs.getBool('auto_persona_mode') ?? true;
+    autoPersonaModeNotifier.value = _isAutoPersonaMode;
 
     try {
       final file = await _localFile;
@@ -95,11 +104,70 @@ class PersonaService {
   }
 
   AgentPersona getActivePersona() {
+    if (_isAutoPersonaMode) {
+      return getDefaultFallbackPersona();
+    }
     final live = getAllPersonas();
     for (final p in live) {
       if (p.id == _activePersonaId) return p;
     }
     return live.isNotEmpty ? live.first : _getDefaultPersonas().first;
+  }
+
+  AgentPersona getDefaultFallbackPersona() {
+    final live = getAllPersonas();
+    for (final p in live) {
+      if (p.isDefault) return p;
+    }
+    for (final p in live) {
+      if (p.id == 'general_assistant') return p;
+    }
+    return live.isNotEmpty ? live.first : _getDefaultPersonas().first;
+  }
+
+  AgentPersona? findPersonaByQuery(String query) {
+    final clean = query.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    final live = getAllPersonas();
+    for (final p in live) {
+      if (p.id.toLowerCase() == clean) return p;
+    }
+    for (final p in live) {
+      if (p.name.trim().toLowerCase() == clean) return p;
+    }
+    for (final p in live) {
+      if (p.name.toLowerCase().contains(clean) ||
+          p.id.toLowerCase().contains(clean)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  Future<void> setAutoPersonaMode(bool enabled) async {
+    _isAutoPersonaMode = enabled;
+    if (!_skipDiskIoForTest) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('auto_persona_mode', enabled);
+    }
+    autoPersonaModeNotifier.value = enabled;
+    _updateActiveNotifier();
+    personasChangedNotifier.value++;
+  }
+
+  Future<void> pinPersona(String id) async {
+    if (_personas.any((p) => p.id == id && !p.isDraft)) {
+      _activePersonaId = id;
+      _isAutoPersonaMode = false;
+      if (!_skipDiskIoForTest) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('active_persona_id', id);
+        await prefs.setBool('auto_persona_mode', false);
+      }
+      autoPersonaModeNotifier.value = false;
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
   }
 
   Future<void> setActivePersona(String id) async {
