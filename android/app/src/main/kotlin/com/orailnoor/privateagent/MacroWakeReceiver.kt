@@ -74,9 +74,7 @@ class MacroWakeReceiver : BroadcastReceiver() {
 
             action.endsWith(".STOP_ROUTINE") -> {
                 Log.d(TAG, "Stop routine requested by user")
-                releaseWakeLock()
-                onRoutineStopCallback?.invoke()
-                MainActivity.channelSink?.invokeMethod("onRoutineStopped", null)
+                MainActivity.dispatchEmergencyStop(context, clearQueue = false)
                 MacroForegroundService.startListener(context)
             }
 

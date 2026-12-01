@@ -526,15 +526,9 @@ class MacroForegroundService : Service() {
 
         if (isStopAllCmd || isStopCurrentCmd) {
             Log.d(TAG, "Telegram stop requested (clearQueue=$isStopAllCmd): '$text'")
-            MacroWakeReceiver.releaseWakeLock()
-            MacroWakeReceiver.onRoutineStopCallback?.invoke()
             if (!(MainActivity.isDartReady && MainActivity.channelSink != null)) {
-                Handler(Looper.getMainLooper()).post {
-                    MainActivity.channelSink?.invokeMethod(
-                        "onRoutineStopped",
-                        mapOf("clearQueue" to isStopAllCmd)
-                    )
-                }
+                MainActivity.dispatchEmergencyStop(this, clearQueue = isStopAllCmd)
+                AgentAccessibilityService.releaseKeepAwake("fgs_execution")
                 sendTelegramMessageDirectly(
                     token,
                     chatId,

@@ -82,6 +82,21 @@ class TaskExecutor {
     return !_cancelled;
   }
 
+  /// Races an async operation against [cancel], returning `null` if cancelled.
+  Future<T?> _raceWithCancel<T>(Future<T> operation) async {
+    if (_cancelled) return null;
+    final completer = _cancelCompleter ??= Completer<void>();
+    if (completer.isCompleted) return null;
+    final result = await Future.any<T?>([
+      operation.then<T?>((value) => value).catchError((Object e, StackTrace st) {
+        if (_cancelled) return null;
+        return Future<T?>.error(e, st);
+      }),
+      completer.future.then<T?>((_) => null),
+    ]);
+    return _cancelled ? null : result;
+  }
+
   static const String _taskSystemPrompt = '''
 You are a phone automation agent. You are given a TASK and the current SCREEN content.
 You must decide what single action to take next to accomplish the task.
@@ -208,12 +223,18 @@ Rules:
       _report('Device is asleep/locked. Waking and requesting keyguard dismissal...');
       await _screenService.wakeScreen();
       await _screenService.dismissKeyguard();
-      await Future.delayed(const Duration(milliseconds: 400));
+      if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+        return 'Task cancelled.';
+      }
       if (await _screenService.isKeyguardLocked()) {
         await _screenService.setShowWhenLocked(false);
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Task cancelled.';
+        }
         await _screenService.swipe(540, 1800, 540, 400);
-        await Future.delayed(const Duration(milliseconds: 600));
+        if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+          return 'Task cancelled.';
+        }
       }
     }
 
@@ -278,14 +299,17 @@ Rules:
       } else {
         try {
           final router = SkillRouterService(_aiService);
-          matchedSkillResult = await router
-              .routeTaskWithSkills(
-                userGoal,
-                [sandboxSkill],
-                temperatureOverride: effectivePersona.temperatureOverride,
-              )
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+          matchedSkillResult = await _raceWithCancel(
+            router
+                .routeTaskWithSkills(
+                  userGoal,
+                  [sandboxSkill],
+                  temperatureOverride: effectivePersona.temperatureOverride,
+                )
+                .timeout(const Duration(seconds: 25), onTimeout: () => null),
+          );
         } catch (_) {}
+        if (_cancelled) return 'Task cancelled.';
         matchedSkillResult ??= SkillMatchResult(
           skill: sandboxSkill,
           extractedParameters: const {},
@@ -301,16 +325,19 @@ Rules:
           includeDisabled: false,
           includeDrafts: false,
         );
-        matchedSkillResult = await router
-            .routeTaskWithSkills(
-              userGoal,
-              scoped,
-              temperatureOverride: effectivePersona.temperatureOverride,
-            )
-            .timeout(const Duration(seconds: 25), onTimeout: () => null);
+        matchedSkillResult = await _raceWithCancel(
+          router
+              .routeTaskWithSkills(
+                userGoal,
+                scoped,
+                temperatureOverride: effectivePersona.temperatureOverride,
+              )
+              .timeout(const Duration(seconds: 25), onTimeout: () => null),
+        );
       } catch (e) {
         developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
       }
+      if (_cancelled) return 'Task cancelled.';
     }
 
     final CustomSkill? activeRecipe = matchedSkillResult?.skill;
@@ -367,11 +394,15 @@ Rules:
           final appName = step.params['app_name'] as String? ?? '';
           final res = await _appLauncher.openApp(appName);
           success = res.startsWith('Opened');
-          await Future.delayed(const Duration(milliseconds: 3000));
+          if (!await _cancellableDelay(const Duration(milliseconds: 3000))) {
+            break;
+          }
         } else if (step.action == 'click_text') {
           final text = step.params['text'] as String? ?? '';
           success = await _screenService.clickByText(text);
-          await Future.delayed(const Duration(milliseconds: 1500));
+          if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+            break;
+          }
         }
 
         if (success) {
@@ -380,6 +411,18 @@ Rules:
         } else {
           break; // Fall back to AI if shortcut step fails
         }
+      }
+      if (_cancelled) {
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          0,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
       }
     }
 
@@ -390,7 +433,18 @@ Rules:
         currentPkgAfterShortcut == 'com.orailnoor.privateagent.beta') {
       _report('Moving to background...');
       await _screenService.pressHome();
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          0,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
+      }
     }
 
     for (int step = 0; step < _aiService.maxSteps; step++) {
@@ -420,10 +474,14 @@ Rules:
         _report('Screen sleep/lock detected mid-execution. Restoring screen...');
         await _screenService.wakeScreen();
         await _screenService.dismissKeyguard();
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Task cancelled.';
+        }
         if (await _screenService.isKeyguardLocked()) {
           await _screenService.swipe(540, 1800, 540, 400);
-          await Future.delayed(const Duration(milliseconds: 600));
+          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+            return 'Task cancelled.';
+          }
         }
       }
 
@@ -594,7 +652,6 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.isNotEmpty ? executionTrace : results,
           );
           await _screenService.showToast('Task Cancelled');
-          await Future.delayed(const Duration(seconds: 2));
           return 'Task cancelled.';
         }
         results.add('AI error: $e');
@@ -611,7 +668,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.isNotEmpty ? executionTrace : results,
         );
         await _screenService.showToast('AI Error: $e');
-        await Future.delayed(const Duration(seconds: 3));
+        await _cancellableDelay(const Duration(seconds: 3));
         return 'I could not complete the task because the AI service failed.';
       }
 
@@ -631,7 +688,6 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.isNotEmpty ? executionTrace : results,
         );
         await _screenService.showToast('Task Cancelled');
-        await Future.delayed(const Duration(seconds: 2));
         return 'Task cancelled.';
       }
 
@@ -651,13 +707,20 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         );
         _report('Retrying step ${step + 1}...\n(Failed to parse: $firstError)');
         // Wait 2 seconds before retrying to prevent rate-limit spam
-        await Future.delayed(const Duration(seconds: 2));
+        if (!await _cancellableDelay(const Duration(seconds: 2))) {
+          return 'Task cancelled.';
+        }
         try {
-          final retryResponse = await _aiService.sendTaskMessage(
-            _taskSystemPrompt,
-            prompt,
-            temperatureOverride: effectivePersona.temperatureOverride,
+          final retryResponse = await _raceWithCancel(
+            _aiService.sendTaskMessage(
+              _taskSystemPrompt,
+              prompt,
+              temperatureOverride: effectivePersona.temperatureOverride,
+            ),
           );
+          if (retryResponse == null || _cancelled) {
+            return 'Task cancelled.';
+          }
           totalTokens += retryResponse.totalTokens;
           developer.log(
             '=== RETRY AI RESPONSE ===\n${retryResponse.content}',
@@ -668,6 +731,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
           parsedJsonStr = jsonStr;
         } catch (e) {
+          if (_cancelled) return 'Task cancelled.';
           results.add('Step ${step + 1}: Error after retry: $e');
 
           String debugInfo = 'Error: $e';
@@ -685,7 +749,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.isNotEmpty ? executionTrace : results,
           );
           await _screenService.showToast('Agent Error: $e');
-          await Future.delayed(const Duration(seconds: 3));
+          await _cancellableDelay(const Duration(seconds: 3));
           return 'I could not understand the AI response. Please try again.';
         }
       }
@@ -851,7 +915,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           break;
 
         case 'wait':
-          await Future.delayed(const Duration(seconds: 1));
+          await _cancellableDelay(const Duration(seconds: 1));
           actionResult = 'Waited';
           success = true;
           break;
@@ -934,7 +998,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             ));
           }
           await _screenService.showToast('Agent stuck. Task stopped.');
-          await Future.delayed(const Duration(seconds: 4));
+          await _cancellableDelay(const Duration(seconds: 4));
           return 'I could not complete the task. Please try again.';
         }
 
@@ -942,7 +1006,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         _report('Recovering: ${recovery.description}');
 
         if (recovery.action == 'wait') {
-          await Future.delayed(const Duration(seconds: 2));
+          await _cancellableDelay(const Duration(seconds: 2));
         } else if (recovery.action == 'press_back') {
           await _screenService.pressBack();
         } else if (recovery.action == 'scroll') {
@@ -1032,7 +1096,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
         await _screenService.showToast('Task Complete!');
         // Wait 4 seconds so the user can see the result before jumping back
-        await Future.delayed(const Duration(seconds: 4));
+        await _cancellableDelay(const Duration(seconds: 4));
         return resolvedCompletionText;
       }
     }
@@ -1068,7 +1132,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       ));
     }
     await _screenService.showToast('Reached maximum steps.');
-    await Future.delayed(const Duration(seconds: 4));
+    await _cancellableDelay(const Duration(seconds: 4));
 
     return 'I could not complete the task within the allowed steps.';
   }
@@ -1234,7 +1298,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           success = actionResult.startsWith('Opened');
           break;
         case 'wait':
-          await Future.delayed(const Duration(seconds: 1));
+          await _cancellableDelay(const Duration(seconds: 1));
           actionResult = 'Waited';
           success = true;
           break;
@@ -1372,7 +1436,10 @@ Has the success criteria been completely met?
 ''';
 
     try {
-      final res = await _aiService.sendTaskMessage(evalSystemPrompt, prompt);
+      final res = await _raceWithCancel(
+        _aiService.sendTaskMessage(evalSystemPrompt, prompt),
+      );
+      if (res == null || _cancelled) return false;
       final jsonStr = _extractJson(res.content);
       final decoded = jsonDecode(jsonStr);
       return decoded['criteria_met'] == true;
@@ -1421,13 +1488,19 @@ Has the success criteria been completely met?
       _report('Screen was locked. Waking device and requesting keyguard dismissal...');
       await _screenService.wakeScreen();
       await _screenService.dismissKeyguard();
-      await Future.delayed(const Duration(milliseconds: 500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 500))) {
+        return 'Routine cancelled.';
+      }
       if (await _screenService.isKeyguardLocked()) {
         // Temporarily uncover system lockscreen underneath MainActivity so swipe/PIN reaches OS lockscreen
         await _screenService.setShowWhenLocked(false);
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Routine cancelled.';
+        }
         await _screenService.swipe(540, 1800, 540, 400);
-        await Future.delayed(const Duration(milliseconds: 1000));
+        if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
+          return 'Routine cancelled.';
+        }
       }
 
       if (routine.unlockSkillId != null) {
@@ -1443,11 +1516,15 @@ Has the success criteria been completely met?
             } else if (step.actionTypeHint == 'swipe') {
               await _screenService.swipe(540, 1800, 540, 400);
             }
-            await Future.delayed(const Duration(milliseconds: 1000));
+            if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
+              break;
+            }
           }
         }
       }
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (_cancelled || !await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        return 'Routine cancelled.';
+      }
       final stillLocked = await _screenService.isKeyguardLocked();
       if (stillLocked) {
         await _screenService.setShowWhenLocked(true);
@@ -1495,7 +1572,9 @@ Has the success criteria been completely met?
         currentPkg == 'com.orailnoor.privateagent.beta') {
       _report('Moving to background...');
       await _screenService.pressHome();
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        return 'Routine cancelled.';
+      }
     }
 
     for (int step = 0; step < maxSteps; step++) {
@@ -1523,10 +1602,14 @@ Has the success criteria been completely met?
         _report('Screen sleep/lock detected mid-routine. Restoring screen...');
         await _screenService.wakeScreen();
         await _screenService.dismissKeyguard();
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Routine cancelled.';
+        }
         if (await _screenService.isKeyguardLocked()) {
           await _screenService.swipe(540, 1800, 540, 400);
-          await Future.delayed(const Duration(milliseconds: 600));
+          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+            return 'Routine cancelled.';
+          }
         }
       }
 
@@ -1569,6 +1652,9 @@ Has the success criteria been completely met?
           screenContent: screenContent,
           lastAction: lastAction,
         );
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
 
         if (criteriaMet) {
           _report('Success criteria met! Routine complete.');
@@ -1908,7 +1994,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         return await _screenService.lockScreen();
 
       case 'wait':
-        await Future.delayed(const Duration(seconds: 1));
+        await _cancellableDelay(const Duration(seconds: 1));
         return true;
 
       default:

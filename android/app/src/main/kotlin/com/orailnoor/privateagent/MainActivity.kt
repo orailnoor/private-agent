@@ -219,6 +219,10 @@ class MainActivity : FlutterActivity() {
         var pendingFilePickerResult: MethodChannel.Result? = null
         @Volatile
         var isDartReady: Boolean = false
+        @Volatile
+        var pendingStopRequested: Boolean = false
+        @Volatile
+        var pendingStopClearQueue: Boolean = false
         private var activeEngine: FlutterEngine? = null
         private val pendingRoutineIds = java.util.Collections.synchronizedList(mutableListOf<String>())
         private val pendingTelegramMessages = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
@@ -501,6 +505,49 @@ class MainActivity : FlutterActivity() {
                 } catch (e: Exception) {
                     android.util.Log.e("MainActivity", "startActivity for Telegram callback failed: ${e.message}")
                 }
+            }
+        }
+
+        fun dispatchEmergencyStop(context: android.content.Context, clearQueue: Boolean = false) {
+            val appCtx = context.applicationContext
+            MacroWakeReceiver.releaseWakeLock()
+            MacroWakeReceiver.onRoutineStopCallback?.invoke()
+
+            val sink = channelSink
+            if (isDartReady && sink != null) {
+                pendingStopRequested = false
+                pendingStopClearQueue = false
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    sink.invokeMethod(
+                        "onRoutineStopped",
+                        mapOf("clearQueue" to clearQueue),
+                        object : MethodChannel.Result {
+                            override fun success(res: Any?) {
+                                android.util.Log.d("MainActivity", "Emergency stop acknowledged by Dart (clearQueue=$clearQueue)")
+                            }
+                            override fun error(code: String, msg: String?, details: Any?) {
+                                android.util.Log.w("MainActivity", "Emergency stop Dart error: $msg; queueing fallback")
+                                pendingStopRequested = true
+                                pendingStopClearQueue = pendingStopClearQueue || clearQueue
+                                AgentAccessibilityService.clearAllKeepAwake()
+                                MacroForegroundService.startListener(appCtx)
+                            }
+                            override fun notImplemented() {
+                                android.util.Log.w("MainActivity", "Emergency stop notImplemented in Dart; clearing native execution mode")
+                                pendingStopRequested = true
+                                pendingStopClearQueue = pendingStopClearQueue || clearQueue
+                                AgentAccessibilityService.clearAllKeepAwake()
+                                MacroForegroundService.startListener(appCtx)
+                            }
+                        }
+                    )
+                }
+            } else {
+                android.util.Log.d("MainActivity", "Dart channel unavailable; recording pending emergency stop and releasing native locks")
+                pendingStopRequested = true
+                pendingStopClearQueue = pendingStopClearQueue || clearQueue
+                AgentAccessibilityService.clearAllKeepAwake()
+                MacroForegroundService.startListener(appCtx)
             }
         }
 
@@ -853,6 +900,19 @@ class MainActivity : FlutterActivity() {
                             isDartReady = true
                             android.util.Log.d("MainActivity", "Dart handler marked ready")
                             result.success(true)
+                        }
+
+                        "consumePendingStop" -> {
+                            val requested = pendingStopRequested
+                            val clearQueue = pendingStopClearQueue
+                            pendingStopRequested = false
+                            pendingStopClearQueue = false
+                            result.success(
+                                mapOf(
+                                    "requested" to requested,
+                                    "clearQueue" to clearQueue
+                                )
+                            )
                         }
 
                         "getPendingRoutine" -> {

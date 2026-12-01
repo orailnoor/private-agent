@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../services/task_history_logger.dart';
+import '../services/task_queue_service.dart';
 
 class TaskHistoryScreen extends StatefulWidget {
-  const TaskHistoryScreen({super.key});
+  final int initialTabIndex;
+
+  const TaskHistoryScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<TaskHistoryScreen> createState() => _TaskHistoryScreenState();
@@ -26,6 +29,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     setState(() => _isLoading = true);
     final history = await TaskHistoryLogger.readHistory();
     final analytics = await TaskHistoryLogger.getAnalytics();
+    if (!mounted) return;
     setState(() {
       _history = history;
       _analytics = analytics;
@@ -84,164 +88,512 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     }
   }
 
+  ({String label, Color color, IconData icon}) _sourceMeta(
+    QueuedTaskSource source,
+  ) {
+    switch (source) {
+      case QueuedTaskSource.telegram:
+        return (label: 'Telegram', color: Colors.blueAccent, icon: Icons.send_rounded);
+      case QueuedTaskSource.routineScheduled:
+        return (
+          label: 'Scheduled Routine',
+          color: Colors.deepPurpleAccent,
+          icon: Icons.schedule_rounded,
+        );
+      case QueuedTaskSource.routineManual:
+        return (
+          label: 'Manual Routine',
+          color: Colors.indigoAccent,
+          icon: Icons.play_arrow_rounded,
+        );
+      case QueuedTaskSource.homeChat:
+        return (label: 'App Chat', color: Colors.teal, icon: Icons.chat_bubble_outline_rounded);
+      case QueuedTaskSource.overlay:
+        return (label: 'Overlay', color: Colors.amber.shade700, icon: Icons.layers_rounded);
+      case QueuedTaskSource.externalTrigger:
+        return (label: 'External Trigger', color: Colors.cyan, icon: Icons.bolt_rounded);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Task History (${_history.length})'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.delete),
-            onPressed: _history.isEmpty ? null : _clearHistory,
-          ),
-        ],
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _history.isEmpty
-              ? const Center(child: Text('No task history found.'))
-              : Column(
-                  children: [
-                    if (_analytics != null && _analytics!['totalTasks'] > 0)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                        child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                _buildStatColumn('Total', _analytics!['totalTasks'].toString(), isDark: Theme.of(context).brightness == Brightness.dark),
-                                _buildStatColumn('Success', _analytics!['successCount'].toString(), color: Colors.green, isDark: Theme.of(context).brightness == Brightness.dark),
-                                _buildStatColumn('Failed', _analytics!['failedCount'].toString(), color: Colors.red, isDark: Theme.of(context).brightness == Brightness.dark),
-                                _buildStatColumn('Rate', '${(_analytics!['successRate'] * 100).toStringAsFixed(1)}%', isDark: Theme.of(context).brightness == Brightness.dark),
-                              ],
+    final safeInitialTab = widget.initialTabIndex.clamp(0, 1);
+
+    return DefaultTabController(
+      length: 2,
+      initialIndex: safeInitialTab,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Task History & Queue'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded),
+              tooltip: 'Refresh History',
+              onPressed: _loadHistory,
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded),
+              tooltip: 'Clear History',
+              onPressed: _history.isEmpty ? null : _clearHistory,
+            ),
+          ],
+          bottom: TabBar(
+            tabs: [
+              Tab(text: 'History (${_history.length})'),
+              Tab(
+                child: ValueListenableBuilder<TaskQueueSnapshot>(
+                  valueListenable: TaskQueueService().snapshotNotifier,
+                  builder: (context, snapshot, _) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Queue'),
+                        if (snapshot.totalCount > 0) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
                             ),
+                            decoration: BoxDecoration(
+                              color: Colors.indigoAccent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${snapshot.totalCount}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _buildHistoryTab(context),
+            _buildQueueTab(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQueueTab(BuildContext context) {
+    return ValueListenableBuilder<TaskQueueSnapshot>(
+      valueListenable: TaskQueueService().snapshotNotifier,
+      builder: (context, snapshot, _) {
+        if (!snapshot.isBusy) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.playlist_add_check_rounded,
+                    size: 52,
+                    color: Theme.of(context).colorScheme.onSurface.withOpacity(0.35),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'No active or queued tasks',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Tasks from App Chat, Telegram, and Routines run in FIFO order and can be stopped or cancelled here.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.65),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        final activeTask = snapshot.activeTask;
+        final queuedTasks = snapshot.queuedTasks;
+
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Row(
+                children: [
+                  Text(
+                    '${activeTask != null ? 1 : 0} running · ${queuedTasks.length} queued',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.75),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (snapshot.totalCount > 1 || queuedTasks.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () {
+                        final res = TaskQueueService().cancelAll();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Stopped active task and cleared ${res.clearedQueuedCount} queued item(s).',
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.clear_all_rounded, size: 18, color: Colors.redAccent),
+                      label: const Text(
+                        'Stop All & Clear',
+                        style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                children: [
+                  if (activeTask != null) ...[
+                    _buildQueueItemCard(
+                      context,
+                      task: activeTask,
+                      isActive: true,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (queuedTasks.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8, left: 2),
+                      child: Text(
+                        'QUEUED NEXT (${queuedTasks.length})',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.8,
+                          color: Theme.of(context).colorScheme.onSurface.withOpacity(0.55),
+                        ),
+                      ),
+                    ),
+                    for (int i = 0; i < queuedTasks.length; i++)
+                      _buildQueueItemCard(
+                        context,
+                        task: queuedTasks[i],
+                        queuePosition: i + 1,
+                        isActive: false,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildQueueItemCard(
+    BuildContext context, {
+    required QueuedTaskInfo task,
+    required bool isActive,
+    int? queuePosition,
+  }) {
+    final meta = _sourceMeta(task.source);
+    final timeStr = DateFormat('h:mm:ss a').format(task.startedAt ?? task.enqueuedAt);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isActive
+              ? Colors.indigoAccent.withOpacity(0.5)
+              : Theme.of(context).colorScheme.onSurface.withOpacity(0.08),
+          width: isActive ? 1.5 : 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: (isActive ? Colors.indigoAccent : meta.color).withOpacity(0.14),
+                shape: BoxShape.circle,
+              ),
+              child: isActive
+                  ? const Icon(Icons.play_arrow_rounded, color: Colors.indigoAccent, size: 20)
+                  : Text(
+                      '#${queuePosition ?? 1}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: meta.color,
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: (isActive ? Colors.indigoAccent : meta.color).withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          isActive ? 'RUNNING' : 'QUEUED',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: isActive ? Colors.indigoAccent : meta.color,
+                            letterSpacing: 0.4,
                           ),
                         ),
                       ),
-                    Expanded(
-                      child: ListView.builder(
-                        itemCount: _history.length,
-                        padding: const EdgeInsets.all(16),
-                        itemBuilder: (context, index) {
-                          final task = _history[index];
-                          final date = DateTime.tryParse(task['timestamp'] ?? '');
-                          final dateStr = date != null
-                              ? DateFormat('MMM d, y h:mm a').format(date)
-                              : 'Unknown Date';
-                          final status = task['status'] as String? ?? 'Unknown';
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: meta.color.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(meta.icon, size: 11, color: meta.color),
+                            const SizedBox(width: 4),
+                            Text(
+                              meta.label,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: meta.color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    task.title,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${isActive ? 'Started' : 'Queued'} at $timeStr · trigger: ${task.triggerType}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            isActive
+                ? TextButton.icon(
+                    onPressed: () {
+                      TaskQueueService().cancelCurrent();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Stopping "${task.title}"...')),
+                      );
+                    },
+                    icon: const Icon(Icons.stop_circle_rounded, size: 18, color: Colors.redAccent),
+                    label: const Text(
+                      'Stop',
+                      style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                    ),
+                  )
+                : IconButton(
+                    icon: const Icon(Icons.cancel_outlined, color: Colors.orangeAccent),
+                    tooltip: 'Cancel queued task',
+                    onPressed: () {
+                      final removed = TaskQueueService().cancelQueuedTask(task.id);
+                      if (removed) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Cancelled queued task "${task.title}".')),
+                        );
+                      }
+                    },
+                  ),
+          ],
+        ),
+      ),
+    );
+  }
 
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 16),
-                            child: ExpansionTile(
-                              leading: Container(
-                                padding: const EdgeInsets.all(8),
+  Widget _buildHistoryTab(BuildContext context) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_history.isEmpty) {
+      return const Center(child: Text('No task history found.'));
+    }
+
+    return Column(
+      children: [
+        if (_analytics != null && _analytics!['totalTasks'] > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _buildStatColumn('Total', _analytics!['totalTasks'].toString(), isDark: Theme.of(context).brightness == Brightness.dark),
+                    _buildStatColumn('Success', _analytics!['successCount'].toString(), color: Colors.green, isDark: Theme.of(context).brightness == Brightness.dark),
+                    _buildStatColumn('Failed', _analytics!['failedCount'].toString(), color: Colors.red, isDark: Theme.of(context).brightness == Brightness.dark),
+                    _buildStatColumn('Rate', '${(_analytics!['successRate'] * 100).toStringAsFixed(1)}%', isDark: Theme.of(context).brightness == Brightness.dark),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: _history.length,
+            padding: const EdgeInsets.all(16),
+            itemBuilder: (context, index) {
+              final task = _history[index];
+              final date = DateTime.tryParse(task['timestamp'] ?? '');
+              final dateStr = date != null
+                  ? DateFormat('MMM d, y h:mm a').format(date)
+                  : 'Unknown Date';
+              final status = task['status'] as String? ?? 'Unknown';
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 16),
+                child: ExpansionTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: _getStatusColor(status).withOpacity(0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      _getStatusIcon(status),
+                      color: _getStatusColor(status),
+                      size: 24,
+                    ),
+                  ),
+                  title: Text(
+                    task['goal'] ?? 'Unknown Goal',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 8.0),
+                    child: Row(
+                      children: [
+                        Text(dateStr, style: const TextStyle(fontSize: 12)),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${task['total_tokens'] ?? 0} tokens',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: _getStatusColor(status).withOpacity(0.12),
-                                  shape: BoxShape.circle,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: _getStatusColor(status).withOpacity(0.3)),
                                 ),
-                                child: Icon(
-                                  _getStatusIcon(status),
-                                  color: _getStatusColor(status),
-                                  size: 24,
-                                ),
-                              ),
-                              title: Text(
-                                task['goal'] ?? 'Unknown Goal',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              subtitle: Padding(
-                                padding: const EdgeInsets.only(top: 8.0),
-                                child: Row(
-                                  children: [
-                                    Text(dateStr, style: const TextStyle(fontSize: 12)),
-                                    const Spacer(),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(
-                                        '${task['total_tokens'] ?? 0} tokens',
-                                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.all(16.0),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                            decoration: BoxDecoration(
-                                              color: _getStatusColor(status).withOpacity(0.12),
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: _getStatusColor(status).withOpacity(0.3)),
-                                            ),
-                                            child: Text(
-                                              status.toUpperCase(),
-                                              style: TextStyle(
-                                                color: _getStatusColor(status),
-                                                fontWeight: FontWeight.w800,
-                                                fontSize: 10,
-                                                letterSpacing: 0.5,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Text(
-                                            'Steps taken: ${task['steps_taken'] ?? 0}',
-                                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 20),
-                                      Row(
-                                        children: [
-                                          Text(
-                                            'Execution Trace (${((task['trace'] as List<dynamic>?) ?? []).length}):',
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                          ),
-                                          const Spacer(),
-                                          TextButton.icon(
-                                            style: TextButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                              minimumSize: Size.zero,
-                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                            ),
-                                            icon: const Icon(Icons.copy_rounded, size: 13),
-                                            label: const Text('Copy Trace', style: TextStyle(fontSize: 11)),
-                                            onPressed: () {
-                                              final traceJson = const JsonEncoder.withIndent('  ').convert(task['trace'] ?? []);
-                                              Clipboard.setData(ClipboardData(text: traceJson));
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                const SnackBar(content: Text('Execution trace copied to clipboard!')),
-                                              );
-                                            },
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 10),
-                                      ...((task['trace'] as List<dynamic>?) ?? []).map((t) => _buildTraceItem(context, t)),
-                                    ],
+                                child: Text(
+                                  status.toUpperCase(),
+                                  style: TextStyle(
+                                    color: _getStatusColor(status),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 10,
+                                    letterSpacing: 0.5,
                                   ),
                                 ),
-                              ],
-                            ),
-                          );
-                        },
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                'Steps taken: ${task['steps_taken'] ?? 0}',
+                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 20),
+                          Row(
+                            children: [
+                              Text(
+                                'Execution Trace (${((task['trace'] as List<dynamic>?) ?? []).length}):',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              const Spacer(),
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.copy_rounded, size: 13),
+                                label: const Text('Copy Trace', style: TextStyle(fontSize: 11)),
+                                onPressed: () {
+                                  final traceJson = const JsonEncoder.withIndent('  ').convert(task['trace'] ?? []);
+                                  Clipboard.setData(ClipboardData(text: traceJson));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Execution trace copied to clipboard!')),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          ...((task['trace'] as List<dynamic>?) ?? []).map((t) => _buildTraceItem(context, t)),
+                        ],
                       ),
                     ),
                   ],
                 ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 

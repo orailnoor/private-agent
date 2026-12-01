@@ -60,12 +60,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
   Timer? _overlayHistoryTimer;
+  int _chatRequestGeneration = 0;
+  VoidCallback? _stopObserverDisposer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _telegramService = TelegramService(_actionHandler, _aiService);
+    _stopObserverDisposer = TaskQueueService().addStopObserver((_) {
+      _chatRequestGeneration++;
+      _actionHandler.cancelTask(clearQueue: false);
+      if (mounted && _isLoading) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    });
     _initServices();
     _startOverlayHistorySync();
     // Register as the handler for overlay bubble tasks
@@ -197,6 +208,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (text.trim().isEmpty) return;
 
     final userMessage = ChatMessage(role: 'user', content: text.trim());
+    final chatGen = ++_chatRequestGeneration;
     setState(() {
       _messages.add(userMessage);
       _isLoading = true;
@@ -219,6 +231,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final routingDecision = await PersonaRouterService(
         _aiService,
       ).resolveRequest(trimmedInput);
+      if (chatGen != _chatRequestGeneration) return;
       final activePersona = routingDecision.persona;
       final effectiveQuery = routingDecision.effectiveQuery.isNotEmpty
           ? routingDecision.effectiveQuery
@@ -227,6 +240,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         activePersona,
         queryText: effectiveQuery,
       );
+      if (chatGen != _chatRequestGeneration) return;
       String? ecosystemContext;
       if (isAgent) {
         final scopedSkills = CustomSkillService().getSkillsByIds(
@@ -262,6 +276,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       String accumulated = '';
 
       await for (final chunk in stream) {
+        if (chatGen != _chatRequestGeneration) return;
         accumulated += chunk;
         if (mounted) {
           setState(() {
@@ -274,12 +289,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _scrollToBottom();
         }
       }
+      if (chatGen != _chatRequestGeneration) return;
       await _saveSession();
 
       // Check if it's an action
       final action = _aiService.parseAction(accumulated);
 
       if (action != null) {
+        if (chatGen != _chatRequestGeneration) return;
         // If it's an action, we remove the raw JSON message from display
         setState(() {
           _messages.removeAt(assistantIndex);
@@ -525,6 +542,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _overlayHistoryTimer?.cancel();
+    _stopObserverDisposer?.call();
+    _stopObserverDisposer = null;
     _textController.dispose();
     _scrollController.dispose();
     _voiceService.dispose();
@@ -884,16 +903,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(
-                            statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark
-                                  ? const Color(0xFF9E9BAC)
-                                  : const Color(0xFF6C6A7C),
-                              fontWeight: FontWeight.w500,
+                          child: InkWell(
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const TaskHistoryScreen(
+                                    initialTabIndex: 1,
+                                  ),
+                                ),
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark
+                                      ? const Color(0xFF9E9BAC)
+                                      : const Color(0xFF6C6A7C),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
                             ),
                           ),
                         ),

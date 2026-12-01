@@ -548,6 +548,20 @@ class ScreenAutomationService {
     }
   }
 
+  /// Drain any emergency stop request recorded natively while Dart channel was detached
+  Future<({bool requested, bool clearQueue})> consumePendingStop() async {
+    try {
+      final res = await _invoke<Map>('consumePendingStop');
+      if (res == null) return (requested: false, clearQueue: false);
+      return (
+        requested: res['requested'] == true,
+        clearQueue: res['clearQueue'] == true,
+      );
+    } catch (e) {
+      return (requested: false, clearQueue: false);
+    }
+  }
+
   /// Query local device media (photos, videos, documents) via Android MediaStore
   Future<List<Map<String, dynamic>>> queryDeviceMedia({
     String mediaType = 'any',

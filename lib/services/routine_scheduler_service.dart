@@ -98,11 +98,20 @@ class RoutineSchedulerService {
 
   /// Drain any pending routine triggers queued before Dart handler became ready
   Future<void> drainPendingRoutines() async {
+    await drainPendingStop();
     final pendingRoutines = await _screenService.getPendingRoutines();
     for (final routineId in pendingRoutines) {
       if (routineId.isNotEmpty) {
         unawaited(triggerRoutine(routineId));
       }
+    }
+  }
+
+  /// Consume any emergency stop tapped while the MethodChannel was unavailable
+  Future<void> drainPendingStop() async {
+    final pending = await _screenService.consumePendingStop();
+    if (pending.requested) {
+      cancelActiveRoutine(clearQueue: pending.clearQueue);
     }
   }
 
@@ -365,6 +374,12 @@ class RoutineSchedulerService {
     }
     if (_isRoutineRunning) {
       onCancelExecutionCallback?.call();
+    }
+    if (!TaskQueueService().isBusy) {
+      unawaited(
+        _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler'),
+      );
+      unawaited(_screenService.stopExecutionMode(returnToListener: true));
     }
   }
 }

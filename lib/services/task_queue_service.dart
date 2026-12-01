@@ -117,6 +117,9 @@ class TaskQueueService {
   Completer<void>? _activeStartupCancelCompleter;
   int _sequence = 0;
 
+  final List<void Function(bool clearQueue)> _stopObservers = [];
+  bool _notifyingStopObservers = false;
+
   Duration Function()? _startupDelayGeneratorForTest;
   Future<void> Function(bool visible, String? label, int queuedCount)?
       _stopOverlaySyncForTest;
@@ -127,6 +130,16 @@ class TaskQueueService {
   List<QueuedTaskInfo> get queuedTasks =>
       List.unmodifiable(_queue.map((e) => e.info));
   int get queuedCount => _queue.length;
+
+  /// Registers a listener invoked whenever global Stop or Stop All is requested,
+  /// including pre-queue stages before a task acquires the queue slot.
+  /// Returns a disposer callback that removes this observer.
+  VoidCallback addStopObserver(void Function(bool clearQueue) listener) {
+    if (!_stopObservers.contains(listener)) {
+      _stopObservers.add(listener);
+    }
+    return () => _stopObservers.remove(listener);
+  }
 
   @visibleForTesting
   void configureForTest({
@@ -139,6 +152,8 @@ class TaskQueueService {
     _activeCancelled = false;
     _isProcessing = false;
     _activeStartupCancelCompleter = null;
+    _stopObservers.clear();
+    _notifyingStopObservers = false;
     _startupDelayGeneratorForTest = startupDelayGenerator;
     _stopOverlaySyncForTest = stopOverlaySync;
     snapshotNotifier.value = const TaskQueueSnapshot();
@@ -280,9 +295,7 @@ class TaskQueueService {
     }
   }
 
-  /// Cancels ONLY the currently running task (or startup jitter wait) while
-  /// preserving queued items so the queue automatically advances to the next task.
-  TaskQueueCancelResult cancelCurrent() {
+  TaskQueueCancelResult _cancelActiveOnly() {
     final active = _activeTask;
     final remaining = _queue.length;
     final nextTitle = remaining > 0 ? _queue.first.info.title : null;
@@ -313,6 +326,44 @@ class TaskQueueService {
     );
   }
 
+  void _notifyStopObservers({required bool clearQueue}) {
+    if (_notifyingStopObservers) return;
+    _notifyingStopObservers = true;
+    try {
+      final observers = List<void Function(bool clearQueue)>.from(_stopObservers);
+      for (final listener in observers) {
+        try {
+          listener(clearQueue);
+        } catch (e) {
+          developer.log('TaskQueueService stop observer error: $e', name: 'TaskQueue');
+        }
+      }
+    } finally {
+      _notifyingStopObservers = false;
+    }
+  }
+
+  /// Cancels ONLY the currently running task (or startup jitter wait) while
+  /// preserving queued items so the queue automatically advances to the next task.
+  TaskQueueCancelResult cancelCurrent() {
+    final result = _cancelActiveOnly();
+    _notifyStopObservers(clearQueue: false);
+    return result;
+  }
+
+  /// Cancels a specific pending item from the queue without interrupting the
+  /// active task. Returns `true` if found and removed.
+  bool cancelQueuedTask(String taskId) {
+    final idx = _queue.indexWhere((e) => e.info.id == taskId);
+    if (idx < 0) return false;
+    final removed = _queue.removeAt(idx);
+    if (!removed.completer.isCompleted) {
+      removed.completer.complete('Task cancelled by user.');
+    }
+    _emitSnapshot();
+    return true;
+  }
+
   /// Cancels the active task AND flushes all waiting tasks from the queue.
   TaskQueueCancelResult cancelAll() {
     final cleared = _queue.length;
@@ -323,8 +374,9 @@ class TaskQueueService {
         entry.completer.complete('Task cancelled (queue cleared).');
       }
     }
-    final activeResult = cancelCurrent();
+    final activeResult = _cancelActiveOnly();
     _emitSnapshot();
+    _notifyStopObservers(clearQueue: true);
     return TaskQueueCancelResult(
       stoppedTitle: activeResult.stoppedTitle,
       clearedQueuedCount: cleared,
@@ -340,13 +392,14 @@ class TaskQueueService {
     );
     snapshotNotifier.value = snapshot;
     final label = snapshot.activeTask?.title;
+    final visible = snapshot.isBusy;
     final syncFn = _stopOverlaySyncForTest;
     if (syncFn != null) {
-      unawaited(syncFn(snapshot.activeTask != null, label, snapshot.queuedCount));
+      unawaited(syncFn(visible, label, snapshot.queuedCount));
     } else {
       unawaited(
         ScreenAutomationService().updateStopOverlayState(
-          visible: snapshot.activeTask != null,
+          visible: visible,
           label: label,
           queuedCount: snapshot.queuedCount,
         ),

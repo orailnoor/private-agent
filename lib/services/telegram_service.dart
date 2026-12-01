@@ -39,6 +39,11 @@ class TelegramService {
   bool _autoProceedOnPersonaTimeout = false;
   bool _attachScreenshotOnTaskComplete = false;
   bool _isExecutingCommand = false;
+  int _requestGeneration = 0;
+  Completer<void>? _activePreQueueCancelCompleter;
+  String? _inFlightChatId;
+  bool _suppressNextExternalStopObserver = false;
+  VoidCallback? _stopObserverDisposer;
 
   _PendingPersonaSelection? _pendingPersonaSelection;
   _PendingCheckpoint? _pendingCheckpoint;
@@ -57,7 +62,16 @@ class TelegramService {
     Duration? confirmationTimeout,
   })  : _clientFactory = clientFactory ?? http.Client.new,
         _confirmationTimeout =
-            confirmationTimeout ?? const Duration(minutes: 2);
+            confirmationTimeout ?? const Duration(minutes: 2) {
+    _ensureStopObserverRegistered();
+  }
+
+  void _ensureStopObserverRegistered() {
+    _stopObserverDisposer?.call();
+    _stopObserverDisposer = TaskQueueService().addStopObserver(
+      (clearQueue) => _handleExternalStopSignal(clearQueue: clearQueue),
+    );
+  }
 
   String get botToken => _botToken;
   bool get isEnabled => _isEnabled;
@@ -121,6 +135,89 @@ class TelegramService {
     _autoProceedOnPersonaTimeout = autoProceedOnTimeout;
     _attachScreenshotOnTaskComplete = attachScreenshotOnTask;
     _isExecutingCommand = isExecutingCommand;
+    _ensureStopObserverRegistered();
+  }
+
+  /// Races an async pre-queue operation against cancellation so tapping Stop
+  /// while PersonaRouter or LLM action planning is running returns `null` immediately.
+  Future<T?> _racePreQueue<T>(
+    Future<T> operation,
+    int generation,
+    Completer<void> cancelCompleter,
+  ) async {
+    if (generation != _requestGeneration || cancelCompleter.isCompleted) {
+      return null;
+    }
+    final result = await Future.any<T?>([
+      operation.then<T?>((v) => v).catchError((Object e, StackTrace st) {
+        if (generation != _requestGeneration || cancelCompleter.isCompleted) {
+          return null;
+        }
+        return Future<T?>.error(e, st);
+      }),
+      cancelCompleter.future.then<T?>((_) => null),
+    ]);
+    if (generation != _requestGeneration || cancelCompleter.isCompleted) {
+      return null;
+    }
+    return result;
+  }
+
+  /// Cancels any active pre-queue Telegram request, persona prompt, or checkpoint.
+  /// Returns `true` if pre-queue work or prompts were interrupted.
+  bool cancelPendingWork({bool clearQueue = false}) {
+    final hadPreQueueWork = _isExecutingCommand ||
+        (_pendingPersonaSelection != null &&
+            !_pendingPersonaSelection!.completer.isCompleted) ||
+        (_pendingCheckpoint != null &&
+            !_pendingCheckpoint!.completer.isCompleted);
+
+    _requestGeneration++;
+    final preCancel = _activePreQueueCancelCompleter;
+    if (preCancel != null && !preCancel.isCompleted) {
+      preCancel.complete();
+    }
+
+    if (_pendingPersonaSelection != null &&
+        !_pendingPersonaSelection!.completer.isCompleted) {
+      _pendingPersonaSelection!.completer.complete(null);
+    }
+    if (_pendingCheckpoint != null &&
+        !_pendingCheckpoint!.completer.isCompleted) {
+      _pendingCheckpoint!.completer.complete(false);
+    }
+    _isExecutingCommand = false;
+    return hadPreQueueWork;
+  }
+
+  void _handleExternalStopSignal({bool clearQueue = false}) {
+    if (_suppressNextExternalStopObserver) return;
+    final notifyChatId = _inFlightChatId ??
+        (_pendingPersonaSelection?.chatId ?? _pendingCheckpoint?.chatId);
+    final interruptedPreQueue = cancelPendingWork(clearQueue: clearQueue);
+
+    if (interruptedPreQueue) {
+      final targetChatId = notifyChatId ?? _lastActiveChatId;
+      if (targetChatId != null && targetChatId.isNotEmpty) {
+        onUiMessage?.call(
+          'assistant',
+          '🛑 [Telegram] Pending request cancelled from device.',
+        );
+        unawaited(
+          _sendMessage(
+            targetChatId,
+            clearQueue
+                ? '🛑 Pending Telegram request cancelled and queue cleared from device.'
+                : '🛑 Pending Telegram request cancelled from device.',
+          ),
+        );
+      }
+      if (!TaskQueueService().isBusy) {
+        unawaited(
+          ScreenAutomationService().stopExecutionMode(returnToListener: true),
+        );
+      }
+    }
   }
 
   @visibleForTesting
@@ -185,6 +282,7 @@ class TelegramService {
   }
 
   Future<void> init() async {
+    _ensureStopObserverRegistered();
     final prefs = await SharedPreferences.getInstance();
     _botToken = prefs.getString('telegram_bot_token') ?? '';
     _isEnabled = prefs.getBool('telegram_enabled') ?? false;
@@ -582,7 +680,12 @@ class TelegramService {
       return;
     }
 
+    _ensureStopObserverRegistered();
     _isExecutingCommand = true;
+    final int reqGen = ++_requestGeneration;
+    final Completer<void> preQueueCancel = Completer<void>();
+    _activePreQueueCancelCompleter = preQueueCancel;
+    _inFlightChatId = chatId;
     onUiMessage?.call('user', '📩 [Telegram] $trimmed');
     unawaited(sendChatAction(chatId, 'typing'));
 
@@ -595,10 +698,20 @@ class TelegramService {
       await PersonaService().init();
       await CustomSkillService().init();
       await RoutineService().init();
+      if (reqGen != _requestGeneration || preQueueCancel.isCompleted) return;
 
       // 6. Determine Persona & Ecosystem Intent
       final router = PersonaRouterService(_aiService);
-      final decision = await router.resolveRequest(trimmed);
+      final decision = await _racePreQueue(
+        router.resolveRequest(trimmed),
+        reqGen,
+        preQueueCancel,
+      );
+      if (decision == null ||
+          reqGen != _requestGeneration ||
+          preQueueCancel.isCompleted) {
+        return;
+      }
 
       AgentPersona chosenPersona = decision.persona;
 
@@ -612,6 +725,9 @@ class TelegramService {
           decision: decision,
           allPersonas: livePersonas,
         );
+        if (reqGen != _requestGeneration || preQueueCancel.isCompleted) {
+          return;
+        }
         if (confirmed == null) {
           onUiMessage?.call('assistant', '❌ [Telegram] Cancelled by user.');
           return;
@@ -648,16 +764,26 @@ class TelegramService {
         chosenPersona,
         queryText: decision.effectiveQuery,
       );
+      if (reqGen != _requestGeneration || preQueueCancel.isCompleted) return;
 
       unawaited(sendChatAction(chatId, 'typing'));
-      final aiResponse = await _aiService.sendMessage(
-        decision.effectiveQuery,
-        systemPromptAppendix: chosenPersona.systemPromptModifier,
-        temperatureOverride: chosenPersona.temperatureOverride,
-        memoryContext: memoryContext,
-        ecosystemContext: ecosystemContext,
-        historyOverride: _telegramConversationHistory,
+      final aiResponse = await _racePreQueue(
+        _aiService.sendMessage(
+          decision.effectiveQuery,
+          systemPromptAppendix: chosenPersona.systemPromptModifier,
+          temperatureOverride: chosenPersona.temperatureOverride,
+          memoryContext: memoryContext,
+          ecosystemContext: ecosystemContext,
+          historyOverride: _telegramConversationHistory,
+        ),
+        reqGen,
+        preQueueCancel,
       );
+      if (aiResponse == null ||
+          reqGen != _requestGeneration ||
+          preQueueCancel.isCompleted) {
+        return;
+      }
 
       final action = _aiService.parseAction(aiResponse);
 
@@ -677,12 +803,30 @@ class TelegramService {
           if (!isInteractive || wasLockedInitially) {
             await screenService.wakeScreen();
             await screenService.dismissKeyguard();
-            await Future.delayed(const Duration(milliseconds: 500));
+            await Future.any<void>([
+              Future<void>.delayed(const Duration(milliseconds: 500)),
+              preQueueCancel.future,
+            ]);
+            if (reqGen != _requestGeneration || preQueueCancel.isCompleted) {
+              return;
+            }
             if (await screenService.isKeyguardLocked()) {
               await screenService.setShowWhenLocked(false);
-              await Future.delayed(const Duration(milliseconds: 400));
+              await Future.any<void>([
+                Future<void>.delayed(const Duration(milliseconds: 400)),
+                preQueueCancel.future,
+              ]);
+              if (reqGen != _requestGeneration || preQueueCancel.isCompleted) {
+                return;
+              }
               await screenService.swipe(540, 1800, 540, 400);
-              await Future.delayed(const Duration(milliseconds: 700));
+              await Future.any<void>([
+                Future<void>.delayed(const Duration(milliseconds: 700)),
+                preQueueCancel.future,
+              ]);
+              if (reqGen != _requestGeneration || preQueueCancel.isCompleted) {
+                return;
+              }
             }
           }
 
@@ -693,6 +837,10 @@ class TelegramService {
             await _sendMessage(chatId, lockedMsg);
             return;
           }
+        }
+
+        if (reqGen != _requestGeneration || preQueueCancel.isCompleted) {
+          return;
         }
 
         if (action.action == 'execute_task') {
@@ -782,6 +930,12 @@ class TelegramService {
       await _sendMessage(chatId, errMsg);
     } finally {
       _isExecutingCommand = false;
+      if (identical(_activePreQueueCancelCompleter, preQueueCancel)) {
+        _activePreQueueCancelCompleter = null;
+      }
+      if (reqGen == _requestGeneration) {
+        _inFlightChatId = null;
+      }
       if (screenElevated) {
         await screenService.setTaskKeepAwake(false, owner: 'telegram_service');
         await screenService.setKeepScreenOn(false);
@@ -1139,26 +1293,20 @@ class TelegramService {
     String chatId, {
     required bool clearQueue,
   }) async {
-    final hadPendingPrompt = (_pendingPersonaSelection != null &&
-            !_pendingPersonaSelection!.completer.isCompleted) ||
-        (_pendingCheckpoint != null && !_pendingCheckpoint!.completer.isCompleted);
+    final hadPendingPrompt = cancelPendingWork(clearQueue: clearQueue);
 
-    if (_pendingPersonaSelection != null &&
-        !_pendingPersonaSelection!.completer.isCompleted) {
-      _pendingPersonaSelection!.completer.complete(null);
-    }
-    if (_pendingCheckpoint != null &&
-        !_pendingCheckpoint!.completer.isCompleted) {
-      _pendingCheckpoint!.completer.complete(false);
-    }
-    _isExecutingCommand = false;
-
-    final result = clearQueue
-        ? TaskQueueService().cancelAll()
-        : TaskQueueService().cancelCurrent();
-    if (result.stoppedTitle == null) {
-      RoutineSchedulerService().cancelActiveRoutine(clearQueue: clearQueue);
-      _actionHandler.cancelTask(clearQueue: clearQueue);
+    _suppressNextExternalStopObserver = true;
+    late final TaskQueueCancelResult result;
+    try {
+      result = clearQueue
+          ? TaskQueueService().cancelAll()
+          : TaskQueueService().cancelCurrent();
+      if (result.stoppedTitle == null) {
+        RoutineSchedulerService().cancelActiveRoutine(clearQueue: clearQueue);
+        _actionHandler.cancelTask(clearQueue: clearQueue);
+      }
+    } finally {
+      _suppressNextExternalStopObserver = false;
     }
 
     if (!TaskQueueService().isBusy) {
@@ -1728,6 +1876,8 @@ class TelegramService {
   }
 
   void dispose() {
+    _stopObserverDisposer?.call();
+    _stopObserverDisposer = null;
     stopPolling();
   }
 }

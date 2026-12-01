@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
+import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
@@ -66,8 +68,13 @@ class _StubTelegramHttpClient extends http.BaseClient {
 class _StubAiService extends AiService {
   final String Function(String systemPrompt, String prompt)? taskResponder;
   final String Function(String message)? chatResponder;
+  final Future<String> Function(String message)? asyncChatResponder;
 
-  _StubAiService({this.taskResponder, this.chatResponder});
+  _StubAiService({
+    this.taskResponder,
+    this.chatResponder,
+    this.asyncChatResponder,
+  });
 
   @override
   bool get isConfigured => true;
@@ -98,7 +105,9 @@ class _StubAiService extends AiService {
     if (historyOverride != null) {
       historyOverride.add({'role': 'user', 'content': message});
     }
-    final reply = chatResponder != null ? chatResponder!(message) : 'OK';
+    final reply = asyncChatResponder != null
+        ? await asyncChatResponder!(message)
+        : (chatResponder != null ? chatResponder!(message) : 'OK');
     if (historyOverride != null) {
       historyOverride.add({'role': 'assistant', 'content': reply});
     }
@@ -151,6 +160,8 @@ void main() {
         case 'isKeyguardLocked':
         case 'isUserInteracting':
           return false;
+        case 'consumePendingStop':
+          return {'requested': false, 'clearQueue': false};
         case 'getCurrentPackage':
           return 'com.android.settings';
         case 'dumpScreen':
@@ -666,6 +677,187 @@ void main() {
       expect(result, contains('cancelled'));
       // Normally step 0 waits 1200ms before reading screen; cancel breaks immediately
       expect(sw.elapsedMilliseconds, lessThan(900));
+    });
+
+    test('pre-queue Stop aborts Telegram confirmation and in-flight AI planning before task enqueues', () async {
+      final httpCalls = <_RecordedHttpCall>[];
+      final aiGate = Completer<String>();
+
+      final ai = _StubAiService(
+        asyncChatResponder: (_) => aiGate.future,
+      );
+      final actionHandler = ActionHandler();
+      final telegram = TelegramService(
+        actionHandler,
+        ai,
+        clientFactory: () => _StubTelegramHttpClient(httpCalls),
+        confirmationTimeout: const Duration(milliseconds: 120),
+      )..configureForTest(
+          botToken: 'TEST_TOKEN',
+          autoProceedOnTimeout: true,
+        );
+
+      // Case A: Cancel during Persona Confirmation wait (even with autoProceedOnTimeout: true)
+      final msgA = telegram.handleIncomingMessageForTest(
+        'chat_stop_a',
+        'send a whatsapp message to Alice',
+        messageId: 'pre_a',
+      );
+      for (int i = 0;
+          i < 100 &&
+              !httpCalls.any(
+                (c) =>
+                    c.endpoint == 'sendMessage' &&
+                    (c.body?['text']?.toString().contains('Persona Auto-Selected') ?? false),
+              );
+          i++) {
+        await Future.delayed(const Duration(milliseconds: 10));
+      }
+
+      // Simulate native floating Stop pill tap -> RoutineSchedulerService().cancelActiveRoutine()
+      RoutineSchedulerService().cancelActiveRoutine(clearQueue: false);
+      await msgA;
+
+      expect(TaskQueueService().isBusy, isFalse);
+      expect(
+        httpCalls.any(
+          (c) =>
+              c.endpoint == 'sendMessage' &&
+              (c.body?['text']?.toString().contains('cancelled from device') ?? false),
+        ),
+        isTrue,
+      );
+
+      // Case B: Cancel while pre-queue AiService.sendMessage is still in-flight
+      final msgB = telegram.handleIncomingMessageForTest(
+        'chat_stop_b',
+        '@General Assistant open settings and check wifi',
+        messageId: 'pre_b',
+      );
+      await Future.delayed(const Duration(milliseconds: 30));
+      RoutineSchedulerService().cancelActiveRoutine(clearQueue: false);
+      await msgB;
+
+      // Even if the stale AI HTTP call later resolves with execute_task, it must NOT enqueue or execute
+      aiGate.complete(
+        jsonEncode({
+          'action': 'execute_task',
+          'params': {'goal': 'should never run'},
+          'response': 'Late response',
+        }),
+      );
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(TaskQueueService().isBusy, isFalse);
+      telegram.dispose();
+    });
+
+    test('cancelQueuedTask removes only targeted queued item and preserves FIFO order', () async {
+      final t1Started = Completer<void>();
+      final t1Gate = Completer<void>();
+      final ran = <String>[];
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'First Active',
+        source: QueuedTaskSource.telegram,
+        execute: () async {
+          ran.add('1');
+          t1Started.complete();
+          await t1Gate.future;
+          return 'first_ok';
+        },
+      );
+      await t1Started.future;
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Second To Cancel',
+        source: QueuedTaskSource.homeChat,
+        execute: () async {
+          ran.add('2');
+          return 'second_ok';
+        },
+      );
+      final f3 = TaskQueueService().enqueue(
+        title: 'Third Keeps Running',
+        source: QueuedTaskSource.routineScheduled,
+        execute: () async {
+          ran.add('3');
+          return 'third_ok';
+        },
+      );
+
+      final queued = TaskQueueService().queuedTasks;
+      expect(queued.map((e) => e.title).toList(), [
+        'Second To Cancel',
+        'Third Keeps Running',
+      ]);
+
+      final cancelled = TaskQueueService().cancelQueuedTask(queued.first.id);
+      expect(cancelled, isTrue);
+      expect(await f2, 'Task cancelled by user.');
+      expect(TaskQueueService().queuedTasks.map((e) => e.title).toList(), [
+        'Third Keeps Running',
+      ]);
+
+      t1Gate.complete();
+      expect(await f1, 'first_ok');
+      expect(await f3, 'third_ok');
+      expect(ran, ['1', '3']);
+    });
+  });
+
+  group('TaskHistoryScreen Queue Tab Widget Tests', () {
+    testWidgets('shows live active and queued tasks and allows cancelling a queued item', (
+      WidgetTester tester,
+    ) async {
+      final t1Started = Completer<void>();
+      final t1Gate = Completer<void>();
+      addTearDown(() {
+        if (!t1Gate.isCompleted) t1Gate.complete();
+      });
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Active Telegram Task',
+        source: QueuedTaskSource.telegram,
+        execute: () async {
+          if (!t1Started.isCompleted) t1Started.complete();
+          await t1Gate.future;
+          return 'done_1';
+        },
+      );
+      await t1Started.future;
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Pending Routine Task',
+        source: QueuedTaskSource.routineScheduled,
+        execute: () async => 'done_2',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: TaskHistoryScreen(initialTabIndex: 1),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Active Telegram Task'), findsOneWidget);
+      expect(find.text('Pending Routine Task'), findsOneWidget);
+      expect(find.text('RUNNING'), findsOneWidget);
+      expect(find.text('QUEUED'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Cancel queued task'));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(await f2, 'Task cancelled by user.');
+      expect(find.text('Pending Routine Task'), findsNothing);
+      expect(find.text('Active Telegram Task'), findsOneWidget);
+
+      t1Gate.complete();
+      await tester.runAsync(() => f1);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.text('No active or queued tasks'), findsOneWidget);
     });
   });
 }

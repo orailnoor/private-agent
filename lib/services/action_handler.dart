@@ -290,6 +290,9 @@ class ActionHandler {
               }
             },
           );
+          if (result.toLowerCase().contains('cancelled')) {
+            actionSuccess = false;
+          }
           break;
 
         default:
