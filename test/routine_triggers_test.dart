@@ -1044,12 +1044,26 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('Triggers (OR Match)'),
+        150.0,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Triggers (OR Match)'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Notification Access: Grant'),
+        120.0,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('New Notification'), findsOneWidget);
       expect(find.text('Notification Access: Grant'), findsOneWidget);
 
       // Add a New SMS trigger via Add Trigger sheet
-      await tester.ensureVisible(find.text('Add Trigger'));
+      await tester.scrollUntilVisible(
+        find.text('Add Trigger'),
+        -120.0,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Add Trigger'));
       await tester.pumpAndSettle();
 
@@ -1062,6 +1076,11 @@ void main() {
       await tester.tap(find.text('New SMS'));
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('New SMS'),
+        120.0,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('New SMS'), findsWidgets);
 
       // Open Dry-Run Trigger Simulator

@@ -470,8 +470,8 @@ class RoutineSchedulerService {
 
         _lastTriggeredAt[cooldownKey] = now;
         triggeredRoutineIds.add(routine.id);
-        unawaited(triggerRoutine(
-          routine.id,
+        unawaited(_enqueueRoutineNow(
+          routine,
           isManual: false,
           triggerType: event.triggerType,
           triggerPayload: event.payload,
@@ -500,6 +500,24 @@ class RoutineSchedulerService {
     final routine = _routineService.getRoutineById(routineId);
     if (routine == null) return 'Routine not found';
 
+    return await _enqueueRoutineNow(
+      routine,
+      isManual: isManual,
+      triggerType: triggerType,
+      triggerPayload: triggerPayload,
+      source: source,
+      onQueued: onQueued,
+    );
+  }
+
+  Future<String> _enqueueRoutineNow(
+    AutonomousRoutine routine, {
+    bool isManual = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
+    QueuedTaskSource? source,
+    void Function(int position)? onQueued,
+  }) {
     final effectiveType = triggerType ?? (isManual ? 'manual' : 'timer');
     final effectiveSource = source ??
         (isManual
@@ -509,7 +527,7 @@ class RoutineSchedulerService {
                 ? QueuedTaskSource.externalTrigger
                 : QueuedTaskSource.routineScheduled));
 
-    return await TaskQueueService().enqueue(
+    return TaskQueueService().enqueue(
       title: routine.name,
       source: effectiveSource,
       routineId: routine.id,
