@@ -1245,7 +1245,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       'Notifications': Icons.notifications,
     };
 
-    final list = permissionMap.entries.map((entry) {
+    final list = permissionMap.entries.map<Widget>((entry) {
       final status = _permissions[entry.key];
       final isGranted = status?.isGranted ?? false;
 
