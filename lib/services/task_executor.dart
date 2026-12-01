@@ -83,7 +83,7 @@ class TaskExecutor {
   }
 
   /// Races an async operation against [cancel], returning `null` if cancelled.
-  Future<T?> _raceWithCancel<T>(Future<T> operation) async {
+  Future<T?> _raceWithCancel<T>(Future<T?> operation) async {
     if (_cancelled) return null;
     final completer = _cancelCompleter ??= Completer<void>();
     if (completer.isCompleted) return null;

@@ -141,7 +141,7 @@ class TelegramService {
   /// Races an async pre-queue operation against cancellation so tapping Stop
   /// while PersonaRouter or LLM action planning is running returns `null` immediately.
   Future<T?> _racePreQueue<T>(
-    Future<T> operation,
+    Future<T?> operation,
     int generation,
     Completer<void> cancelCompleter,
   ) async {
