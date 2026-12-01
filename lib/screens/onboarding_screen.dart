@@ -30,6 +30,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   bool _isPhoneGranted = false;
   bool _isSmsGranted = false;
   bool _isOverlayGranted = false;
+  bool _isNotificationAccessGranted = false;
+  bool _isCallLogGranted = false;
 
   // AI config states
   String _selectedProvider = 'deepseek';
@@ -91,6 +93,13 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     final overlayGranted = FeatureFlags.floatingOverlayEnabled
         ? await FlutterOverlayWindow.isPermissionGranted()
         : false;
+    final notifAccessGranted =
+        await _screenAutomationService.isNotificationAccessEnabled();
+    final nativePerms =
+        await _screenAutomationService.checkNativePermissions(const [
+      'android.permission.RECEIVE_SMS',
+      'android.permission.READ_CALL_LOG',
+    ]);
 
     if (mounted) {
       setState(() {
@@ -99,8 +108,12 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _isNotificationsGranted = notificationsStatus.isGranted;
         _isContactsGranted = contactsStatus.isGranted;
         _isPhoneGranted = phoneStatus.isGranted;
-        _isSmsGranted = smsStatus.isGranted;
+        _isSmsGranted =
+            smsStatus.isGranted || (nativePerms['android.permission.RECEIVE_SMS'] ?? false);
         _isOverlayGranted = overlayGranted;
+        _isNotificationAccessGranted = notifAccessGranted;
+        _isCallLogGranted =
+            nativePerms['android.permission.READ_CALL_LOG'] ?? false;
       });
     }
   }
@@ -867,10 +880,33 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                 const SizedBox(height: 12),
                 _buildPermissionCard(
                   'SMS',
-                  'Allows the AI to send and read text messages on your behalf when requested.',
+                  'Allows the AI to send, read, and trigger routines on incoming text messages.',
                   Icons.sms_rounded,
                   _isSmsGranted,
                   () => _requestPermission(Permission.sms),
+                  isDark,
+                ),
+                const SizedBox(height: 12),
+                _buildPermissionCard(
+                  'Notification Access (Routine Triggers)',
+                  'Optional: allows event-driven routines to react when specific apps post notifications.',
+                  Icons.notifications_active_outlined,
+                  _isNotificationAccessGranted,
+                  () => _screenAutomationService.openNotificationAccessSettings(),
+                  isDark,
+                ),
+                const SizedBox(height: 12),
+                _buildPermissionCard(
+                  'Call Log / Caller ID (Routine Triggers)',
+                  'Optional: allows incoming call routines to match caller phone numbers.',
+                  Icons.call_received_rounded,
+                  _isCallLogGranted,
+                  () async {
+                    await _screenAutomationService.requestNativePermissions(
+                      const ['android.permission.READ_CALL_LOG'],
+                    );
+                    await _checkPermissions();
+                  },
                   isDark,
                 ),
                 const SizedBox(height: 24),

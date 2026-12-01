@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/autonomous_routine.dart';
+import '../models/routine_trigger.dart';
 
 class RoutineService {
   static final RoutineService _instance = RoutineService._internal();
@@ -123,9 +124,13 @@ class RoutineService {
     final idx = _routines.indexWhere((r) => r.id == id);
     if (idx >= 0) {
       final routine = _routines[idx];
+      final isNeutral = status == 'postponed' || status == 'skipped';
       final isSuccess = status == 'success';
-      final newFailures = isSuccess ? 0 : routine.consecutiveFailures + 1;
-      final shouldPause =
+      final newFailures = isNeutral
+          ? routine.consecutiveFailures
+          : (isSuccess ? 0 : routine.consecutiveFailures + 1);
+      final shouldPause = !isNeutral &&
+          !isSuccess &&
           newFailures >= routine.guardrails.pauseOnConsecutiveFailures;
 
       _routines[idx] = routine.copyWith(
@@ -180,13 +185,18 @@ class RoutineService {
         successCriteria:
             'All unread messages evaluated and handled, and WhatsApp navigated back to the chat list or home screen.',
         executionMode: RoutineExecutionMode.autonomous,
-        schedule: RoutineSchedule(
-          type: ScheduleType.interval,
-          intervalMinutes: 30,
-          activeHourStart: 9,
-          activeHourEnd: 21,
-          isEnabled: false,
-        ),
+        triggers: [
+          RoutineTrigger(
+            id: 'default_whatsapp_interval',
+            type: BuiltinTriggerTypes.timeInterval,
+            isEnabled: false,
+            activeHourStart: 9,
+            activeHourEnd: 21,
+            cooldownSeconds: 0,
+            queuePolicy: TriggerQueuePolicy.allowStack,
+            config: {'interval_minutes': 30},
+          ),
+        ],
         guardrails: RoutineGuardrails(
           maxStepsPerRun: 12,
           maxDurationSeconds: 180,

@@ -9,6 +9,7 @@ import 'persona_memory_service.dart';
 import 'persona_service.dart';
 import 'routine_scheduler_service.dart';
 import 'routine_service.dart';
+import 'trigger_registry.dart';
 
 class TransferBundleService {
   final CustomSkillService _skillService;
@@ -263,17 +264,27 @@ class TransferBundleService {
     final routineReviews = bundle.routines.map((incoming) {
       final match = _findRoutineConflict(incoming, localRoutines);
       final local = match?.item;
+      final triggerSummary =
+          TriggerRegistry().summarizeRoutineTriggers(incoming);
+      final reqPerms =
+          TriggerRegistry().requiredPermissionsForRoutine(incoming);
+      final newRoutineHints = local == null && reqPerms.isNotEmpty
+          ? [
+              'Requires: ${reqPerms.map((p) => p.displayName).join(', ')}',
+            ]
+          : const <String>[];
       return ImportItemReview<AutonomousRoutine>(
         item: incoming,
         id: incoming.id,
         title: incoming.name,
         subtitle:
-            'Persona: ${incoming.personaId} • ${incoming.executionMode.name}',
+            'Persona: ${incoming.personaId} • ${incoming.executionMode.name} • $triggerSummary',
         hasConflict: local != null,
         conflictReason: match?.reason,
         existingLocalItem: local,
-        diffLines:
-            local != null ? _buildRoutineDiffLines(local, incoming) : const [],
+        diffLines: local != null
+            ? _buildRoutineDiffLines(local, incoming)
+            : newRoutineHints,
         isActiveOrCritical: local != null && local.isEnabled,
         conflictAction:
             local != null ? ImportConflictAction.clone : ImportConflictAction.overwrite,
@@ -702,9 +713,24 @@ class TransferBundleService {
       diffs.add(
           'Mode: ${local.executionMode.name} → ${incoming.executionMode.name}');
     }
-    if (local.schedule.intervalMinutes != incoming.schedule.intervalMinutes ||
-        local.schedule.type != incoming.schedule.type) {
-      diffs.add('Schedule configuration modified');
+    if (local.activeUserPolicy != incoming.activeUserPolicy) {
+      diffs.add(
+          'Active-user policy: ${local.activeUserPolicy.label} → ${incoming.activeUserPolicy.label}');
+    }
+    final localTriggersJson = jsonEncode(
+      local.effectiveTriggers.map((t) => t.toJson()).toList(),
+    );
+    final incomingTriggersJson = jsonEncode(
+      incoming.effectiveTriggers.map((t) => t.toJson()).toList(),
+    );
+    if (localTriggersJson != incomingTriggersJson) {
+      final reg = TriggerRegistry();
+      diffs.add(
+          'Triggers: ${reg.summarizeRoutineTriggers(local)} → ${reg.summarizeRoutineTriggers(incoming)}');
+    }
+    final reqPerms = TriggerRegistry().requiredPermissionsForRoutine(incoming);
+    if (reqPerms.isNotEmpty) {
+      diffs.add('Requires: ${reqPerms.map((p) => p.displayName).join(', ')}');
     }
     if (diffs.isEmpty) diffs.add('Identical configuration');
     return diffs;

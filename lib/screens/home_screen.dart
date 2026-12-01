@@ -23,6 +23,7 @@ import '../services/custom_skill_service.dart';
 import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
 import '../services/routine_scheduler_service.dart';
+import '../services/trigger_registry.dart';
 import '../services/task_executor.dart';
 import '../services/task_queue_service.dart';
 import '../services/screen_automation_service.dart';
@@ -1445,6 +1446,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (activeRoutines.isEmpty) return const SizedBox.shrink();
 
         final first = activeRoutines.first;
+        final triggerHint = TriggerRegistry().summarizeRoutineTriggers(first);
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1461,7 +1463,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '${activeRoutines.length} Active Routine${activeRoutines.length > 1 ? "s" : ""}: ${first.name}',
+                  '${activeRoutines.length} Active Routine${activeRoutines.length > 1 ? "s" : ""}: ${first.name} ($triggerHint)',
                   style: const TextStyle(
                       fontSize: 12, fontWeight: FontWeight.w500),
                   overflow: TextOverflow.ellipsis,

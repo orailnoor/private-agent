@@ -14,6 +14,7 @@ import '../services/persona_service.dart';
 import '../services/routine_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/transfer_bundle_service.dart';
+import '../services/trigger_registry.dart';
 
 class TransferHubScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -61,6 +62,7 @@ class _TransferHubScreenState extends State<TransferHubScreen>
   ImportReviewPlan? _importPlan;
   String? _importError;
   bool _isApplying = false;
+  Set<TriggerPermissionType> _missingTriggerPerms = {};
 
   @override
   void initState() {
@@ -285,12 +287,40 @@ class _TransferHubScreenState extends State<TransferHubScreen>
       setState(() {
         _importPlan = plan;
         _importError = null;
+        _missingTriggerPerms = {};
       });
+      _refreshMissingTriggerPermissions(plan);
     } catch (e) {
       setState(() {
         _importPlan = null;
         _importError = e.toString().replaceFirst('FormatException: ', '');
+        _missingTriggerPerms = {};
       });
+    }
+  }
+
+  Future<void> _refreshMissingTriggerPermissions(ImportReviewPlan plan) async {
+    final needed = <TriggerPermissionType>{};
+    for (final review in plan.routineReviews) {
+      if (!review.willBeApplied || !review.item.isEnabled) continue;
+      needed.addAll(TriggerRegistry().requiredPermissionsForRoutine(review.item));
+    }
+    if (needed.isEmpty) {
+      if (mounted) setState(() => _missingTriggerPerms = {});
+      return;
+    }
+
+    final statuses = await _screenService.checkTriggerPermissions(needed);
+    final missing = needed.where((p) => statuses[p] != true).toSet();
+    if (mounted) {
+      setState(() => _missingTriggerPerms = missing);
+    }
+  }
+
+  Future<void> _grantTriggerPermission(TriggerPermissionType perm) async {
+    await _screenService.requestTriggerPermission(perm);
+    if (_importPlan != null) {
+      await _refreshMissingTriggerPermissions(_importPlan!);
     }
   }
 
@@ -557,7 +587,8 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                 },
                 itemId: (r) => r.id,
                 itemTitle: (r) => r.name,
-                itemSubtitle: (r) => 'Persona: ${r.personaId}',
+                itemSubtitle: (r) =>
+                    'Persona: ${r.personaId} • ${TriggerRegistry().summarizeRoutineTriggers(r)}',
                 requiredBy: (_) => null,
                 onChanged: (r, checked) {
                   setState(() {
@@ -935,6 +966,42 @@ class _TransferHubScreenState extends State<TransferHubScreen>
                                 const Text('Include Available Dependencies'),
                           ),
                         ],
+                      ],
+                    ),
+                  ),
+                ],
+
+                if (_missingTriggerPerms.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.blueAccent.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border:
+                          Border.all(color: Colors.blueAccent.withOpacity(0.4)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Imported Routine Trigger Permissions Needed',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: _missingTriggerPerms.map((perm) {
+                            return ActionChip(
+                              avatar: const Icon(Icons.security_rounded, size: 14),
+                              label: Text('Grant ${perm.displayName}',
+                                  style: const TextStyle(fontSize: 11)),
+                              onPressed: () => _grantTriggerPermission(perm),
+                            );
+                          }).toList(),
+                        ),
                       ],
                     ),
                   ),

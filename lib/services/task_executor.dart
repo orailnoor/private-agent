@@ -14,10 +14,12 @@ import '../models/saved_skill.dart';
 import '../models/custom_skill.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
+import '../models/routine_trigger.dart';
 import 'persona_service.dart';
 import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
+import 'trigger_registry.dart';
 
 /// Executes multi-step UI automation tasks using LLM-guided screen reading.
 ///
@@ -1455,12 +1457,16 @@ Has the success criteria been completely met?
   Future<String> executeAutonomousRoutine(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
     await _screenService.setTaskKeepAwake(true, owner: 'routine_executor');
     try {
       return await _executeAutonomousRoutineInternal(
         routine,
         wasLockedInitially: wasLockedInitially,
+        triggerType: triggerType,
+        triggerPayload: triggerPayload,
       );
     } finally {
       await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
@@ -1470,6 +1476,8 @@ Has the success criteria been completely met?
   Future<String> _executeAutonomousRoutineInternal(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
     _cancelled = false;
     _cancelCompleter = Completer<void>();
@@ -1477,9 +1485,35 @@ Has the success criteria been completely met?
     final List<dynamic> executionTrace = [];
     final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+
+    final TriggerEvent? triggerEvent =
+        triggerType != null && triggerType.trim().isNotEmpty
+            ? TriggerEvent(
+                triggerType: triggerType.trim(),
+                payload: triggerPayload ?? const {},
+              )
+            : null;
+    final registry = TriggerRegistry();
+    final effectiveGoal = triggerEvent != null
+        ? registry.renderTemplate(routine.goalPrompt, triggerEvent)
+        : routine.goalPrompt;
+    final effectiveCriteria = triggerEvent != null
+        ? registry.renderTemplate(routine.successCriteria, triggerEvent)
+        : routine.successCriteria;
+    final triggerContextBlock = triggerEvent != null
+        ? '\n${registry.buildPromptContextBlock(triggerEvent)}\n'
+        : '';
+    final auditFields = TriggerRegistry.extractAuditFields(
+      triggerType,
+      triggerPayload,
+    );
+
     _report('Starting autonomous routine: "${routine.name}"...');
     executionTrace.add({
-      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun})',
+      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun}${triggerType != null ? ', Trigger: $triggerType' : ''})',
+      if (triggerType != null) 'trigger_type': triggerType,
+      if (auditFields['sender']!.isNotEmpty || auditFields['snippet']!.isNotEmpty)
+        'trigger_summary': '${auditFields['sender']}: ${auditFields['snippet']}'.trim(),
       'timestamp': DateTime.now().toIso8601String(),
     });
 
@@ -1586,7 +1620,7 @@ Has the success criteria been completely met?
           'timestamp': DateTime.now().toIso8601String(),
         });
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Cancelled',
           totalTokens,
           step,
@@ -1631,7 +1665,7 @@ Has the success criteria been completely met?
           'timestamp': DateTime.now().toIso8601String(),
         });
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Cancelled',
           totalTokens,
           step,
@@ -1647,8 +1681,8 @@ Has the success criteria been completely met?
       if (step > 0 && lastAction.isNotEmpty) {
         _report('Evaluating screen against success criteria...');
         final criteriaMet = await _evaluateSuccessCriteria(
-          goal: routine.goalPrompt,
-          criteria: routine.successCriteria,
+          goal: effectiveGoal,
+          criteria: effectiveCriteria,
           screenContent: screenContent,
           lastAction: lastAction,
         );
@@ -1663,7 +1697,7 @@ Has the success criteria been completely met?
             'step': step + 1,
             'action': 'evaluator_check',
             'intent': 'Evaluate screen against success criteria',
-            'reasoning': 'Evaluator verified success criteria met: "${routine.successCriteria}"',
+            'reasoning': 'Evaluator verified success criteria met: "$effectiveCriteria"',
             'result': 'Success criteria satisfied',
             'status': 'success',
             'timestamp': DateTime.now().toIso8601String(),
@@ -1673,7 +1707,7 @@ Has the success criteria been completely met?
             'Routine "${routine.name}" finished successfully.',
           );
           await TaskHistoryLogger.logTask(
-            routine.goalPrompt,
+            effectiveGoal,
             'Success',
             totalTokens,
             step + 1,
@@ -1683,9 +1717,9 @@ Has the success criteria been completely met?
             persona: persona,
             aiService: _aiService,
             source: 'routine',
-            goalOrQuery: routine.goalPrompt,
+            goalOrQuery: effectiveGoal,
             outcome: 'success',
-            finalReply: 'Success criteria verified: ${routine.successCriteria}',
+            finalReply: 'Success criteria verified: $effectiveCriteria',
             observations: memoryObservations,
           ));
           return 'Done.';
@@ -1704,15 +1738,15 @@ Has the success criteria been completely met?
 
       final memoryContext = await _personaMemory.buildPromptContext(
         persona,
-        queryText: routine.goalPrompt,
+        queryText: effectiveGoal,
         screenContent: screenContent,
       );
       final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
 
       final prompt = '''
-ROUTINE GOAL: ${routine.goalPrompt}
-SUCCESS CRITERIA: ${routine.successCriteria}
-$personaModifier$memoryBlock$ledgerContext
+ROUTINE GOAL: $effectiveGoal
+SUCCESS CRITERIA: $effectiveCriteria
+$triggerContextBlock$personaModifier$memoryBlock$ledgerContext
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next action to make progress toward the success criteria?
@@ -1786,7 +1820,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           screenContent: screenContent,
         );
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
@@ -1796,7 +1830,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           persona: persona,
           aiService: _aiService,
           source: 'routine',
-          goalOrQuery: routine.goalPrompt,
+          goalOrQuery: effectiveGoal,
           outcome: 'success',
           finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
           observations: memoryObservations,
@@ -1857,7 +1891,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       if (action == 'lock_screen' && success) {
         results.add('Screen locked as requested.');
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
@@ -1867,7 +1901,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           persona: persona,
           aiService: _aiService,
           source: 'routine',
-          goalOrQuery: routine.goalPrompt,
+          goalOrQuery: effectiveGoal,
           outcome: 'success',
           finalReply: 'Screen locked.',
           observations: memoryObservations,
@@ -1883,11 +1917,20 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         if (action == 'type_text') {
           final sentText = params['text'] as String? ?? '';
           if (sentText.isNotEmpty) {
+            final ledgerPkg = auditFields['package'] != 'unknown'
+                ? auditFields['package']!
+                : (currentPkg ?? 'unknown');
+            final ledgerSender = auditFields['sender']!.isNotEmpty
+                ? auditFields['sender']!
+                : 'WhatsApp Contact';
+            final ledgerSnippet = auditFields['snippet']!.isNotEmpty
+                ? auditFields['snippet']!
+                : effectiveGoal;
             unawaited(RoutineLedgerService().recordEntry(
               routineId: routine.id,
-              targetAppPackage: currentPkg ?? 'unknown',
-              senderIdentifier: 'WhatsApp Contact',
-              messageSnippet: routine.goalPrompt,
+              targetAppPackage: ledgerPkg,
+              senderIdentifier: ledgerSender,
+              messageSnippet: ledgerSnippet,
               agentReply: sentText,
               status: 'sent',
             ));
@@ -1922,7 +1965,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       'timestamp': DateTime.now().toIso8601String(),
     });
     await TaskHistoryLogger.logTask(
-      routine.goalPrompt,
+      effectiveGoal,
       'Timeout',
       totalTokens,
       maxSteps,
@@ -1933,7 +1976,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         persona: persona,
         aiService: _aiService,
         source: 'routine',
-        goalOrQuery: routine.goalPrompt,
+        goalOrQuery: effectiveGoal,
         outcome: 'failed',
         finalReply: 'Reached maximum step limit ($maxSteps).',
         observations: memoryObservations,

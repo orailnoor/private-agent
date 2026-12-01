@@ -364,6 +364,21 @@ class TaskQueueService {
     return true;
   }
 
+  /// Removes all pending queued items belonging to [routineId] without
+  /// interrupting the currently executing task (used by [TriggerQueuePolicy.replacePending]).
+  int cancelQueuedTasksForRoutine(String routineId) {
+    final toRemove = _queue.where((e) => e.info.routineId == routineId).toList();
+    if (toRemove.isEmpty) return 0;
+    _queue.removeWhere((e) => e.info.routineId == routineId);
+    for (final entry in toRemove) {
+      if (!entry.completer.isCompleted) {
+        entry.completer.complete('Replaced by newer trigger.');
+      }
+    }
+    _emitSnapshot();
+    return toRemove.length;
+  }
+
   /// Cancels the active task AND flushes all waiting tasks from the queue.
   TaskQueueCancelResult cancelAll() {
     final cleared = _queue.length;

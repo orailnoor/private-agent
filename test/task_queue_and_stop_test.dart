@@ -443,6 +443,44 @@ void main() {
       );
       expect(result, 'outer:inner_ok');
     });
+
+    test('cancelQueuedTasksForRoutine removes pending entries for a routine without stopping active task', () async {
+      final started = Completer<void>();
+      final gate = Completer<void>();
+      final fActive = TaskQueueService().enqueue(
+        title: 'Active Routine A',
+        source: QueuedTaskSource.externalTrigger,
+        routineId: 'r_a',
+        execute: () async {
+          started.complete();
+          await gate.future;
+          return 'active_done';
+        },
+      );
+      await started.future;
+
+      final fQueuedA = TaskQueueService().enqueue(
+        title: 'Queued Routine A',
+        source: QueuedTaskSource.externalTrigger,
+        routineId: 'r_a',
+        execute: () async => 'should_not_run',
+      );
+      final fQueuedB = TaskQueueService().enqueue(
+        title: 'Queued Routine B',
+        source: QueuedTaskSource.externalTrigger,
+        routineId: 'r_b',
+        execute: () async => 'b_done',
+      );
+
+      final cancelled = TaskQueueService().cancelQueuedTasksForRoutine('r_a');
+      expect(cancelled, 1);
+      expect(TaskQueueService().queuedCount, 1);
+
+      gate.complete();
+      expect(await fActive, 'active_done');
+      expect(await fQueuedA, 'Replaced by newer trigger.');
+      expect(await fQueuedB, 'b_done');
+    });
   });
 
   group('RoutineSchedulerService Queue Integration', () {
