@@ -545,6 +545,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                           TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: _allPersonas.any((p) => p.id == _selectedPersonaId)
                         ? _selectedPersonaId
                         : (_allPersonas.isNotEmpty
@@ -559,7 +560,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                     items: _allPersonas.map((p) {
                       return DropdownMenuItem(
                         value: p.id,
-                        child: Text('${p.name} (${p.id})'),
+                        child: Text(
+                          '${p.name} (${p.id})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       );
                     }).toList(),
                     onChanged: (val) {
@@ -568,6 +572,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<String?>(
+                    isExpanded: true,
                     value: _selectedUnlockSkillId,
                     decoration: const InputDecoration(
                       labelText: 'Pre-execution Unlock Skill (Optional)',
@@ -578,12 +583,18 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                     items: [
                       const DropdownMenuItem<String?>(
                         value: null,
-                        child: Text('None (Screen must be unlocked)'),
+                        child: Text(
+                          'None (Screen must be unlocked)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       ..._allSkills.map((s) {
                         return DropdownMenuItem<String?>(
                           value: s.id,
-                          child: Text('Skill: ${s.name}'),
+                          child: Text(
+                            'Skill: ${s.name}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         );
                       }),
                     ],
@@ -1064,6 +1075,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: DropdownButtonFormField<String>(
+            isExpanded: true,
             value: field.options.any((o) => o.value == current)
                 ? current
                 : (field.options.isNotEmpty ? field.options.first.value : null),
@@ -1074,7 +1086,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               border: const OutlineInputBorder(),
             ),
             items: field.options
-                .map((o) => DropdownMenuItem(value: o.value, child: Text(o.label)))
+                .map((o) => DropdownMenuItem(
+                      value: o.value,
+                      child: Text(o.label, overflow: TextOverflow.ellipsis),
+                    ))
                 .toList(),
             onChanged: (val) {
               if (val != null) {
@@ -1177,6 +1192,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
             children: [
               Expanded(
                 child: DropdownButtonFormField<int>(
+                  isExpanded: true,
                   value: [0, 15, 30, 60, 120, 300].contains(trigger.cooldownSeconds)
                       ? trigger.cooldownSeconds
                       : 30,
@@ -1186,12 +1202,30 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                     border: OutlineInputBorder(),
                   ),
                   items: const [
-                    DropdownMenuItem(value: 0, child: Text('No cooldown')),
-                    DropdownMenuItem(value: 15, child: Text('15 seconds')),
-                    DropdownMenuItem(value: 30, child: Text('30 seconds')),
-                    DropdownMenuItem(value: 60, child: Text('1 minute')),
-                    DropdownMenuItem(value: 120, child: Text('2 minutes')),
-                    DropdownMenuItem(value: 300, child: Text('5 minutes')),
+                    DropdownMenuItem(
+                        value: 0,
+                        child: Text('No cooldown',
+                            overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(
+                        value: 15,
+                        child: Text('15 seconds',
+                            overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(
+                        value: 30,
+                        child: Text('30 seconds',
+                            overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(
+                        value: 60,
+                        child: Text('1 minute',
+                            overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(
+                        value: 120,
+                        child: Text('2 minutes',
+                            overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(
+                        value: 300,
+                        child: Text('5 minutes',
+                            overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (val) {
                     if (val != null) {
@@ -1205,6 +1239,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<TriggerQueuePolicy>(
+                  isExpanded: true,
                   value: trigger.queuePolicy,
                   decoration: const InputDecoration(
                     labelText: 'Burst / Queue',
@@ -1212,7 +1247,13 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                     border: OutlineInputBorder(),
                   ),
                   items: TriggerQueuePolicy.values
-                      .map((p) => DropdownMenuItem(value: p, child: Text(p.label)))
+                      .map((p) => DropdownMenuItem(
+                            value: p,
+                            child: Text(
+                              p.label,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ))
                       .toList(),
                   onChanged: (val) {
                     if (val != null) {
@@ -1500,6 +1541,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: selectedType,
                       decoration: const InputDecoration(
                         labelText: 'Simulated Event Type',
@@ -1509,7 +1551,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                       items: descriptors
                           .map((d) => DropdownMenuItem(
                                 value: d.typeId,
-                                child: Text('${d.displayName} (${d.typeId})'),
+                                child: Text(
+                                  '${d.displayName} (${d.typeId})',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ))
                           .toList(),
                       onChanged: (val) {

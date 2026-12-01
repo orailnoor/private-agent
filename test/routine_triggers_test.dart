@@ -1090,11 +1090,12 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.text('New SMS'),
+        find.text('Receive SMS: Grant'),
         120.0,
         scrollable: formScrollable,
       );
       expect(find.text('New SMS'), findsWidgets);
+      expect(find.text('Receive SMS: Grant'), findsOneWidget);
 
       // Open Dry-Run Trigger Simulator
       await tester.tap(find.byTooltip('Test / Simulate Trigger'));
