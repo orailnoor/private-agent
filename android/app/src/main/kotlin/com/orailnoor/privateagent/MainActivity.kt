@@ -41,10 +41,17 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         currentActivity = this
+        MacroForegroundService.cancelWakeupNotification(applicationContext)
         if (hasPendingTriggers(this, intent)) {
             handleLockscreenFlags(keepAwake = true)
         }
     }
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? {
+        return AgentEngineManager.getOrCreateEngine(context.applicationContext)
+    }
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
 
     private fun handleLockscreenFlags(keepAwake: Boolean = false) {
         if (keepAwake) {
@@ -170,11 +177,11 @@ class MainActivity : FlutterActivity() {
             }
         )
 
-        registerAccessibilityChannel(flutterEngine, this)
+        registerAccessibilityChannelIfNeeded(flutterEngine, applicationContext)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        if (activeEngine == flutterEngine) {
+        if (activeEngine == flutterEngine && AgentEngineManager.cachedEngine !== flutterEngine) {
             isDartReady = false
             channelSink = null
             activeEngine = null
@@ -185,8 +192,6 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         if (currentActivity == this) {
             currentActivity = null
-            isDartReady = false
-            channelSink = null
         }
         super.onDestroy()
     }
@@ -415,15 +420,10 @@ class MainActivity : FlutterActivity() {
             }
             persistTelegramQueue(appCtx)
 
-            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                putExtra("telegram_chat_id", chatId)
-                putExtra("telegram_text", text)
-                putExtra("telegram_msg_id", messageId)
-            }
+            AgentEngineManager.ensureEngineRunningAsync(appCtx)
 
-            if (isDartReady && channelSink != null && currentActivity != null) {
-                android.util.Log.d("MainActivity", "Dart ready; pushing onTelegramMessageReceived with ACK")
+            if (isDartReady && channelSink != null) {
+                android.util.Log.d("MainActivity", "Dart ready; pushing onTelegramMessageReceived headlessly with ACK")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (isDartReady && channelSink != null) {
                         channelSink?.invokeMethod("onTelegramMessageReceived", msgMap, object : MethodChannel.Result {
@@ -431,25 +431,16 @@ class MainActivity : FlutterActivity() {
                                 removePendingTelegramMessage(appCtx, messageId)
                             }
                             override fun error(code: String, msg: String?, details: Any?) {
-                                android.util.Log.w("MainActivity", "Dart ACK error for telegram $messageId: $msg")
-                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
+                                android.util.Log.w("MainActivity", "Dart ACK error for telegram $messageId: $msg; kept in persisted queue")
                             }
                             override fun notImplemented() {
-                                android.util.Log.w("MainActivity", "Dart handler notImplemented for telegram $messageId")
-                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
+                                android.util.Log.w("MainActivity", "Dart handler notImplemented for telegram $messageId; kept in persisted queue")
                             }
                         })
-                    } else {
-                        try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                     }
                 }
             } else {
-                android.util.Log.d("MainActivity", "Dart not ready (isDartReady=$isDartReady); launching MainActivity & persisting in queue")
-                try {
-                    appCtx.startActivity(launchIntent)
-                } catch (e: Exception) {
-                    android.util.Log.e("MainActivity", "startActivity for Telegram failed: ${e.message}")
-                }
+                android.util.Log.d("MainActivity", "Booting persistent Dart engine for headless Telegram message $messageId")
             }
         }
 
@@ -475,9 +466,7 @@ class MainActivity : FlutterActivity() {
             }
             persistTelegramCallbackQueue(appCtx)
 
-            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            }
+            AgentEngineManager.ensureEngineRunningAsync(appCtx)
 
             if (isDartReady && channelSink != null) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -488,23 +477,15 @@ class MainActivity : FlutterActivity() {
                             }
                             override fun error(code: String, msg: String?, details: Any?) {
                                 android.util.Log.w("MainActivity", "Dart ACK error for callback $callbackId: $msg")
-                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                             }
                             override fun notImplemented() {
                                 android.util.Log.w("MainActivity", "Dart handler notImplemented for callback $callbackId")
-                                try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                             }
                         })
-                    } else {
-                        try { appCtx.startActivity(launchIntent) } catch (_: Exception) {}
                     }
                 }
             } else {
-                try {
-                    appCtx.startActivity(launchIntent)
-                } catch (e: Exception) {
-                    android.util.Log.e("MainActivity", "startActivity for Telegram callback failed: ${e.message}")
-                }
+                android.util.Log.d("MainActivity", "Booting persistent Dart engine for headless callback $callbackId")
             }
         }
 
@@ -560,18 +541,10 @@ class MainActivity : FlutterActivity() {
             }
             persistRoutineQueue(appCtx)
 
-            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                putExtra("trigger_routine_id", routineId)
-            }
-            try {
-                appCtx.startActivity(launchIntent)
-            } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "startActivity for routine failed: ${e.message}")
-            }
+            AgentEngineManager.ensureEngineRunningAsync(appCtx)
 
-            if (isDartReady && channelSink != null && currentActivity != null) {
-                android.util.Log.d("MainActivity", "Dart ready; pushing onRoutineTriggered with ACK")
+            if (isDartReady && channelSink != null) {
+                android.util.Log.d("MainActivity", "Dart ready; pushing onRoutineTriggered headlessly with ACK")
                 currentActivity?.applyKeepScreenOn(true)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (isDartReady && channelSink != null) {
@@ -589,7 +562,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             } else {
-                android.util.Log.d("MainActivity", "Dart not ready; persisted routine $routineId for startup drain")
+                android.util.Log.d("MainActivity", "Booting persistent Dart engine for persisted routine $routineId")
             }
         }
 
@@ -637,11 +610,22 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        fun registerAccessibilityChannelIfNeeded(flutterEngine: FlutterEngine, context: android.content.Context) {
+            if (activeEngine === flutterEngine && channelSink != null) {
+                return
+            }
+            registerAccessibilityChannel(flutterEngine, context.applicationContext)
+        }
+
         fun registerAccessibilityChannel(flutterEngine: FlutterEngine, context: android.content.Context) {
+            val appCtx = context.applicationContext
             val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.privateagent/accessibility")
+            val sameEngine = (activeEngine === flutterEngine)
             channelSink = channel
             activeEngine = flutterEngine
-            isDartReady = false
+            if (!sameEngine) {
+                isDartReady = false
+            }
 
             channel.setMethodCallHandler { call, result ->
                     android.util.Log.d("PrivateAgentKotlin", "Received method call: ${call.method}")
@@ -1037,13 +1021,7 @@ class MainActivity : FlutterActivity() {
                                     launchIntent.addFlags(
                                         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                                     )
-                                    try {
-                                        (currentActivity ?: context).startActivity(launchIntent)
-                                        result.success(true)
-                                    } catch (e: Exception) {
-                                        android.util.Log.e("MainActivity", "launchPackage failed for $pkg: ${e.message}")
-                                        result.success(false)
-                                    }
+                                    result.success(AgentEngineManager.launchActivitySafely(context, launchIntent))
                                 } else {
                                     result.success(false)
                                 }
@@ -1058,7 +1036,37 @@ class MainActivity : FlutterActivity() {
                                 }
                             } else {
                                 val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                                result.success(!(km?.isKeyguardLocked ?: false))
+                                if (km?.isKeyguardLocked != true) {
+                                    result.success(true)
+                                } else {
+                                    val appCtx = context.applicationContext
+                                    MacroForegroundService.triggerFullScreenWakeup(appCtx, "PrivateAgent starting task")
+                                    val wakeIntent = Intent(appCtx, MainActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                    }
+                                    AgentEngineManager.launchActivitySafely(appCtx, wakeIntent)
+
+                                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                                    var attempts = 0
+                                    val pollRunnable = object : Runnable {
+                                        override fun run() {
+                                            val liveAct = currentActivity
+                                            if (liveAct != null) {
+                                                liveAct.dismissKeyguardWithCallback { dismissed ->
+                                                    result.success(dismissed)
+                                                }
+                                                return
+                                            }
+                                            attempts++
+                                            if (attempts >= 8) {
+                                                result.success(!(km.isKeyguardLocked))
+                                            } else {
+                                                handler.postDelayed(this, 150L)
+                                            }
+                                        }
+                                    }
+                                    handler.postDelayed(pollRunnable, 150L)
+                                }
                             }
                         }
 

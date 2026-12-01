@@ -25,10 +25,15 @@ class AppLauncherService {
 
   /// Get all installed apps (cached), including system apps!
   Future<List<AppInfo>> getInstalledApps() async {
-    _cachedApps ??= await InstalledApps.getInstalledApps(
-      excludeSystemApps: false,
-      withIcon: false,
-    ).timeout(const Duration(seconds: 6), onTimeout: () => <AppInfo>[]);
+    if (_cachedApps != null) return _cachedApps!;
+    try {
+      _cachedApps = await InstalledApps.getInstalledApps(
+        excludeSystemApps: false,
+        withIcon: false,
+      ).timeout(const Duration(seconds: 6), onTimeout: () => <AppInfo>[]);
+    } catch (_) {
+      _cachedApps = <AppInfo>[];
+    }
     return _cachedApps!;
   }
 

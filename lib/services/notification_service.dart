@@ -35,8 +35,13 @@ class NotificationService {
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
           >();
+      final enabled = await android?.areNotificationsEnabled();
+      if (enabled == true) {
+        _notificationsAllowed = true;
+        return true;
+      }
       final granted = await android?.requestNotificationsPermission();
-      _notificationsAllowed = granted ?? true;
+      _notificationsAllowed = granted ?? enabled ?? true;
       return _notificationsAllowed!;
     } catch (_) {
       return false;

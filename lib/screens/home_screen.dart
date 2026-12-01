@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_message.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
+import '../services/agent_runtime_service.dart';
 import '../services/voice_service.dart';
 import '../widgets/message_bubble.dart';
 import '../services/telegram_service.dart';
@@ -41,11 +42,12 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final AiService _aiService = AiService();
-  final ActionHandler _actionHandler = ActionHandler();
+  final AgentRuntimeService _runtime = AgentRuntimeService();
+  AiService get _aiService => _runtime.aiService;
+  ActionHandler get _actionHandler => _runtime.actionHandler;
+  TelegramService get _telegramService => _runtime.telegramService;
   final VoiceService _voiceService = VoiceService();
   final NotificationService _notificationService = NotificationService();
-  late final TelegramService _telegramService;
 
   final List<ChatMessage> _messages = [];
   bool _isLoading = false;
@@ -62,12 +64,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _overlayHistoryTimer;
   int _chatRequestGeneration = 0;
   VoidCallback? _stopObserverDisposer;
+  StreamSubscription<ChatMessage>? _telegramUiSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _telegramService = TelegramService(_actionHandler, _aiService);
+    _runtime.hasAttachedUiListener = true;
+    final bufferedTelegram = _runtime.takePendingUiMessages();
+    if (bufferedTelegram.isNotEmpty) {
+      _messages.addAll(bufferedTelegram);
+    }
+    _telegramUiSub = _runtime.telegramUiStream.listen((msg) {
+      if (!mounted) return;
+      setState(() {
+        _messages.add(msg);
+      });
+      _scrollToBottom();
+    });
     _stopObserverDisposer = TaskQueueService().addStopObserver((_) {
       _chatRequestGeneration++;
       _actionHandler.cancelTask(clearQueue: false);
@@ -84,79 +98,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _initServices() async {
-    try { await _aiService.init(); } catch (e) { developer.log('AiService init error: $e', name: 'PrivateAgent'); }
-    try { await CustomSkillService().init(); } catch (e) { developer.log('CustomSkillService init error: $e', name: 'PrivateAgent'); }
-    try { await PersonaService().init(); } catch (e) { developer.log('PersonaService init error: $e', name: 'PrivateAgent'); }
-    try { await PersonaMemoryService().loadMemory(PersonaService().getActivePersona().id); } catch (e) { developer.log('PersonaMemoryService init error: $e', name: 'PrivateAgent'); }
-    try { await RoutineService().init(); } catch (e) { developer.log('RoutineService init error: $e', name: 'PrivateAgent'); }
-    try { await RoutineLedgerService().init(); } catch (e) { developer.log('RoutineLedgerService init error: $e', name: 'PrivateAgent'); }
-
-    TaskExecutor? activeRoutineExecutor;
-    try {
-      await RoutineSchedulerService().init(
-        onExecuteRoutine: (routine, {wasLockedInitially = false}) async {
-          activeRoutineExecutor = TaskExecutor(
-            aiService: _aiService,
-            screenService: ScreenAutomationService(),
-            appLauncher: AppLauncherService(),
-            shizukuService: _actionHandler.shizuku,
-            onProgress: (msg) {
-              developer.log('Routine progress: $msg', name: 'PrivateAgent');
-            },
-            onConfirmationRequired: (prompt) async {
-              if (_telegramService.isEnabled) {
-                return await _telegramService.requestConfirmation(prompt);
-              }
-              return true;
-            },
-          );
-          return await activeRoutineExecutor!.executeAutonomousRoutine(
-            routine,
-            wasLockedInitially: wasLockedInitially,
-          );
-        },
-        onCancelExecution: () {
-          activeRoutineExecutor?.cancel();
-        },
-      );
-    } catch (e) {
-      developer.log('RoutineSchedulerService init error: $e', name: 'PrivateAgent');
-    }
-
-    _telegramService.onUiMessage = (role, text) {
-      if (!mounted) return;
+    await _runtime.ensureInitialized();
+    final newlyBuffered = _runtime.takePendingUiMessages();
+    if (newlyBuffered.isNotEmpty && mounted) {
       setState(() {
-        _messages.add(ChatMessage(role: role, content: text));
+        _messages.addAll(newlyBuffered);
       });
       _scrollToBottom();
-    };
-
-    try {
-      await _telegramService.init();
-    } catch (e) {
-      developer.log('TelegramService init error: $e', name: 'PrivateAgent');
     }
 
-    // Signal native Android side that Dart MethodChannel handlers are ready, then drain queued triggers
-    final screenService = ScreenAutomationService();
-    await screenService.markDartReady();
-    unawaited(RoutineSchedulerService().drainPendingRoutines());
-    unawaited(_telegramService.checkPendingMessages());
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final bgServiceEnabled = prefs.getBool('background_service_enabled') ?? true;
-      if (bgServiceEnabled || _telegramService.isEnabled) {
-        await screenService.startBackgroundService(
-          botToken: _telegramService.botToken,
-          telegramEnabled: _telegramService.isEnabled,
-        );
-      }
-    } catch (e) {
-      developer.log('Background service start error: $e', name: 'PrivateAgent');
-    }
-
-    // Run secondary UI/helper inits non-blocking so they never stall remote automation or lockscreen startup
+    // Run Activity-bound UI/helper inits non-blocking after runtime services are active
     unawaited(() async {
       try {
         await _notificationService.requestPermission().timeout(const Duration(seconds: 5));
@@ -167,11 +118,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _voiceService.init().timeout(const Duration(seconds: 5));
       } catch (e) {
         developer.log('VoiceService init skipped: $e', name: 'PrivateAgent');
-      }
-      try {
-        await _actionHandler.shizuku.checkAvailability().timeout(const Duration(seconds: 3));
-      } catch (e) {
-        developer.log('Shizuku check skipped: $e', name: 'PrivateAgent');
       }
     }());
 
@@ -542,12 +488,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _overlayHistoryTimer?.cancel();
+    _telegramUiSub?.cancel();
+    _telegramUiSub = null;
+    _runtime.hasAttachedUiListener = false;
     _stopObserverDisposer?.call();
     _stopObserverDisposer = null;
     _textController.dispose();
     _scrollController.dispose();
     _voiceService.dispose();
-    _telegramService.dispose();
+    // Keep AgentRuntimeService.telegramService active across UI Activity detachment.
     super.dispose();
   }
 

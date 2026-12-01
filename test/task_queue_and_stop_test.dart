@@ -12,6 +12,7 @@ import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
+import 'package:private_agent/services/agent_runtime_service.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
@@ -858,6 +859,53 @@ void main() {
       await tester.pump();
       await tester.pumpAndSettle();
       expect(find.text('No active or queued tasks'), findsOneWidget);
+    });
+  });
+
+  group('AgentRuntimeService Headless Initialization & UI Buffer', () {
+    test('initializes shared singletons headlessly without UI and buffers Telegram UI messages', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.privateagent/accessibility'),
+        (MethodCall call) async {
+          switch (call.method) {
+            case 'markDartReady':
+            case 'startRoutineForegroundService':
+            case 'stopRoutineForegroundService':
+            case 'startBackgroundService':
+            case 'scheduleRoutineAlarm':
+            case 'cancelRoutineAlarm':
+            case 'reloadTelegramPoller':
+            case 'updateStopOverlay':
+            case 'setTaskKeepAwake':
+            case 'setKeepScreenOn':
+            case 'setShowWhenLocked':
+              return true;
+            case 'consumePendingStop':
+              return {'requested': false, 'clearQueue': false};
+            case 'getPendingRoutines':
+            case 'getPendingTelegramMessages':
+            case 'getPendingTelegramCallbacks':
+              return <dynamic>[];
+            default:
+              return true;
+          }
+        },
+      );
+
+      final runtime = AgentRuntimeService();
+      await runtime.ensureInitialized();
+      await runtime.ensureInitialized(); // idempotent
+
+      expect(runtime.isInitialized, isTrue);
+      expect(runtime.telegramService.onUiMessage, isNotNull);
+
+      runtime.hasAttachedUiListener = false;
+      runtime.telegramService.onUiMessage?.call('user', '📩 [Telegram] open whatsapp');
+      final drained = runtime.takePendingUiMessages();
+      expect(drained.length, 1);
+      expect(drained.first.content, '📩 [Telegram] open whatsapp');
+      expect(runtime.takePendingUiMessages(), isEmpty);
     });
   });
 }

@@ -1,5 +1,6 @@
 package com.orailnoor.privateagent
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,6 +27,7 @@ class MacroForegroundService : Service() {
         const val CHANNEL_ID = "privateagent_routine_fgs_channel"
         const val EXECUTION_CHANNEL_ID = "privateagent_execution_channel"
         const val NOTIFICATION_ID = 2001
+        const val WAKEUP_NOTIFICATION_ID = 2002
 
         const val ACTION_START_LISTENER = "START_LISTENER"
         const val ACTION_START_EXECUTION = "START_EXECUTION"
@@ -118,6 +120,93 @@ class MacroForegroundService : Service() {
             }
         }
 
+        fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val listenerChannel = NotificationChannel(
+                    CHANNEL_ID,
+                    "PrivateAgent Background Service",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Keeps PrivateAgent active in the background for Telegram remote control and autonomous routines."
+                    setShowBadge(false)
+                }
+
+                val executionChannel = NotificationChannel(
+                    EXECUTION_CHANNEL_ID,
+                    "PrivateAgent Task Wakeup & Execution",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Wakes the screen over the lockscreen when an autonomous routine or remote Telegram task starts."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(true)
+                }
+
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.createNotificationChannel(listenerChannel)
+                manager?.createNotificationChannel(executionChannel)
+            }
+        }
+
+        /**
+         * Posts a fresh high-priority notification with a BAL-opted-in fullScreenIntent
+         * so Android 10-16 wakes and surfaces MainActivity over lockscreen when keyguard
+         * dismissal is needed. Cancels automatically when MainActivity resumes or task ends.
+         */
+        fun triggerFullScreenWakeup(context: Context, title: String = "PrivateAgent starting task") {
+            try {
+                val appCtx = context.applicationContext
+                ensureChannels(appCtx)
+                val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic().apply {
+                        setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }
+                    PendingIntent.getActivity(appCtx, WAKEUP_NOTIFICATION_ID, openIntent, flags, opts.toBundle())
+                } else {
+                    PendingIntent.getActivity(appCtx, WAKEUP_NOTIFICATION_ID, openIntent, flags)
+                }
+
+                val notif = NotificationCompat.Builder(appCtx, EXECUTION_CHANNEL_ID)
+                    .setContentTitle("PrivateAgent Executing")
+                    .setContentText(title)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setContentIntent(pendingIntent)
+                    .setFullScreenIntent(pendingIntent, true)
+                    .build()
+
+                val manager = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.notify(WAKEUP_NOTIFICATION_ID, notif)
+            } catch (e: Exception) {
+                Log.w(TAG, "Full-screen wakeup notification error: ${e.message}")
+            }
+        }
+
+        fun cancelWakeupNotification(context: Context) {
+            try {
+                val manager = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(WAKEUP_NOTIFICATION_ID)
+            } catch (_: Exception) {}
+        }
+
         private fun startServiceCompat(context: Context, intent: Intent) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -168,6 +257,7 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Stopping service via ACTION_STOP_SERVICE")
                 isRunning = false
                 isExecutingRoutine = false
+                cancelWakeupNotification(this)
                 AgentAccessibilityService.clearAllKeepAwake()
                 MainActivity.currentActivity?.applyKeepScreenOn(false)
                 releaseScreenBrightLock()
@@ -182,6 +272,7 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Starting execution mode")
                 isRunning = true
                 isExecutingRoutine = true
+                AgentEngineManager.ensureEngineRunningAsync(applicationContext)
                 acquireLocks()
                 acquireScreenBrightLock()
                 AgentAccessibilityService.acquireKeepAwake("fgs_execution")
@@ -195,10 +286,12 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Starting listener mode")
                 isRunning = true
                 isExecutingRoutine = false
+                cancelWakeupNotification(this)
                 AgentAccessibilityService.releaseKeepAwake("fgs_execution")
                 MainActivity.currentActivity?.applyKeepScreenOn(false)
                 releaseScreenBrightLock()
                 acquireLocks()
+                AgentEngineManager.ensureEngineRunningAsync(applicationContext)
 
                 // Save credentials passed in intent if present and restart poller if config changed
                 val tokenExtra = intent?.getStringExtra("telegram_bot_token")
@@ -545,16 +638,22 @@ class MacroForegroundService : Service() {
             return
         }
 
-        // Immediately transition into high-priority Execution Mode so screen, CPU, and Wi-Fi stay
-        // awake across lockscreen transitions and Android 10-16 honors full-screen wakeups.
+        // Keep CPU & Wi-Fi active and ensure the persistent headless Dart engine is alive
+        // so Persona routing & Telegram responses execute immediately even while locked/closed.
         isRunning = true
-        isExecutingRoutine = true
         acquireLocks()
-        acquireScreenBrightLock()
-        AgentAccessibilityService.acquireKeepAwake("fgs_execution")
-        val preview = if (text.length > 40) "${text.take(40)}..." else text
-        val execNotification = buildExecutionNotification("Telegram: $preview")
-        startForeground(NOTIFICATION_ID, execNotification)
+        AgentEngineManager.ensureEngineRunningAsync(applicationContext)
+
+        // Only surface the edge Stop overlay immediately if the screen is already interactive;
+        // if locked/asleep, avoid waking the screen unnecessarily before Persona Confirmation completes.
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isInteractive == true) {
+            isExecutingRoutine = true
+            AgentAccessibilityService.acquireKeepAwake("fgs_execution")
+            val preview = if (text.length > 40) "${text.take(40)}..." else text
+            val execNotification = buildExecutionNotification("Telegram: $preview")
+            startForeground(NOTIFICATION_ID, execNotification)
+        }
 
         // Dispatch via persistent queue/channel bridge with ACK guarantee
         val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
@@ -583,6 +682,7 @@ class MacroForegroundService : Service() {
 
         Log.d(TAG, "Incoming Telegram callback (updateId=$updateId): data='$data' from chat $chatId")
         acquireLocks()
+        AgentEngineManager.ensureEngineRunningAsync(applicationContext)
         answerCallbackQueryDirectly(token, callbackId)
         MainActivity.dispatchTelegramCallback(this, callbackId, chatId, messageId, data)
     }
@@ -708,32 +808,6 @@ class MacroForegroundService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val listenerChannel = NotificationChannel(
-                CHANNEL_ID,
-                "PrivateAgent Background Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps PrivateAgent active in the background for Telegram remote control and autonomous routines."
-                setShowBadge(false)
-            }
-
-            // Dedicated HIGH-importance channel required on Android 8-16 for setFullScreenIntent wakeups
-            val executionChannel = NotificationChannel(
-                EXECUTION_CHANNEL_ID,
-                "PrivateAgent Task Wakeup & Execution",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Wakes the screen over the lockscreen when an autonomous routine or remote Telegram task starts."
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(null, null)
-                enableVibration(false)
-                setShowBadge(true)
-            }
-
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            manager?.createNotificationChannel(listenerChannel)
-            manager?.createNotificationChannel(executionChannel)
-        }
+        ensureChannels(this)
     }
 }
