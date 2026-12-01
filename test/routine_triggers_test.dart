@@ -1044,16 +1044,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final formScrollable = find
+          .descendant(
+            of: find.byType(Form),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
       await tester.scrollUntilVisible(
         find.text('Triggers (OR Match)'),
         150.0,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: formScrollable,
       );
       expect(find.text('Triggers (OR Match)'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Notification Access: Grant'),
         120.0,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: formScrollable,
       );
       expect(find.text('New Notification'), findsOneWidget);
       expect(find.text('Notification Access: Grant'), findsOneWidget);
@@ -1062,16 +1069,22 @@ void main() {
       await tester.scrollUntilVisible(
         find.text('Add Trigger'),
         -120.0,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: formScrollable,
       );
       await tester.tap(find.text('Add Trigger'));
       await tester.pumpAndSettle();
 
       expect(find.text('Add Routine Trigger'), findsOneWidget);
+      final sheetScrollable = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
       await tester.scrollUntilVisible(
         find.text('New SMS'),
         120.0,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: sheetScrollable,
       );
       await tester.tap(find.text('New SMS'));
       await tester.pumpAndSettle();
@@ -1079,7 +1092,7 @@ void main() {
       await tester.scrollUntilVisible(
         find.text('New SMS'),
         120.0,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: formScrollable,
       );
       expect(find.text('New SMS'), findsWidgets);
 
@@ -1088,10 +1101,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Trigger Simulator (Dry-Run)'), findsOneWidget);
+      final simScrollable = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
       await tester.scrollUntilVisible(
         find.text('Run Simulation'),
         120.0,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: simScrollable,
       );
       await tester.tap(find.text('Run Simulation'));
       await tester.pumpAndSettle();
@@ -1099,7 +1118,7 @@ void main() {
       await tester.scrollUntilVisible(
         find.text('MATCHED'),
         120.0,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: simScrollable,
       );
       expect(find.text('MATCHED'), findsOneWidget);
     });
