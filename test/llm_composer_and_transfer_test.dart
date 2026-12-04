@@ -673,7 +673,7 @@ void main() {
         skipDiskIo: false,
       );
       await skillService.resetToDefaults();
-      final defaultWhatsapp = skillService.getById('whatsapp_send');
+      final defaultWhatsapp = skillService.getSkillById('whatsapp_send');
       expect(defaultWhatsapp, isNotNull);
       expect(defaultWhatsapp!.steps, isNotEmpty);
       expect(
@@ -691,14 +691,10 @@ void main() {
         category: 'Messaging',
       );
 
-      final general = personaService.personas.firstWhere(
-        (p) => p.id == 'general_assistant',
-      );
-      final messaging = personaService.personas.firstWhere(
-        (p) => p.id == 'messaging_specialist',
-      );
-      expect(general.assignedSkillIds, contains('custom_wa_1'));
-      expect(messaging.assignedSkillIds, contains('custom_wa_1'));
+      final general = personaService.getPersonaById('general_assistant');
+      final messaging = personaService.getPersonaById('messaging_specialist');
+      expect(general?.assignedSkillIds, contains('custom_wa_1'));
+      expect(messaging?.assignedSkillIds, contains('custom_wa_1'));
 
       final systemTemplate = defaultWhatsapp;
       final customSkill = CustomSkill(

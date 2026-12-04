@@ -325,7 +325,6 @@ class PersonaService {
       if (!p.assignedSkillIds.contains(skillId)) {
         _personas[i] = p.copyWith(
           assignedSkillIds: [...p.assignedSkillIds, skillId],
-          updatedAt: DateTime.now(),
         );
         changed = true;
       }
