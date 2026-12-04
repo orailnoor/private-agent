@@ -14,10 +14,12 @@ import '../models/saved_skill.dart';
 import '../models/custom_skill.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
+import '../models/routine_trigger.dart';
 import 'persona_service.dart';
 import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
+import 'trigger_registry.dart';
 
 /// Executes multi-step UI automation tasks using LLM-guided screen reading.
 ///
@@ -132,6 +134,7 @@ Rules:
 - After typing a search query, use `press_enter` once. If the screen does not change, click the exact visible suggestion text. Do not repeat the same submit action more than twice.
 - Never scroll or swipe more than three times in a row. After three scrolls, choose the best visible result or take a different action instead of continuing to browse indefinitely.
 - Set is_complete=true ONLY when the task is fully done.
+- Once a message has been typed and Send is clicked, NEVER click Send or a Voice/Mic button again — immediately return {"action": "done", "is_complete": true}.
 - When finishing an informational/reading task (e.g., summarizing messages, reading emails, checking values on screen), include the complete extracted details in "final_response".
 - If you need to find something by scrolling, scroll and then check the screen again.
 - If you need to open an app (like Wikipedia, Spotify, etc.) and you cannot find it after a couple of scrolls, ASSUME it is not installed. Immediately open Chrome or Google to search for the info on the web instead.
@@ -155,7 +158,13 @@ Rules:
     AgentPersona? overridePersona,
     Map<String, String>? sandboxParameters,
   }) async {
+    _cancelled = false;
+    _cancelCompleter = Completer<void>();
     await _screenService.setTaskKeepAwake(true, owner: 'task_executor');
+    if (_cancelled) {
+      await _screenService.setTaskKeepAwake(false, owner: 'task_executor');
+      return 'Task cancelled.';
+    }
     try {
       return await _executeTaskInternal(
         userGoal,
@@ -189,8 +198,10 @@ Rules:
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] executeTask() CALLED with goal: $userGoal (sandbox=$isSandboxMode, persona=${effectivePersona.id})",
     );
-    _cancelled = false;
-    _cancelCompleter = Completer<void>();
+    _cancelCompleter ??= Completer<void>();
+    if (_cancelled) {
+      return 'Task cancelled.';
+    }
 
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] Checking if accessibility service is running...",
@@ -350,6 +361,8 @@ Rules:
             .steps
         : const [];
     int recipeStepIndex = 0;
+    final Set<int> confirmedRecipeSteps = {};
+    final List<String> executedActionHistory = [];
 
     if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
       results.add('Matched Custom Skill: ${activeRecipe.name}');
@@ -511,16 +524,24 @@ Rules:
         return 'Task cancelled.';
       }
 
-      // 1. Read the current screen text
-      final screenContent = _aiService.useScreenCompression
-          ? await _screenService.getCompressedScreenDescription(userGoal)
-          : await _screenService.getScreenDescription();
+      // 1. Read the current screen text (cancellable)
+      final screenContent = await _raceWithCancel(
+        _aiService.useScreenCompression
+            ? _screenService.getCompressedScreenDescription(userGoal)
+            : _screenService.getScreenDescription(),
+      );
+      if (screenContent == null || _cancelled) {
+        return 'Task cancelled.';
+      }
       developer.log(
         '=== SCREEN DUMP (Step ${step + 1}) ===\n$screenContent',
         name: 'PrivateAgent',
       );
 
-      // Determine previous result string
+      // Determine executed history & previous result string
+      final historyBlock = executedActionHistory.isNotEmpty
+          ? '\nEXECUTED ACTIONS SO FAR:\n${executedActionHistory.skip(executedActionHistory.length > 6 ? executedActionHistory.length - 6 : 0).join('\n')}\n'
+          : '';
       final prevResultStr = step > 0 && results.isNotEmpty
           ? '\nPREVIOUS ACTION RESULT: ${results.last}\n'
           : '';
@@ -534,37 +555,38 @@ Rules:
 
       // Check recipe step and confirmation checkpoint
       String recipeDirective = '';
-      if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
-        final resolvedStep = expandedRecipeSteps[recipeStepIndex];
-        final currentRecipeStep = resolvedStep.step;
-        final instruction = resolvedStep.applyParameters(currentRecipeStep.instruction);
+      if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
+        if (recipeStepIndex < expandedRecipeSteps.length) {
+          final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+          final currentRecipeStep = resolvedStep.step;
+          final instruction =
+              resolvedStep.applyParameters(currentRecipeStep.instruction);
 
-        // Check if this step requires confirmation checkpoint
-        if (currentRecipeStep.requiresConfirmation && onConfirmationRequired != null) {
-          final confirmPrompt = currentRecipeStep.confirmationMessage != null
-              ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
-              : 'The agent is ready to execute: "$instruction". Proceed?';
-          _report('Waiting for confirmation: $confirmPrompt');
-          final confirmed = await onConfirmationRequired!(confirmPrompt);
-          if (!confirmed || _cancelled) {
-            results.add('Task cancelled by user at confirmation checkpoint.');
-            _report('Task cancelled by user.');
-            await _screenService.showToast('Task Cancelled');
-            return 'Task cancelled at confirmation checkpoint.';
+          // Prompt confirmation checkpoint at most once per step and race against cancel
+          if (currentRecipeStep.requiresConfirmation &&
+              onConfirmationRequired != null &&
+              confirmedRecipeSteps.add(recipeStepIndex)) {
+            final confirmPrompt = currentRecipeStep.confirmationMessage != null
+                ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
+                : 'The agent is ready to execute: "$instruction". Proceed?';
+            _report('Waiting for confirmation: $confirmPrompt');
+            final confirmed = await _raceWithCancel(
+              onConfirmationRequired!(confirmPrompt),
+            );
+            if (confirmed != true || _cancelled) {
+              results.add('Task cancelled by user at confirmation checkpoint.');
+              _report('Task cancelled by user.');
+              await _screenService.showToast('Task Cancelled');
+              return 'Task cancelled at confirmation checkpoint.';
+            }
           }
         }
 
-        final subSkillNote = resolvedStep.isFromSubSkill
-            ? ' (from referenced skill "${resolvedStep.sourceSkillName}")'
-            : '';
-
-        recipeDirective = '''
-ACTIVE SKILL RECIPE: "${activeRecipe.name}"$subSkillNote
-RECIPE TARGET STEP (${recipeStepIndex + 1}/${expandedRecipeSteps.length}): $instruction
-${currentRecipeStep.expectedElementHint != null ? 'HINT ELEMENT: "${resolvedStep.applyParameters(currentRecipeStep.expectedElementHint!)}"' : ''}
-${currentRecipeStep.actionTypeHint != null ? 'SUGGESTED ACTION TYPE: ${currentRecipeStep.actionTypeHint}' : ''}
-Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved on the current screen, you will move to the next.
-''';
+        recipeDirective = _buildRecipeDirective(
+          activeRecipe: activeRecipe,
+          expandedRecipeSteps: expandedRecipeSteps,
+          recipeStepIndex: recipeStepIndex,
+        );
       }
 
       // 2. Build dynamic Persona Memory + prompt (system prompt is sent separately via sendTaskMessage)
@@ -572,16 +594,20 @@ Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved o
               effectivePersona.draftOfPersonaId != null
           ? effectivePersona.copyWith(id: effectivePersona.draftOfPersonaId)
           : effectivePersona;
-      final memoryContext = await _personaMemory.buildPromptContext(
-        memoryLookupPersona,
-        queryText: userGoal,
-        screenContent: screenContent,
-      );
+      final memoryContext = await _raceWithCancel(
+            _personaMemory.buildPromptContext(
+              memoryLookupPersona,
+              queryText: userGoal,
+              screenContent: screenContent,
+            ),
+          ) ??
+          '';
+      if (_cancelled) return 'Task cancelled.';
       final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
 
       final prompt =
           '''TASK: $userGoal
-$personaModifier$memoryBlock$recipeDirective
+$personaModifier$memoryBlock$recipeDirective$historyBlock
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
@@ -754,7 +780,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         }
       }
 
-      final action = actionJson['action'] as String? ?? 'done';
+      final rawAction = actionJson['action'] as String? ?? 'done';
       final params = actionJson['params'] as Map<String, dynamic>? ?? {};
       final reasoning = actionJson['reasoning'] as String? ?? '';
       final finalResponse =
@@ -767,13 +793,28 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           ? finalResponse
           : (reasoning.trim().isEmpty ? 'Done.' : reasoning.trim());
       final isComplete = actionJson['is_complete'] == true;
+      final isDuplicatePostRecipeSend = activeRecipe != null &&
+          expandedRecipeSteps.isNotEmpty &&
+          recipeStepIndex >= expandedRecipeSteps.length &&
+          _isDuplicatePostRecipeTerminalClick(
+            activeRecipe: activeRecipe,
+            expandedSteps: expandedRecipeSteps,
+            executedSteps: executedSteps,
+            action: rawAction,
+            params: params,
+          );
+      final action = isDuplicatePostRecipeSend ? 'done' : rawAction;
 
       developer.log(
         '=== PARSED ACTION ===\nAction: $action\nParams: $params\nReasoning: $reasoning\nIs Complete: $isComplete',
         name: 'PrivateAgent',
       );
 
-      _report('Step ${step + 1}: $reasoning');
+      _report(
+        isDuplicatePostRecipeSend
+            ? 'Skill "${activeRecipe.name}" already completed — skipping duplicate terminal tap.'
+            : 'Step ${step + 1}: $reasoning',
+      );
 
       sameActionCount = action == lastAction ? sameActionCount + 1 : 1;
       final repeatLimit = action == 'press_enter'
@@ -921,11 +962,30 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           break;
 
         case 'done':
-          results.add('Task complete: $resolvedCompletionText');
-          _report('Task complete: $resolvedCompletionText');
+          final doneSummary = isDuplicatePostRecipeSend && activeRecipe != null
+              ? 'Completed "${activeRecipe.name}".'
+              : resolvedCompletionText;
+          results.add('Task complete: $doneSummary');
+          _report('Task complete: $doneSummary');
           await _notificationService.showTaskCompleteNotification(
             'Task Completed',
-            resolvedCompletionText,
+            doneSummary,
+          );
+          executionTrace.add({
+            'step': step + 1,
+            'action': 'done',
+            'params': params,
+            'reasoning': reasoning,
+            'result': doneSummary,
+            'status': 'success',
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          await TaskHistoryLogger.logTask(
+            userGoal,
+            'Success',
+            totalTokens,
+            step + 1,
+            executionTrace.isNotEmpty ? executionTrace : results,
           );
           _recordObservation(
             memoryObservations,
@@ -933,7 +993,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             action: action,
             params: params,
             reasoning: reasoning,
-            result: resolvedCompletionText,
+            result: doneSummary,
             success: true,
             screenContent: screenContent,
           );
@@ -944,12 +1004,12 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               source: 'task',
               goalOrQuery: userGoal,
               outcome: 'success',
-              finalReply: resolvedCompletionText,
+              finalReply: doneSummary,
               observations: memoryObservations,
             ));
           }
           await _screenService.showToast('Task completed');
-          return resolvedCompletionText;
+          return doneSummary;
 
         default:
           actionResult = 'Unknown action: $action';
@@ -1030,6 +1090,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         consecutiveFailures = 0;
         lastFailedAction = '';
         executedSteps.add(ActionStep(action: action, params: params));
+        executedActionHistory.add(
+          'Step ${step + 1}: ${_formatActionDescription(action, params)} -> $actionResult',
+        );
 
         if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
           recipeStepIndex++;
@@ -1139,6 +1202,129 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
   void _report(String message) {
     onProgress?.call(message);
+  }
+
+  String _buildRecipeDirective({
+    required CustomSkill activeRecipe,
+    required List<ResolvedRecipeStep> expandedRecipeSteps,
+    required int recipeStepIndex,
+  }) {
+    if (expandedRecipeSteps.isEmpty) return '';
+
+    final checklist = StringBuffer();
+    for (int i = 0; i < expandedRecipeSteps.length; i++) {
+      final s = expandedRecipeSteps[i];
+      final marker = i < recipeStepIndex
+          ? '[DONE]'
+          : (i == recipeStepIndex ? '[CURRENT]' : '[PENDING]');
+      checklist.writeln('  $marker ${i + 1}. ${s.applyParameters(s.step.instruction)}');
+    }
+
+    if (recipeStepIndex >= expandedRecipeSteps.length) {
+      return '''
+ACTIVE SKILL RECIPE "${activeRecipe.name}" COMPLETE:
+All ${expandedRecipeSteps.length} planned steps have already been executed:
+$checklist
+COMPLETION RULES:
+- Inspect EXECUTED ACTIONS SO FAR and CURRENT SCREEN TEXT DUMP.
+- If the requested action (such as sending a message or toggling a setting) has already succeeded on screen, DO NOT click Send, Submit, Voice, or Mic buttons again.
+- Immediately return {"action": "done", "is_complete": true, "reasoning": "All recipe steps completed."} (and include "final_response" if extracting screen information).
+''';
+    }
+
+    final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+    final currentRecipeStep = resolvedStep.step;
+    final instruction = resolvedStep.applyParameters(currentRecipeStep.instruction);
+    final subSkillNote = resolvedStep.isFromSubSkill
+        ? ' (from referenced skill "${resolvedStep.sourceSkillName}")'
+        : '';
+    final isLastStep = recipeStepIndex == expandedRecipeSteps.length - 1;
+    final hintLine = currentRecipeStep.expectedElementHint != null
+        ? 'HINT ELEMENT: "${resolvedStep.applyParameters(currentRecipeStep.expectedElementHint!)}"\n'
+        : '';
+    final actionLine = currentRecipeStep.actionTypeHint != null
+        ? 'SUGGESTED ACTION TYPE: ${currentRecipeStep.actionTypeHint}\n'
+        : '';
+
+    return '''
+ACTIVE SKILL RECIPE: "${activeRecipe.name}"$subSkillNote
+RECIPE CHECKLIST:
+$checklist${isLastStep ? 'FINAL ' : ''}RECIPE TARGET STEP (${recipeStepIndex + 1}/${expandedRecipeSteps.length}): $instruction
+$hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the screen shows the overall task was already completed by an earlier step (e.g. message already sent), return action="done" with is_complete=true instead of repeating clicks.${isLastStep ? ' This is the FINAL step: once accomplished, set is_complete=true or finish immediately without clicking Send/Voice/Mic again.' : ''}
+''';
+  }
+
+  /// Prevents repeating an outgoing Send/Voice/Mic click after all planned steps
+  /// of a non-voice skill recipe have already completed.
+  bool _isDuplicatePostRecipeTerminalClick({
+    required CustomSkill activeRecipe,
+    required List<ResolvedRecipeStep> expandedSteps,
+    required List<ActionStep> executedSteps,
+    required String action,
+    required Map<String, dynamic> params,
+  }) {
+    if (executedSteps.isEmpty) return false;
+    if (action != 'click_text' && action != 'click_at') return false;
+
+    final recipeCorpus = [
+      activeRecipe.name,
+      activeRecipe.description,
+      ...expandedSteps.map((s) => s.step.instruction),
+    ].join(' ').toLowerCase();
+    final allowsVoiceAction = recipeCorpus.contains('voice') ||
+        recipeCorpus.contains('audio') ||
+        recipeCorpus.contains('record');
+    if (allowsVoiceAction) return false;
+
+    final lastStep = expandedSteps.last.step;
+    final lastStepCorpus =
+        '${lastStep.instruction} ${lastStep.expectedElementHint ?? ''}'
+            .toLowerCase();
+    final isTerminalSendRecipe = lastStepCorpus.contains('send') ||
+        lastStepCorpus.contains('submit') ||
+        lastStepCorpus.contains('post') ||
+        lastStepCorpus.contains('pay') ||
+        lastStepCorpus.contains('confirm');
+    if (!isTerminalSendRecipe) return false;
+
+    if (action == 'click_text') {
+      final target = (params['text'] as String? ?? '').trim().toLowerCase();
+      if (target.contains('voice') ||
+          target.contains('mic') ||
+          target.contains('audio') ||
+          target == 'send') {
+        return true;
+      }
+      return false;
+    }
+
+    // For click_at, block tapping near the previously executed terminal click coordinates
+    final x = (params['x'] as num?)?.toDouble();
+    final y = (params['y'] as num?)?.toDouble();
+    if (x == null || y == null) return false;
+
+    final prevClickAt = executedSteps.lastWhere(
+      (s) => s.action == 'click_at',
+      orElse: () => ActionStep(action: '', params: const {}),
+    );
+    if (prevClickAt.action == 'click_at') {
+      final px = (prevClickAt.params['x'] as num?)?.toDouble();
+      final py = (prevClickAt.params['y'] as num?)?.toDouble();
+      if (px != null && py != null) {
+        final dx = (x - px).abs();
+        final dy = (y - py).abs();
+        if (dx <= 60 && dy <= 60) {
+          return true;
+        }
+      }
+    }
+    // Also block post-recipe bottom-right corner click if prior step already clicked "Send" text
+    return executedSteps.any(
+      (s) =>
+          s.action == 'click_text' &&
+          (s.params['text']?.toString().toLowerCase().contains('send') ??
+              false),
+    );
   }
 
   String _compactScreenExcerpt(String screenContent) {
@@ -1455,12 +1641,22 @@ Has the success criteria been completely met?
   Future<String> executeAutonomousRoutine(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
+    _cancelled = false;
+    _cancelCompleter = Completer<void>();
     await _screenService.setTaskKeepAwake(true, owner: 'routine_executor');
+    if (_cancelled) {
+      await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
+      return 'Routine cancelled.';
+    }
     try {
       return await _executeAutonomousRoutineInternal(
         routine,
         wasLockedInitially: wasLockedInitially,
+        triggerType: triggerType,
+        triggerPayload: triggerPayload,
       );
     } finally {
       await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
@@ -1470,16 +1666,46 @@ Has the success criteria been completely met?
   Future<String> _executeAutonomousRoutineInternal(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
-    _cancelled = false;
-    _cancelCompleter = Completer<void>();
+    _cancelCompleter ??= Completer<void>();
+    if (_cancelled) {
+      return 'Routine cancelled.';
+    }
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
     final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+
+    final TriggerEvent? triggerEvent =
+        triggerType != null && triggerType.trim().isNotEmpty
+            ? TriggerEvent(
+                triggerType: triggerType.trim(),
+                payload: triggerPayload ?? const {},
+              )
+            : null;
+    final registry = TriggerRegistry();
+    final effectiveGoal = triggerEvent != null
+        ? registry.renderTemplate(routine.goalPrompt, triggerEvent)
+        : routine.goalPrompt;
+    final effectiveCriteria = triggerEvent != null
+        ? registry.renderTemplate(routine.successCriteria, triggerEvent)
+        : routine.successCriteria;
+    final triggerContextBlock = triggerEvent != null
+        ? '\n${registry.buildPromptContextBlock(triggerEvent)}\n'
+        : '';
+    final auditFields = TriggerRegistry.extractAuditFields(
+      triggerType,
+      triggerPayload,
+    );
+
     _report('Starting autonomous routine: "${routine.name}"...');
     executionTrace.add({
-      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun})',
+      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun}${triggerType != null ? ', Trigger: $triggerType' : ''})',
+      if (triggerType != null) 'trigger_type': triggerType,
+      if (auditFields['sender']!.isNotEmpty || auditFields['snippet']!.isNotEmpty)
+        'trigger_summary': '${auditFields['sender']}: ${auditFields['snippet']}'.trim(),
       'timestamp': DateTime.now().toIso8601String(),
     });
 
@@ -1586,7 +1812,7 @@ Has the success criteria been completely met?
           'timestamp': DateTime.now().toIso8601String(),
         });
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Cancelled',
           totalTokens,
           step,
@@ -1631,7 +1857,7 @@ Has the success criteria been completely met?
           'timestamp': DateTime.now().toIso8601String(),
         });
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Cancelled',
           totalTokens,
           step,
@@ -1647,8 +1873,8 @@ Has the success criteria been completely met?
       if (step > 0 && lastAction.isNotEmpty) {
         _report('Evaluating screen against success criteria...');
         final criteriaMet = await _evaluateSuccessCriteria(
-          goal: routine.goalPrompt,
-          criteria: routine.successCriteria,
+          goal: effectiveGoal,
+          criteria: effectiveCriteria,
           screenContent: screenContent,
           lastAction: lastAction,
         );
@@ -1663,7 +1889,7 @@ Has the success criteria been completely met?
             'step': step + 1,
             'action': 'evaluator_check',
             'intent': 'Evaluate screen against success criteria',
-            'reasoning': 'Evaluator verified success criteria met: "${routine.successCriteria}"',
+            'reasoning': 'Evaluator verified success criteria met: "$effectiveCriteria"',
             'result': 'Success criteria satisfied',
             'status': 'success',
             'timestamp': DateTime.now().toIso8601String(),
@@ -1673,7 +1899,7 @@ Has the success criteria been completely met?
             'Routine "${routine.name}" finished successfully.',
           );
           await TaskHistoryLogger.logTask(
-            routine.goalPrompt,
+            effectiveGoal,
             'Success',
             totalTokens,
             step + 1,
@@ -1683,9 +1909,9 @@ Has the success criteria been completely met?
             persona: persona,
             aiService: _aiService,
             source: 'routine',
-            goalOrQuery: routine.goalPrompt,
+            goalOrQuery: effectiveGoal,
             outcome: 'success',
-            finalReply: 'Success criteria verified: ${routine.successCriteria}',
+            finalReply: 'Success criteria verified: $effectiveCriteria',
             observations: memoryObservations,
           ));
           return 'Done.';
@@ -1704,15 +1930,15 @@ Has the success criteria been completely met?
 
       final memoryContext = await _personaMemory.buildPromptContext(
         persona,
-        queryText: routine.goalPrompt,
+        queryText: effectiveGoal,
         screenContent: screenContent,
       );
       final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
 
       final prompt = '''
-ROUTINE GOAL: ${routine.goalPrompt}
-SUCCESS CRITERIA: ${routine.successCriteria}
-$personaModifier$memoryBlock$ledgerContext
+ROUTINE GOAL: $effectiveGoal
+SUCCESS CRITERIA: $effectiveCriteria
+$triggerContextBlock$personaModifier$memoryBlock$ledgerContext
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next action to make progress toward the success criteria?
@@ -1786,7 +2012,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           screenContent: screenContent,
         );
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
@@ -1796,7 +2022,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           persona: persona,
           aiService: _aiService,
           source: 'routine',
-          goalOrQuery: routine.goalPrompt,
+          goalOrQuery: effectiveGoal,
           outcome: 'success',
           finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
           observations: memoryObservations,
@@ -1810,9 +2036,15 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         if (routine.executionMode == RoutineExecutionMode.supervised &&
             onConfirmationRequired != null) {
           _report('Supervised approval requested: "$textToType"');
-          final approved = await onConfirmationRequired!(
-              'Approve sending message: "$textToType"?');
-          if (!approved || _cancelled) {
+          final approved = await _raceWithCancel(
+            onConfirmationRequired!(
+              'Approve sending message: "$textToType"?',
+            ),
+          );
+          if (_cancelled) {
+            return 'Routine cancelled.';
+          }
+          if (approved != true) {
             results.add('Action rejected by user during supervised checkpoint.');
             executionTrace.add({
               'step': step + 1,
@@ -1857,7 +2089,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       if (action == 'lock_screen' && success) {
         results.add('Screen locked as requested.');
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
@@ -1867,7 +2099,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           persona: persona,
           aiService: _aiService,
           source: 'routine',
-          goalOrQuery: routine.goalPrompt,
+          goalOrQuery: effectiveGoal,
           outcome: 'success',
           finalReply: 'Screen locked.',
           observations: memoryObservations,
@@ -1883,11 +2115,20 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         if (action == 'type_text') {
           final sentText = params['text'] as String? ?? '';
           if (sentText.isNotEmpty) {
+            final ledgerPkg = auditFields['package'] != 'unknown'
+                ? auditFields['package']!
+                : (currentPkg ?? 'unknown');
+            final ledgerSender = auditFields['sender']!.isNotEmpty
+                ? auditFields['sender']!
+                : 'WhatsApp Contact';
+            final ledgerSnippet = auditFields['snippet']!.isNotEmpty
+                ? auditFields['snippet']!
+                : effectiveGoal;
             unawaited(RoutineLedgerService().recordEntry(
               routineId: routine.id,
-              targetAppPackage: currentPkg ?? 'unknown',
-              senderIdentifier: 'WhatsApp Contact',
-              messageSnippet: routine.goalPrompt,
+              targetAppPackage: ledgerPkg,
+              senderIdentifier: ledgerSender,
+              messageSnippet: ledgerSnippet,
               agentReply: sentText,
               status: 'sent',
             ));
@@ -1922,7 +2163,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       'timestamp': DateTime.now().toIso8601String(),
     });
     await TaskHistoryLogger.logTask(
-      routine.goalPrompt,
+      effectiveGoal,
       'Timeout',
       totalTokens,
       maxSteps,
@@ -1933,7 +2174,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         persona: persona,
         aiService: _aiService,
         source: 'routine',
-        goalOrQuery: routine.goalPrompt,
+        goalOrQuery: effectiveGoal,
         outcome: 'failed',
         finalReply: 'Reached maximum step limit ($maxSteps).',
         observations: memoryObservations,

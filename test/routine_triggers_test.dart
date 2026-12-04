@@ -1,0 +1,1127 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:private_agent/models/agent_persona.dart';
+import 'package:private_agent/models/autonomous_routine.dart';
+import 'package:private_agent/models/routine_trigger.dart';
+import 'package:private_agent/models/transfer_bundle.dart';
+import 'package:private_agent/screens/routine_editor_screen.dart';
+import 'package:private_agent/services/ai_service.dart';
+import 'package:private_agent/services/app_launcher_service.dart';
+import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/persona_memory_service.dart';
+import 'package:private_agent/services/persona_service.dart';
+import 'package:private_agent/services/routine_ledger_service.dart';
+import 'package:private_agent/services/routine_scheduler_service.dart';
+import 'package:private_agent/services/routine_service.dart';
+import 'package:private_agent/services/screen_automation_service.dart';
+import 'package:private_agent/services/shizuku_service.dart';
+import 'package:private_agent/services/task_executor.dart';
+import 'package:private_agent/services/task_history_logger.dart';
+import 'package:private_agent/services/task_queue_service.dart';
+import 'package:private_agent/services/transfer_bundle_service.dart';
+import 'package:private_agent/services/trigger_registry.dart';
+
+class _TriggerStubAiService extends AiService {
+  final List<String> capturedPrompts = [];
+  final String Function(String systemPrompt, String prompt) responder;
+
+  _TriggerStubAiService(this.responder);
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<AiResponse> sendTaskMessage(
+    String systemPrompt,
+    String prompt, {
+    double? temperatureOverride,
+    int? minMaxTokens,
+  }) async {
+    capturedPrompts.add(prompt);
+    return AiResponse(responder(systemPrompt, prompt), 50);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const accessibilityChannel = MethodChannel('com.privateagent/accessibility');
+  const notificationsChannel = MethodChannel(
+    'dexterous.com/flutter/local_notifications',
+  );
+  const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+
+  late Directory tempDir;
+  late bool mockUserInteracting;
+  late List<Map<String, dynamic>> scheduledAlarms;
+  late List<Map<String, dynamic>> syncedIndexes;
+  late List<Map<String, dynamic>> pendingRoutineTriggersResponse;
+  late List<Map<String, dynamic>> pendingTriggerEventsResponse;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    tempDir = await Directory.systemTemp.createTemp('routine_triggers_test_');
+    mockUserInteracting = false;
+    scheduledAlarms = [];
+    syncedIndexes = [];
+    pendingRoutineTriggersResponse = [];
+    pendingTriggerEventsResponse = [];
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, (MethodCall call) async {
+      return tempDir.path;
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(notificationsChannel, (MethodCall call) async {
+      return true;
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(accessibilityChannel, (MethodCall call) async {
+      switch (call.method) {
+        case 'isServiceRunning':
+        case 'isScreenInteractive':
+        case 'setKeepScreenOn':
+        case 'setTaskKeepAwake':
+        case 'setShowWhenLocked':
+        case 'startRoutineForegroundService':
+        case 'stopRoutineForegroundService':
+        case 'startBackgroundService':
+        case 'updateStopOverlay':
+        case 'pressHome':
+        case 'lockScreen':
+        case 'wakeScreen':
+        case 'dismissKeyguard':
+        case 'typeText':
+        case 'canScheduleExactAlarms':
+        case 'cancelRoutineAlarm':
+          return true;
+        case 'isNotificationAccessEnabled':
+        case 'isKeyguardLocked':
+          return false;
+        case 'isUserInteracting':
+          return mockUserInteracting;
+        case 'checkNativePermissions':
+          return <String, bool>{
+            'android.permission.RECEIVE_SMS': false,
+            'android.permission.READ_PHONE_STATE': true,
+            'android.permission.READ_CALL_LOG': false,
+            'android.permission.READ_CONTACTS': true,
+          };
+        case 'scheduleRoutineAlarm':
+          scheduledAlarms.add(Map<String, dynamic>.from(call.arguments as Map));
+          return true;
+        case 'syncTriggerIndex':
+          final idx = (call.arguments as Map)['index'] as Map;
+          syncedIndexes.add(Map<String, dynamic>.from(idx));
+          return true;
+        case 'consumePendingStop':
+          return {'requested': false, 'clearQueue': false};
+        case 'getPendingRoutineTriggers':
+          final copy = List<Map<String, dynamic>>.from(
+            pendingRoutineTriggersResponse,
+          );
+          pendingRoutineTriggersResponse.clear();
+          return copy;
+        case 'getPendingTriggerEvents':
+          final copy = List<Map<String, dynamic>>.from(
+            pendingTriggerEventsResponse,
+          );
+          pendingTriggerEventsResponse.clear();
+          return copy;
+        case 'getPendingRoutines':
+          return <String>[];
+        case 'getCurrentPackage':
+          return 'com.whatsapp';
+        case 'dumpScreen':
+          return [
+            {
+              'text': 'Reply box',
+              'contentDescription': '',
+              'className': 'android.widget.EditText',
+              'isClickable': true,
+              'isEditable': true,
+              'isScrollable': false,
+              'bounds': {'left': 10, 'top': 800, 'right': 900, 'bottom': 900},
+              'index': 0,
+              'depth': 1,
+            },
+          ];
+        default:
+          return null;
+      }
+    });
+
+    CustomSkillService().configureForTest(
+      initialSkills: const [],
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    PersonaService().configureForTest(
+      initialPersonas: [
+        AgentPersona(
+          id: 'general_assistant',
+          name: 'General Assistant',
+          description: 'Default everyday assistant',
+          isDefault: true,
+        ),
+      ],
+      activePersonaId: 'general_assistant',
+      isAutoPersonaMode: true,
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    RoutineService().configureForTest(
+      initialRoutines: const [],
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    PersonaMemoryService().configureForTest(
+      directoryProvider: () async => tempDir,
+      skipDiskIo: true,
+    );
+    TaskQueueService().configureForTest(
+      startupDelayGenerator: () => Duration.zero,
+    );
+    RoutineSchedulerService().resetTriggerStateForTest();
+    await RoutineLedgerService().clearLedger();
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(accessibilityChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(notificationsChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, null);
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  group('RoutineTrigger Model & Legacy Migration', () {
+    test('serializes multi-trigger AutonomousRoutine and activeUserPolicy roundtrip', () {
+      const routine = AutonomousRoutine(
+        id: 'multi_1',
+        name: 'Multi-Trigger Responder',
+        description: 'Handles WhatsApp notifications or periodic fallback',
+        personaId: 'general_assistant',
+        goalPrompt: 'Reply to {{trigger.title}}: {{trigger.text}}',
+        successCriteria: 'Done',
+        executionMode: RoutineExecutionMode.supervised,
+        activeUserPolicy: RoutineActiveUserPolicy.skip,
+        triggers: [
+          RoutineTrigger(
+            id: 't_notif',
+            type: BuiltinTriggerTypes.newNotification,
+            cooldownSeconds: 45,
+            queuePolicy: TriggerQueuePolicy.replacePending,
+            activeHourStart: 22,
+            activeHourEnd: 6,
+            config: {
+              'package_names': ['com.whatsapp'],
+              'title_filter': 'Alice',
+              'ignore_ongoing': true,
+              'ignore_group_summary': true,
+            },
+          ),
+          RoutineTrigger(
+            id: 't_timer',
+            type: BuiltinTriggerTypes.timeInterval,
+            cooldownSeconds: 0,
+            queuePolicy: TriggerQueuePolicy.allowStack,
+            config: {'interval_minutes': 60},
+          ),
+        ],
+      );
+
+      final roundtrip = AutonomousRoutine.fromJson(routine.toJson());
+      expect(roundtrip.activeUserPolicy, RoutineActiveUserPolicy.skip);
+      expect(roundtrip.effectiveTriggers.length, 2);
+      expect(roundtrip.effectiveTriggers[0].type, BuiltinTriggerTypes.newNotification);
+      expect(roundtrip.effectiveTriggers[0].cooldownSeconds, 45);
+      expect(
+        roundtrip.effectiveTriggers[0].queuePolicy,
+        TriggerQueuePolicy.replacePending,
+      );
+      expect(
+        roundtrip.effectiveTriggers[0].isWithinActiveWindow(DateTime(2026, 12, 1, 23, 30)),
+        isTrue,
+      );
+      expect(
+        roundtrip.effectiveTriggers[0].isWithinActiveWindow(DateTime(2026, 12, 1, 14, 0)),
+        isFalse,
+      );
+      expect(roundtrip.schedule.intervalMinutes, 60);
+    });
+
+    test('transparently migrates legacy schedule JSON when triggers field is absent', () {
+      final legacyJson = {
+        'id': 'legacy_daily_1',
+        'name': 'Daily Brief',
+        'description': 'Legacy daily routine',
+        'persona_id': 'general_assistant',
+        'goal_prompt': 'Summarize inbox',
+        'success_criteria': 'Summary done',
+        'execution_mode': 'autonomous',
+        'schedule': {
+          'type': 'dailyTime',
+          'interval_minutes': 30,
+          'daily_hour': 8,
+          'daily_minute': 15,
+          'active_hour_start': 7,
+          'active_hour_end': 22,
+          'is_enabled': true,
+        },
+      };
+
+      final migrated = AutonomousRoutine.fromJson(legacyJson);
+      expect(migrated.effectiveTriggers.length, 1);
+      final t = migrated.effectiveTriggers.first;
+      expect(t.type, BuiltinTriggerTypes.timeDaily);
+      expect(t.config['daily_hour'], 8);
+      expect(t.config['daily_minute'], 15);
+      expect(migrated.schedule.type, ScheduleType.dailyTime);
+      expect(migrated.schedule.dailyHour, 8);
+      expect(migrated.schedule.dailyMinute, 15);
+    });
+  });
+
+  group('TriggerRegistry Schemas, Matching, Extensibility & Templating', () {
+    test('new_notification matches package, text/title, regex, and filters ongoing/group summaries', () {
+      final reg = TriggerRegistry();
+      const trigger = RoutineTrigger(
+        id: 'notif_1',
+        type: BuiltinTriggerTypes.newNotification,
+        config: {
+          'package_names': ['com.whatsapp', 'org.telegram.messenger'],
+          'title_filter': 'Alice',
+          'text_filter': r'urgent|asap',
+          'use_regex': true,
+          'ignore_ongoing': true,
+          'ignore_group_summary': true,
+        },
+      );
+
+      expect(
+        reg.matches(
+          trigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.newNotification,
+            payload: {
+              'package': 'com.whatsapp',
+              'title': 'Alice Smith',
+              'text': 'Please check ASAP',
+              'is_ongoing': false,
+              'is_group_summary': false,
+            },
+          ),
+        ),
+        isTrue,
+      );
+
+      // Ongoing filtered out
+      expect(
+        reg.matches(
+          trigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.newNotification,
+            payload: {
+              'package': 'com.whatsapp',
+              'title': 'Alice Smith',
+              'text': 'Urgent backup running',
+              'is_ongoing': true,
+            },
+          ),
+        ),
+        isFalse,
+      );
+
+      // Group summary filtered out
+      expect(
+        reg.matches(
+          trigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.newNotification,
+            payload: {
+              'package': 'com.whatsapp',
+              'title': 'Alice Smith',
+              'text': '2 urgent messages',
+              'is_group_summary': true,
+            },
+          ),
+        ),
+        isFalse,
+      );
+
+      // Non-matching package rejected
+      expect(
+        reg.matches(
+          trigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.newNotification,
+            payload: {
+              'package': 'com.google.android.gm',
+              'title': 'Alice Smith',
+              'text': 'URGENT',
+            },
+          ),
+        ),
+        isFalse,
+      );
+
+      // Invalid regex fails safely without throwing
+      const badRegexTrigger = RoutineTrigger(
+        id: 'bad_rx',
+        type: BuiltinTriggerTypes.newNotification,
+        config: {
+          'title_filter': '[unclosed(',
+          'use_regex': true,
+        },
+      );
+      expect(
+        reg.matches(
+          badRegexTrigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.newNotification,
+            payload: {'package': 'com.whatsapp', 'title': 'Alice'},
+          ),
+        ),
+        isFalse,
+      );
+    });
+
+    test('incoming_call supports missed_call vs ringing, digit matching, and wildcard fallback', () {
+      final reg = TriggerRegistry();
+      const missedSpecific = RoutineTrigger(
+        id: 'call_missed',
+        type: BuiltinTriggerTypes.incomingCall,
+        config: {
+          'call_event': 'missed_call',
+          'caller_filter': '5551234',
+        },
+      );
+      const missedWildcard = RoutineTrigger(
+        id: 'call_any',
+        type: BuiltinTriggerTypes.incomingCall,
+        config: {
+          'call_event': 'missed_call',
+          'caller_filter': '',
+        },
+      );
+
+      // Ringing ignored by missed_call trigger
+      expect(
+        reg.matches(
+          missedSpecific,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.incomingCall,
+            payload: {'call_event': 'ringing', 'phone_number': '+1 (555) 123-4'},
+          ),
+        ),
+        isFalse,
+      );
+
+      // Normalized digit match succeeds
+      expect(
+        reg.matches(
+          missedSpecific,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.incomingCall,
+            payload: {
+              'call_event': 'missed_call',
+              'phone_number': '+1 555-1234',
+              'contact_name': 'Work',
+            },
+          ),
+        ),
+        isTrue,
+      );
+
+      // Wildcard still triggers even if READ_CALL_LOG was denied (empty phone_number)
+      expect(
+        reg.matches(
+          missedWildcard,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.incomingCall,
+            payload: {'call_event': 'missed_call', 'phone_number': ''},
+          ),
+        ),
+        isTrue,
+      );
+    });
+
+    test('new_sms and boot_completed match filters and renderTemplate interpolates safely', () {
+      final reg = TriggerRegistry();
+      const smsTrigger = RoutineTrigger(
+        id: 'sms_1',
+        type: BuiltinTriggerTypes.newSms,
+        config: {'sender_filter': 'Bank', 'body_filter': 'OTP'},
+      );
+      final smsEvent = TriggerEvent(
+        triggerType: BuiltinTriggerTypes.newSms,
+        payload: {
+          'sender': '+1555999',
+          'contact_name': 'Bank Alerts',
+          'body': 'Your OTP is 123456',
+        },
+      );
+
+      expect(reg.matches(smsTrigger, smsEvent), isTrue);
+      expect(
+        reg.renderTemplate(
+          'Handle {{trigger.contact_name}} ({{trigger.sender}}): {{trigger.body}} [{{trigger.missing_key}}]',
+          smsEvent,
+        ),
+        'Handle Bank Alerts (+1555999): Your OTP is 123456 []',
+      );
+      final block = reg.buildPromptContextBlock(smsEvent);
+      expect(block, contains('TRIGGER EVENT (New SMS)'));
+      expect(block, contains('Your OTP is 123456'));
+
+      const bootTrigger = RoutineTrigger(
+        id: 'boot_1',
+        type: BuiltinTriggerTypes.bootCompleted,
+        config: {'delay_seconds': 30},
+      );
+      expect(
+        reg.matches(
+          bootTrigger,
+          TriggerEvent(
+            triggerType: BuiltinTriggerTypes.bootCompleted,
+            payload: {'boot_action': 'android.intent.action.BOOT_COMPLETED'},
+          ),
+        ),
+        isTrue,
+      );
+    });
+
+    test('supports registering custom future trigger descriptors cleanly', () {
+      final reg = TriggerRegistry();
+      reg.register(TriggerDescriptor(
+        typeId: 'battery_low',
+        displayName: 'Battery Low',
+        description: 'Fires below threshold',
+        category: TriggerCategory.system,
+        iconKey: 'power',
+        matcher: (t, e) => (e.payload['level'] as int? ?? 100) <= (t.config['threshold'] as int? ?? 20),
+        summaryFormatter: (t) => 'Battery <= ${t.config['threshold'] ?? 20}%',
+      ));
+      addTearDown(() => reg.unregister('battery_low'));
+
+      const customTrigger = RoutineTrigger(
+        id: 'bat_1',
+        type: 'battery_low',
+        config: {'threshold': 15},
+      );
+      expect(
+        reg.matches(
+          customTrigger,
+          TriggerEvent(triggerType: 'battery_low', payload: {'level': 12}),
+        ),
+        isTrue,
+      );
+      expect(reg.summarizeTrigger(customTrigger), 'Battery <= 15%');
+    });
+  });
+
+  group('RoutineSchedulerService Event Routing, Cooldowns, Queue Policies & User Gating', () {
+    test('syncAllSchedules builds native trigger index and schedules multi-time triggers', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_multi',
+            name: 'Multi Routine',
+            description: 'Notif + 2 daily alarms',
+            personaId: 'general_assistant',
+            goalPrompt: 'Run check',
+            successCriteria: 'Done',
+            activeUserPolicy: RoutineActiveUserPolicy.skip,
+            triggers: [
+              RoutineTrigger(
+                id: 't_notif',
+                type: BuiltinTriggerTypes.newNotification,
+                config: {'package_names': ['com.whatsapp']},
+              ),
+              RoutineTrigger(
+                id: 't_boot',
+                type: BuiltinTriggerTypes.bootCompleted,
+                config: {'delay_seconds': 45},
+              ),
+              RoutineTrigger(
+                id: 't_morning',
+                type: BuiltinTriggerTypes.timeDaily,
+                config: {'daily_hour': 8, 'daily_minute': 0},
+              ),
+              RoutineTrigger(
+                id: 't_evening',
+                type: BuiltinTriggerTypes.timeDaily,
+                config: {'daily_hour': 20, 'daily_minute': 0},
+              ),
+            ],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().syncAllSchedules();
+
+      expect(scheduledAlarms.length, 2);
+      expect(
+        scheduledAlarms.map((a) => a['triggerId']).toSet(),
+        {'t_morning', 't_evening'},
+      );
+      expect(syncedIndexes.isNotEmpty, isTrue);
+      final idx = syncedIndexes.last;
+      expect(
+        idx['enabled_event_types'],
+        containsAll(['new_notification', 'boot_completed']),
+      );
+      expect(idx['notification_packages'], ['com.whatsapp']);
+      expect(idx['notification_wildcard'], isFalse);
+      expect((idx['boot_triggers'] as List).first['delay_seconds'], 45);
+      expect(
+        (idx['routine_active_user_policies'] as Map)['r_multi'],
+        'skip',
+      );
+    });
+
+    test('enforces per-trigger cooldownSeconds and OR matching across triggers', () async {
+      var now = DateTime(2026, 12, 1, 10, 0, 0);
+      RoutineSchedulerService().resetTriggerStateForTest(clock: () => now);
+
+      final executedPayloads = <Map<String, dynamic>?>[];
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_cd',
+            name: 'Cooldown Routine',
+            description: 'Test cooldown',
+            personaId: 'general_assistant',
+            goalPrompt: 'Handle {{trigger.body}}',
+            successCriteria: 'Done',
+            triggers: [
+              RoutineTrigger(
+                id: 't_sms',
+                type: BuiltinTriggerTypes.newSms,
+                cooldownSeconds: 60,
+                queuePolicy: TriggerQueuePolicy.allowStack,
+                config: {'sender_filter': 'Alice'},
+              ),
+            ],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          executedPayloads.add(triggerPayload);
+          return 'Done.';
+        },
+      );
+
+      final hit1 = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'evt_1',
+          triggerType: BuiltinTriggerTypes.newSms,
+          payload: {'sender': 'Alice', 'body': 'First'},
+        ),
+      );
+      expect(hit1, ['r_cd']);
+
+      // Within 60s cooldown -> suppressed
+      now = now.add(const Duration(seconds: 20));
+      final hit2 = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'evt_2',
+          triggerType: BuiltinTriggerTypes.newSms,
+          payload: {'sender': 'Alice', 'body': 'Second'},
+        ),
+      );
+      expect(hit2, isEmpty);
+
+      // After 60s -> fires again
+      now = now.add(const Duration(seconds: 45));
+      final hit3 = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'evt_3',
+          triggerType: BuiltinTriggerTypes.newSms,
+          payload: {'sender': 'Alice', 'body': 'Third'},
+        ),
+      );
+      expect(hit3, ['r_cd']);
+
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(executedPayloads.length, 2);
+      expect(executedPayloads[0]?['body'], 'First');
+      expect(executedPayloads[1]?['body'], 'Third');
+    });
+
+    test('enforces replacePending and skipIfQueuedOrRunning queue policies', () async {
+      final gate1 = Completer<void>();
+      final started1 = Completer<void>();
+      final ranBodies = <String>[];
+
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_replace',
+            name: 'Replace Pending Routine',
+            description: 'Keeps latest queued event',
+            personaId: 'general_assistant',
+            goalPrompt: 'Handle {{trigger.text}}',
+            successCriteria: 'Done',
+            triggers: [
+              RoutineTrigger(
+                id: 't_n',
+                type: BuiltinTriggerTypes.newNotification,
+                cooldownSeconds: 0,
+                queuePolicy: TriggerQueuePolicy.replacePending,
+                config: {'package_names': ['com.whatsapp']},
+              ),
+            ],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          final text = triggerPayload?['text']?.toString() ?? '';
+          ranBodies.add(text);
+          if (text == 'msg1') {
+            started1.complete();
+            await gate1.future;
+          }
+          return 'Done.';
+        },
+      );
+
+      await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'e1',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'msg1'},
+        ),
+      );
+      await started1.future;
+
+      await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'e2',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'msg2'},
+        ),
+      );
+      await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'e3',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'msg3'},
+        ),
+      );
+
+      expect(TaskQueueService().queuedCount, 1);
+      expect(TaskQueueService().queuedTasks.first.triggerPayload?['text'], 'msg3');
+
+      gate1.complete();
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(ranBodies, ['msg1', 'msg3']);
+    });
+
+    test('enforces skipIfQueuedOrRunning queue policy and drains pending native trigger queues', () async {
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      final ranTexts = <String>[];
+
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_skip_busy',
+            name: 'Skip When Busy',
+            description: 'Drops overlapping events while active',
+            personaId: 'general_assistant',
+            goalPrompt: 'Handle {{trigger.text}}',
+            successCriteria: 'Done',
+            triggers: [
+              RoutineTrigger(
+                id: 't_busy',
+                type: BuiltinTriggerTypes.newNotification,
+                cooldownSeconds: 0,
+                queuePolicy: TriggerQueuePolicy.skipIfQueuedOrRunning,
+                config: {'package_names': ['com.whatsapp']},
+              ),
+            ],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          final txt = triggerPayload?['text']?.toString() ?? '';
+          ranTexts.add(txt);
+          if (txt == 'first' && !started.isCompleted) {
+            started.complete();
+            await gate.future;
+          }
+          return 'Done.';
+        },
+      );
+
+      pendingTriggerEventsResponse.add({
+        'event_id': 'native_evt_1',
+        'trigger_type': BuiltinTriggerTypes.newNotification,
+        'received_at': DateTime(2026, 12, 1, 10).toIso8601String(),
+        'payload': {'package': 'com.whatsapp', 'text': 'first'},
+      });
+
+      await RoutineSchedulerService().drainPendingRoutines();
+      await started.future;
+
+      final secondHit = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'native_evt_2',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'second'},
+        ),
+      );
+      expect(secondHit, isEmpty);
+      expect(TaskQueueService().queuedCount, 0);
+
+      gate.complete();
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(ranTexts, ['first']);
+    });
+
+    test('activeUserPolicy postpone5m preserves trigger payload & neutral statuses do not increment consecutiveFailures', () async {
+      mockUserInteracting = true;
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_postpone',
+            name: 'Postpone Routine',
+            description: 'Preserves payload when postponed',
+            personaId: 'general_assistant',
+            goalPrompt: 'Handle {{trigger.body}}',
+            successCriteria: 'Done',
+            activeUserPolicy: RoutineActiveUserPolicy.postpone5m,
+            guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 2),
+          ),
+          AutonomousRoutine(
+            id: 'r_skip',
+            name: 'Skip Routine',
+            description: 'Skips when user active',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check',
+            successCriteria: 'Done',
+            activeUserPolicy: RoutineActiveUserPolicy.skip,
+            guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 2),
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          return 'Should not execute while user active';
+        },
+      );
+
+      final res1 = await RoutineSchedulerService().triggerRoutine(
+        'r_postpone',
+        triggerType: BuiltinTriggerTypes.newSms,
+        triggerPayload: {'sender': 'Mom', 'body': 'Call back'},
+      );
+      expect(res1, 'Postponed');
+
+      final postponeAlarm = scheduledAlarms.last;
+      expect(postponeAlarm['routineId'], 'r_postpone');
+      expect(postponeAlarm['delaySeconds'], 300);
+      expect(postponeAlarm['triggerType'], BuiltinTriggerTypes.newSms);
+      final decodedPayload =
+          jsonDecode(postponeAlarm['triggerPayloadJson'] as String) as Map;
+      expect(decodedPayload['sender'], 'Mom');
+
+      final postponedState = RoutineService().getRoutineById('r_postpone')!;
+      expect(postponedState.consecutiveFailures, 0);
+      expect(postponedState.isEnabled, isTrue);
+
+      final res2 = await RoutineSchedulerService().triggerRoutine(
+        'r_skip',
+        triggerType: BuiltinTriggerTypes.newNotification,
+        triggerPayload: {'package': 'com.whatsapp', 'text': 'Hi'},
+      );
+      expect(res2, 'Skipped (user active)');
+      final skippedState = RoutineService().getRoutineById('r_skip')!;
+      expect(skippedState.consecutiveFailures, 0);
+      expect(skippedState.isEnabled, isTrue);
+    });
+  });
+
+  group('TaskExecutor Trigger Context Injection & Ledger Audit', () {
+    test('injects TRIGGER EVENT block, interpolates {{trigger.*}}, and logs real sender in RoutineLedgerService', () async {
+      final stubAi = _TriggerStubAiService((sys, prompt) {
+        if (sys.contains('evaluation auditor')) {
+          return jsonEncode({'criteria_met': true, 'reasoning': 'Reply sent'});
+        }
+        if (prompt.contains('Step 1/')) {
+          return jsonEncode({
+            'action': 'type_text',
+            'params': {'text': 'Got it, calling shortly!'},
+            'reasoning': 'Replying to incoming SMS',
+          });
+        }
+        return jsonEncode({
+          'action': 'done',
+          'is_complete': true,
+          'reasoning': 'Finished',
+        });
+      });
+
+      final executor = TaskExecutor(
+        aiService: stubAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      const routine = AutonomousRoutine(
+        id: 'sms_exec_1',
+        name: 'SMS Auto Reply',
+        description: 'Replies to urgent SMS',
+        personaId: 'general_assistant',
+        goalPrompt:
+            'Reply to {{trigger.contact_name}} ({{trigger.sender}}) who wrote "{{trigger.body}}".',
+        successCriteria: 'Replied to {{trigger.contact_name}}.',
+      );
+
+      final result = await executor.executeAutonomousRoutine(
+        routine,
+        triggerType: BuiltinTriggerTypes.newSms,
+        triggerPayload: {
+          'sender': '+15550199',
+          'contact_name': 'Mom',
+          'body': 'Call me at 5pm',
+        },
+      );
+
+      expect(result, 'Done.');
+      expect(stubAi.capturedPrompts.isNotEmpty, isTrue);
+      final firstPrompt = stubAi.capturedPrompts.first;
+      expect(firstPrompt, contains('Reply to Mom (+15550199) who wrote "Call me at 5pm".'));
+      expect(firstPrompt, contains('TRIGGER EVENT (New SMS):'));
+      expect(firstPrompt, contains('Replied to Mom.'));
+
+      await Future.delayed(const Duration(milliseconds: 30));
+      final ledger = RoutineLedgerService().getRecentEntries(routineId: 'sms_exec_1');
+      expect(ledger.length, 1);
+      expect(ledger.first.senderIdentifier, 'Mom');
+      expect(ledger.first.messageSnippet, 'Call me at 5pm');
+      expect(ledger.first.targetAppPackage, 'sms');
+
+      final history = await TaskHistoryLogger.readHistory();
+      expect(history.isNotEmpty, isTrue);
+      expect(history.first['goal'], contains('Reply to Mom (+15550199)'));
+    });
+  });
+
+  group('TransferBundle & RoutineEditorScreen UI Integration', () {
+    test('TransferBundle preserves multi-trigger routines and surfaces trigger diffs', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_export',
+            name: 'Notification Handler',
+            description: 'Old',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check app',
+            successCriteria: 'Done',
+            triggers: [
+              RoutineTrigger(
+                id: 't1',
+                type: BuiltinTriggerTypes.timeInterval,
+                config: {'interval_minutes': 30},
+              ),
+            ],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      final bundle = TransferBundle(
+        routines: const [
+          AutonomousRoutine(
+            id: 'r_export',
+            name: 'Notification Handler',
+            description: 'New',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check {{trigger.package}}',
+            successCriteria: 'Done',
+            activeUserPolicy: RoutineActiveUserPolicy.skip,
+            triggers: [
+              RoutineTrigger(
+                id: 't2',
+                type: BuiltinTriggerTypes.newNotification,
+                config: {'package_names': ['com.whatsapp']},
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final roundtripBundle = TransferBundle.fromJson(
+        jsonDecode(bundle.toPrettyJson()) as Map<String, dynamic>,
+      );
+      expect(
+        roundtripBundle.routines.first.effectiveTriggers.first.type,
+        BuiltinTriggerTypes.newNotification,
+      );
+
+      final plan = TransferBundleService().analyzeBundleJson(bundle.toPrettyJson());
+      expect(plan.routineReviews.length, 1);
+      final diffs = plan.routineReviews.first.diffLines.join('\n');
+      expect(diffs, contains('Triggers:'));
+      expect(diffs, contains('Requires: Notification Access'));
+    });
+
+    testWidgets('RoutineEditorScreen renders triggers, adds New SMS trigger, and runs Dry-Run Simulator', (tester) async {
+      const existing = AutonomousRoutine(
+        id: 'edit_1',
+        name: 'WhatsApp Notifier',
+        description: 'Handles WhatsApp alerts',
+        personaId: 'general_assistant',
+        goalPrompt: 'Reply to {{trigger.sender}}: {{trigger.body}}',
+        successCriteria: 'Replied',
+        triggers: [
+          RoutineTrigger(
+            id: 't_wa',
+            type: BuiltinTriggerTypes.newNotification,
+            config: {'package_names': ['com.whatsapp']},
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: RoutineEditorScreen(routineToEdit: existing),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final formScrollable = find
+          .descendant(
+            of: find.byType(Form),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      await tester.scrollUntilVisible(
+        find.text('Triggers (OR Match)'),
+        150.0,
+        scrollable: formScrollable,
+      );
+      expect(find.text('Triggers (OR Match)'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Notification Access: Grant'),
+        120.0,
+        scrollable: formScrollable,
+      );
+      expect(find.text('New Notification'), findsOneWidget);
+      expect(find.text('Notification Access: Grant'), findsOneWidget);
+
+      // Add a New SMS trigger via Add Trigger sheet
+      await tester.scrollUntilVisible(
+        find.text('Add Trigger'),
+        -120.0,
+        scrollable: formScrollable,
+      );
+      await tester.tap(find.text('Add Trigger'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Routine Trigger'), findsOneWidget);
+      final sheetScrollable = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('New SMS'),
+        120.0,
+        scrollable: sheetScrollable,
+      );
+      await tester.tap(find.text('New SMS'));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Receive SMS: Grant'),
+        120.0,
+        scrollable: formScrollable,
+      );
+      expect(find.text('New SMS'), findsWidgets);
+      expect(find.text('Receive SMS: Grant'), findsOneWidget);
+
+      // Open Dry-Run Trigger Simulator
+      await tester.tap(find.byTooltip('Test / Simulate Trigger'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Trigger Simulator (Dry-Run)'), findsOneWidget);
+      final simScrollable = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Run Simulation'),
+        120.0,
+        scrollable: simScrollable,
+      );
+      await tester.tap(find.text('Run Simulation'));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('MATCHED'),
+        120.0,
+        scrollable: simScrollable,
+      );
+      expect(find.text('MATCHED'), findsOneWidget);
+    });
+  });
+}

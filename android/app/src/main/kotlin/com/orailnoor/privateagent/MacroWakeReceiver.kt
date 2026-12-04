@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.util.Log
+import org.json.JSONObject
 
 class MacroWakeReceiver : BroadcastReceiver() {
     companion object {
@@ -49,12 +50,37 @@ class MacroWakeReceiver : BroadcastReceiver() {
         when {
             action.endsWith(".TRIGGER_ROUTINE") -> {
                 val routineId = intent.getStringExtra("routine_id") ?: ""
-                Log.d(TAG, "Triggering routine: $routineId")
+                val triggerId = intent.getStringExtra("trigger_id")
+                val triggerType = intent.getStringExtra("trigger_type")
+                val triggerPayloadJson = intent.getStringExtra("trigger_payload_json")
+                Log.d(TAG, "Triggering routine: $routineId (type=$triggerType)")
 
-                // Check if user is actively interacting with the phone
-                if (AgentAccessibilityService.isUserActivelyInteracting(30_000L)) {
-                    Log.d(TAG, "User actively using phone. Postponing routine $routineId by 5 minutes")
-                    MacroAlarmScheduler.scheduleRoutineAlarm(context, routineId, 300L)
+                val policy = TriggerIndexPrefs.getRoutineActiveUserPolicy(context, routineId)
+                val userActive = AgentAccessibilityService.isUserActivelyInteracting(30_000L)
+
+                if (userActive && policy == "postpone5m") {
+                    Log.d(TAG, "User actively using phone. Postponing routine $routineId by 5 minutes (preserving payload)")
+                    MacroAlarmScheduler.scheduleRoutineAlarm(
+                        context = context,
+                        routineId = routineId,
+                        delaySeconds = 300L,
+                        triggerId = triggerId,
+                        triggerType = triggerType,
+                        triggerPayloadJson = triggerPayloadJson
+                    )
+                    return
+                }
+
+                if (userActive && policy == "skip") {
+                    // Dispatch silently so Dart logs 'skipped' without waking or flashing execution UI
+                    AgentEngineManager.ensureEngineRunningAsync(context)
+                    onRoutineTriggerCallback?.invoke(routineId)
+                    MainActivity.dispatchRoutineTrigger(
+                        context,
+                        routineId,
+                        triggerType = triggerType,
+                        triggerPayloadJson = triggerPayloadJson
+                    )
                     return
                 }
 
@@ -70,7 +96,30 @@ class MacroWakeReceiver : BroadcastReceiver() {
                 // Boot/ensure persistent Dart engine and dispatch via race-free queue/channel bridge
                 AgentEngineManager.ensureEngineRunningAsync(context)
                 onRoutineTriggerCallback?.invoke(routineId)
-                MainActivity.dispatchRoutineTrigger(context, routineId)
+                MainActivity.dispatchRoutineTrigger(
+                    context,
+                    routineId,
+                    triggerType = triggerType,
+                    triggerPayloadJson = triggerPayloadJson
+                )
+            }
+
+            action.endsWith(".TRIGGER_EVENT") -> {
+                val triggerType = intent.getStringExtra("trigger_type") ?: ""
+                val payloadJson = intent.getStringExtra("trigger_payload_json")
+                if (triggerType.isNotEmpty()) {
+                    val payloadMap = if (!payloadJson.isNullOrEmpty()) {
+                        try {
+                            TriggerIndexPrefs.jsonObjectToMap(JSONObject(payloadJson))
+                        } catch (_: Exception) {
+                            emptyMap()
+                        }
+                    } else {
+                        emptyMap()
+                    }
+                    acquireWakeLock(context, 60_000L)
+                    MainActivity.dispatchTriggerEvent(context, triggerType, payloadMap)
+                }
             }
 
             action.endsWith(".STOP_ROUTINE") -> {

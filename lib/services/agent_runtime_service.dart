@@ -112,7 +112,12 @@ class AgentRuntimeService {
     TaskExecutor? activeRoutineExecutor;
     try {
       await RoutineSchedulerService().init(
-        onExecuteRoutine: (routine, {wasLockedInitially = false}) async {
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
           activeRoutineExecutor = TaskExecutor(
             aiService: aiService,
             screenService: ScreenAutomationService(),
@@ -131,6 +136,8 @@ class AgentRuntimeService {
           return await activeRoutineExecutor!.executeAutonomousRoutine(
             routine,
             wasLockedInitially: wasLockedInitially,
+            triggerType: triggerType,
+            triggerPayload: triggerPayload,
           );
         },
         onCancelExecution: () {
@@ -162,7 +169,12 @@ class AgentRuntimeService {
       final prefs = await SharedPreferences.getInstance();
       final bgServiceEnabled =
           prefs.getBool('background_service_enabled') ?? true;
-      if (bgServiceEnabled || telegramService.isEnabled) {
+      final hasActiveRoutineTriggers = RoutineService()
+          .getActiveRoutines()
+          .any((r) => r.enabledTriggers.isNotEmpty);
+      if (bgServiceEnabled ||
+          telegramService.isEnabled ||
+          hasActiveRoutineTriggers) {
         await screenService.startBackgroundService(
           botToken: telegramService.botToken,
           telegramEnabled: telegramService.isEnabled,

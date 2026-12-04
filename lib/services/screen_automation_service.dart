@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'trigger_registry.dart';
 
 /// Dart bridge to the native AccessibilityService.
 /// Provides screen reading, UI element interaction, and gesture control.
@@ -505,6 +506,175 @@ class ScreenAutomationService {
       return list.map((e) => e.toString()).toList();
     } catch (e) {
       return [];
+    }
+  }
+
+  /// Drain pending routine triggers including preserved postponed trigger metadata.
+  Future<List<Map<String, dynamic>>> getPendingRoutineTriggers() async {
+    try {
+      final list = await _invoke<List>('getPendingRoutineTriggers');
+      if (list == null) return [];
+      return list
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Drain all pending native trigger events queued while Dart engine was booting.
+  Future<List<Map<String, dynamic>>> getPendingTriggerEvents() async {
+    try {
+      final list = await _invoke<List>('getPendingTriggerEvents');
+      if (list == null) return [];
+      return list
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Sync active routine trigger index to native Android listeners & receivers.
+  Future<bool> syncTriggerIndex(Map<String, dynamic> index) async {
+    try {
+      return await _invoke<bool>('syncTriggerIndex', {'index': index}) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Schedule a native exact/inexact routine alarm, optionally carrying postponed trigger context.
+  Future<bool> scheduleRoutineAlarm({
+    required String routineId,
+    required int delaySeconds,
+    String? triggerId,
+    String? triggerType,
+    String? triggerPayloadJson,
+  }) async {
+    try {
+      return await _invoke<bool>('scheduleRoutineAlarm', {
+        'routineId': routineId,
+        'delaySeconds': delaySeconds,
+        if (triggerId != null) 'triggerId': triggerId,
+        if (triggerType != null) 'triggerType': triggerType,
+        if (triggerPayloadJson != null)
+          'triggerPayloadJson': triggerPayloadJson,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Cancel scheduled alarms for [routineId] (or a specific [triggerId]).
+  Future<bool> cancelRoutineAlarm(String routineId, {String? triggerId}) async {
+    try {
+      return await _invoke<bool>('cancelRoutineAlarm', {
+        'routineId': routineId,
+        if (triggerId != null) 'triggerId': triggerId,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Check whether PrivateAgent's NotificationListenerService is enabled in Android settings.
+  Future<bool> isNotificationAccessEnabled() async {
+    try {
+      return await _invoke<bool>('isNotificationAccessEnabled') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Open Android's Notification Listener Settings screen.
+  Future<bool> openNotificationAccessSettings() async {
+    try {
+      return await _invoke<bool>('openNotificationAccessSettings') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Check Android runtime permissions by exact manifest permission string.
+  Future<Map<String, bool>> checkNativePermissions(
+    List<String> permissions,
+  ) async {
+    try {
+      final res = await _invoke<Map>('checkNativePermissions', {
+        'permissions': permissions,
+      });
+      if (res == null) return const {};
+      return res.map((k, v) => MapEntry(k.toString(), v == true));
+    } catch (e) {
+      return const {};
+    }
+  }
+
+  /// Request Android runtime permissions via native ActivityCompat dialog.
+  Future<Map<String, bool>> requestNativePermissions(
+    List<String> permissions,
+  ) async {
+    try {
+      final res = await _channel
+          .invokeMapMethod<String, dynamic>(
+            'requestNativePermissions',
+            {'permissions': permissions},
+          )
+          .timeout(const Duration(seconds: 30));
+      if (res == null) return const {};
+      return res.map((k, v) => MapEntry(k.toString(), v == true));
+    } catch (e) {
+      return const {};
+    }
+  }
+
+  static const Map<TriggerPermissionType, String> _runtimePermNameMap = {
+    TriggerPermissionType.receiveSms: 'android.permission.RECEIVE_SMS',
+    TriggerPermissionType.readPhoneState: 'android.permission.READ_PHONE_STATE',
+    TriggerPermissionType.readCallLog: 'android.permission.READ_CALL_LOG',
+    TriggerPermissionType.contacts: 'android.permission.READ_CONTACTS',
+  };
+
+  /// Checks grant status for a set of [TriggerPermissionType] values.
+  Future<Map<TriggerPermissionType, bool>> checkTriggerPermissions(
+    Iterable<TriggerPermissionType> types,
+  ) async {
+    final result = <TriggerPermissionType, bool>{};
+    final runtimePerms = <String>[];
+    for (final t in types) {
+      if (t == TriggerPermissionType.exactAlarm) {
+        result[t] = await canScheduleExactAlarms();
+      } else if (t == TriggerPermissionType.notificationAccess) {
+        result[t] = await isNotificationAccessEnabled();
+      } else if (_runtimePermNameMap.containsKey(t)) {
+        runtimePerms.add(_runtimePermNameMap[t]!);
+      }
+    }
+    if (runtimePerms.isNotEmpty) {
+      final statuses = await checkNativePermissions(runtimePerms);
+      for (final entry in _runtimePermNameMap.entries) {
+        if (types.contains(entry.key)) {
+          result[entry.key] = statuses[entry.value] ?? false;
+        }
+      }
+    }
+    return result;
+  }
+
+  /// Requests or opens system settings for a given [TriggerPermissionType].
+  Future<void> requestTriggerPermission(TriggerPermissionType type) async {
+    if (type == TriggerPermissionType.exactAlarm) {
+      await requestExactAlarmPermission();
+    } else if (type == TriggerPermissionType.notificationAccess) {
+      await openNotificationAccessSettings();
+    } else {
+      final perm = _runtimePermNameMap[type];
+      if (perm != null) {
+        await requestNativePermissions([perm]);
+      }
     }
   }
 

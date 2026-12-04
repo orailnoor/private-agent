@@ -2,9 +2,12 @@ package com.orailnoor.privateagent
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.app.KeyguardManager
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -218,10 +221,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            val permResult = pendingPermissionResult
+            pendingPermissionResult = null
+            if (permResult != null) {
+                val map = mutableMapOf<String, Boolean>()
+                for (i in permissions.indices) {
+                    val granted = i < grantResults.size &&
+                        grantResults[i] == PackageManager.PERMISSION_GRANTED
+                    map[permissions[i]] = granted
+                }
+                permResult.success(map)
+            }
+        }
+    }
+
     companion object {
         var channelSink: MethodChannel? = null
         var currentActivity: MainActivity? = null
         var pendingFilePickerResult: MethodChannel.Result? = null
+        var pendingPermissionResult: MethodChannel.Result? = null
         @Volatile
         var isDartReady: Boolean = false
         @Volatile
@@ -229,7 +254,8 @@ class MainActivity : FlutterActivity() {
         @Volatile
         var pendingStopClearQueue: Boolean = false
         private var activeEngine: FlutterEngine? = null
-        private val pendingRoutineIds = java.util.Collections.synchronizedList(mutableListOf<String>())
+        private val pendingRoutineTriggers = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
+        private val pendingTriggerEvents = java.util.Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
         private val pendingTelegramMessages = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
         private val seenTelegramMsgIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private val pendingTelegramCallbacks = java.util.Collections.synchronizedList(mutableListOf<Map<String, String>>())
@@ -238,7 +264,9 @@ class MainActivity : FlutterActivity() {
         private const val KEY_TELEGRAM_QUEUE = "pending_telegram_queue"
         private const val KEY_TELEGRAM_CB_QUEUE = "pending_telegram_cb_queue"
         private const val KEY_ROUTINE_QUEUE = "pending_routine_queue"
+        private const val KEY_TRIGGER_EVENT_QUEUE = "pending_trigger_events"
         const val FILE_PICKER_REQUEST_CODE = 4123
+        const val PERMISSION_REQUEST_CODE = 4124
 
         fun hasPendingTriggers(context: android.content.Context, intent: Intent?): Boolean {
             loadPersistedQueues(context)
@@ -247,7 +275,8 @@ class MainActivity : FlutterActivity() {
             return hasIntentTrigger ||
                 synchronized(pendingTelegramMessages) { pendingTelegramMessages.isNotEmpty() } ||
                 synchronized(pendingTelegramCallbacks) { pendingTelegramCallbacks.isNotEmpty() } ||
-                synchronized(pendingRoutineIds) { pendingRoutineIds.isNotEmpty() }
+                synchronized(pendingRoutineTriggers) { pendingRoutineTriggers.isNotEmpty() } ||
+                synchronized(pendingTriggerEvents) { pendingTriggerEvents.isNotEmpty() }
         }
 
         private fun persistTelegramQueue(context: android.content.Context) {
@@ -298,9 +327,16 @@ class MainActivity : FlutterActivity() {
         private fun persistRoutineQueue(context: android.content.Context) {
             try {
                 val arr = org.json.JSONArray()
-                synchronized(pendingRoutineIds) {
-                    for (id in pendingRoutineIds) {
-                        arr.put(id)
+                synchronized(pendingRoutineTriggers) {
+                    for (item in pendingRoutineTriggers) {
+                        val obj = org.json.JSONObject().apply {
+                            put("routine_id", item["routine_id"] ?: "")
+                            val tType = item["trigger_type"] ?: ""
+                            if (tType.isNotEmpty()) put("trigger_type", tType)
+                            val pJson = item["trigger_payload_json"] ?: ""
+                            if (pJson.isNotEmpty()) put("trigger_payload_json", pJson)
+                        }
+                        arr.put(obj)
                     }
                 }
                 context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -309,6 +345,35 @@ class MainActivity : FlutterActivity() {
                     .commit()
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Failed to persist routine queue: ${e.message}")
+            }
+        }
+
+        private fun persistTriggerEventQueue(context: android.content.Context) {
+            try {
+                val arr = org.json.JSONArray()
+                synchronized(pendingTriggerEvents) {
+                    for (evt in pendingTriggerEvents) {
+                        val payloadObj = org.json.JSONObject()
+                        (evt["payload"] as? Map<*, *>)?.forEach { (k, v) ->
+                            if (k != null && v != null) {
+                                payloadObj.put(k.toString(), v)
+                            }
+                        }
+                        val obj = org.json.JSONObject().apply {
+                            put("event_id", evt["event_id"]?.toString() ?: "")
+                            put("trigger_type", evt["trigger_type"]?.toString() ?: "")
+                            put("received_at", evt["received_at"]?.toString() ?: "")
+                            put("payload", payloadObj)
+                        }
+                        arr.put(obj)
+                    }
+                }
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TRIGGER_EVENT_QUEUE, arr.toString())
+                    .commit()
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Failed to persist trigger event queue: ${e.message}")
             }
         }
 
@@ -336,11 +401,62 @@ class MainActivity : FlutterActivity() {
                 val rJson = prefs.getString(KEY_ROUTINE_QUEUE, null)
                 if (!rJson.isNullOrEmpty()) {
                     val arr = org.json.JSONArray(rJson)
-                    synchronized(pendingRoutineIds) {
+                    synchronized(pendingRoutineTriggers) {
                         for (i in 0 until arr.length()) {
-                            val id = arr.optString(i, "")
-                            if (id.isNotEmpty() && !pendingRoutineIds.contains(id)) {
-                                pendingRoutineIds.add(id)
+                            val obj = arr.optJSONObject(i)
+                            if (obj != null) {
+                                val id = obj.optString("routine_id", "")
+                                val tType = obj.optString("trigger_type", "")
+                                val pJson = obj.optString("trigger_payload_json", "")
+                                if (id.isNotEmpty()) {
+                                    val exists = pendingRoutineTriggers.any {
+                                        it["routine_id"] == id &&
+                                            (it["trigger_type"] ?: "") == tType &&
+                                            (it["trigger_payload_json"] ?: "") == pJson
+                                    }
+                                    if (!exists) {
+                                        pendingRoutineTriggers.add(
+                                            buildMap<String, String> {
+                                                put("routine_id", id)
+                                                if (tType.isNotEmpty()) put("trigger_type", tType)
+                                                if (pJson.isNotEmpty()) put("trigger_payload_json", pJson)
+                                            }
+                                        )
+                                    }
+                                }
+                            } else {
+                                val id = arr.optString(i, "")
+                                if (id.isNotEmpty() && pendingRoutineTriggers.none { it["routine_id"] == id }) {
+                                    pendingRoutineTriggers.add(mapOf("routine_id" to id))
+                                }
+                            }
+                        }
+                    }
+                }
+                val evtJson = prefs.getString(KEY_TRIGGER_EVENT_QUEUE, null)
+                if (!evtJson.isNullOrEmpty()) {
+                    val arr = org.json.JSONArray(evtJson)
+                    synchronized(pendingTriggerEvents) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val eventId = obj.optString("event_id", "")
+                            val triggerType = obj.optString("trigger_type", "")
+                            val receivedAt = obj.optString("received_at", "")
+                            val payloadObj = obj.optJSONObject("payload")
+                            val payloadMap = TriggerIndexPrefs.jsonObjectToMap(payloadObj)
+                            if (triggerType.isNotEmpty()) {
+                                val exists = eventId.isNotEmpty() &&
+                                    pendingTriggerEvents.any { it["event_id"] == eventId }
+                                if (!exists) {
+                                    pendingTriggerEvents.add(
+                                        mapOf(
+                                            "event_id" to eventId,
+                                            "trigger_type" to triggerType,
+                                            "received_at" to receivedAt,
+                                            "payload" to payloadMap
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -398,11 +514,34 @@ class MainActivity : FlutterActivity() {
             persistTelegramQueue(context)
         }
 
-        private fun removePendingRoutineId(context: android.content.Context, routineId: String) {
-            synchronized(pendingRoutineIds) {
-                pendingRoutineIds.removeAll { it == routineId }
+        private fun removePendingRoutineTrigger(
+            context: android.content.Context,
+            routineId: String,
+            triggerType: String? = null,
+            triggerPayloadJson: String? = null
+        ) {
+            synchronized(pendingRoutineTriggers) {
+                val idx = pendingRoutineTriggers.indexOfFirst {
+                    it["routine_id"] == routineId &&
+                        (it["trigger_type"] ?: "") == (triggerType ?: "") &&
+                        (it["trigger_payload_json"] ?: "") == (triggerPayloadJson ?: "")
+                }
+                if (idx >= 0) {
+                    pendingRoutineTriggers.removeAt(idx)
+                }
             }
             persistRoutineQueue(context)
+        }
+
+        private fun removePendingTriggerEvent(context: android.content.Context, eventId: String) {
+            synchronized(pendingTriggerEvents) {
+                if (eventId.isNotEmpty()) {
+                    pendingTriggerEvents.removeAll { it["event_id"] == eventId }
+                } else if (pendingTriggerEvents.isNotEmpty()) {
+                    pendingTriggerEvents.removeAt(0)
+                }
+            }
+            persistTriggerEventQueue(context)
         }
 
         fun dispatchTelegramMessage(context: android.content.Context, chatId: String, text: String, messageId: String) {
@@ -532,11 +671,26 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        fun dispatchRoutineTrigger(context: android.content.Context, routineId: String) {
+        fun dispatchRoutineTrigger(
+            context: android.content.Context,
+            routineId: String,
+            triggerType: String? = null,
+            triggerPayloadJson: String? = null
+        ) {
             val appCtx = context.applicationContext
-            synchronized(pendingRoutineIds) {
-                if (!pendingRoutineIds.contains(routineId)) {
-                    pendingRoutineIds.add(routineId)
+            val entry = buildMap<String, String> {
+                put("routine_id", routineId)
+                if (!triggerType.isNullOrEmpty()) put("trigger_type", triggerType)
+                if (!triggerPayloadJson.isNullOrEmpty()) put("trigger_payload_json", triggerPayloadJson)
+            }
+            synchronized(pendingRoutineTriggers) {
+                val exists = pendingRoutineTriggers.any {
+                    it["routine_id"] == routineId &&
+                        (it["trigger_type"] ?: "") == (triggerType ?: "") &&
+                        (it["trigger_payload_json"] ?: "") == (triggerPayloadJson ?: "")
+                }
+                if (!exists) {
+                    pendingRoutineTriggers.add(entry)
                 }
             }
             persistRoutineQueue(appCtx)
@@ -548,9 +702,9 @@ class MainActivity : FlutterActivity() {
                 currentActivity?.applyKeepScreenOn(true)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (isDartReady && channelSink != null) {
-                        channelSink?.invokeMethod("onRoutineTriggered", mapOf("routine_id" to routineId), object : MethodChannel.Result {
+                        channelSink?.invokeMethod("onRoutineTriggered", entry, object : MethodChannel.Result {
                             override fun success(res: Any?) {
-                                removePendingRoutineId(appCtx, routineId)
+                                removePendingRoutineTrigger(appCtx, routineId, triggerType, triggerPayloadJson)
                             }
                             override fun error(code: String, msg: String?, details: Any?) {
                                 android.util.Log.w("MainActivity", "Dart ACK error for routine $routineId: $msg")
@@ -566,25 +720,55 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        private fun deliverOrQueueRoutine(routineId: String) {
-            val appCtx = currentActivity?.applicationContext
-            if (appCtx != null) {
-                synchronized(pendingRoutineIds) {
-                    if (!pendingRoutineIds.contains(routineId)) {
-                        pendingRoutineIds.add(routineId)
+        fun dispatchTriggerEvent(
+            context: android.content.Context,
+            triggerType: String,
+            payload: Map<String, Any?>
+        ) {
+            if (triggerType.isEmpty()) return
+            val appCtx = context.applicationContext
+            val eventId = "evt_${triggerType}_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
+            val eventMap = mapOf<String, Any?>(
+                "event_id" to eventId,
+                "trigger_type" to triggerType,
+                "received_at" to TriggerIndexPrefs.isoNow(),
+                "payload" to payload
+            )
+
+            synchronized(pendingTriggerEvents) {
+                pendingTriggerEvents.add(eventMap)
+                while (pendingTriggerEvents.size > 50) {
+                    pendingTriggerEvents.removeAt(0)
+                }
+            }
+            persistTriggerEventQueue(appCtx)
+
+            AgentEngineManager.ensureEngineRunningAsync(appCtx)
+
+            if (isDartReady && channelSink != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (isDartReady && channelSink != null) {
+                        channelSink?.invokeMethod("onTriggerEvent", eventMap, object : MethodChannel.Result {
+                            override fun success(res: Any?) {
+                                removePendingTriggerEvent(appCtx, eventId)
+                            }
+                            override fun error(code: String, msg: String?, details: Any?) {
+                                android.util.Log.w("MainActivity", "Dart ACK error for trigger event $eventId: $msg")
+                            }
+                            override fun notImplemented() {
+                                android.util.Log.w("MainActivity", "Dart handler notImplemented for trigger event $eventId")
+                            }
+                        })
                     }
                 }
-                persistRoutineQueue(appCtx)
+            } else {
+                android.util.Log.d("MainActivity", "Booting persistent Dart engine for trigger event $triggerType ($eventId)")
             }
-            if (isDartReady && channelSink != null && appCtx != null) {
-                channelSink?.invokeMethod("onRoutineTriggered", mapOf("routine_id" to routineId), object : MethodChannel.Result {
-                    override fun success(res: Any?) {
-                        removePendingRoutineId(appCtx, routineId)
-                    }
-                    override fun error(code: String, msg: String?, details: Any?) {}
-                    override fun notImplemented() {}
-                })
-            }
+        }
+
+        private fun deliverOrQueueRoutine(routineId: String) {
+            val appCtx = currentActivity?.applicationContext ?: return
+            dispatchRoutineTrigger(appCtx, routineId)
         }
 
         private fun deliverOrQueueTelegram(chatId: String, text: String, messageId: String) {
@@ -808,13 +992,24 @@ class MainActivity : FlutterActivity() {
                         "scheduleRoutineAlarm" -> {
                             val routineId = call.argument<String>("routineId") ?: ""
                             val delaySeconds = (call.argument<Number>("delaySeconds")?.toLong()) ?: 1800L
-                            MacroAlarmScheduler.scheduleRoutineAlarm(context, routineId, delaySeconds)
+                            val triggerId = call.argument<String>("triggerId")
+                            val triggerType = call.argument<String>("triggerType")
+                            val triggerPayloadJson = call.argument<String>("triggerPayloadJson")
+                            MacroAlarmScheduler.scheduleRoutineAlarm(
+                                context = context,
+                                routineId = routineId,
+                                delaySeconds = delaySeconds,
+                                triggerId = triggerId,
+                                triggerType = triggerType,
+                                triggerPayloadJson = triggerPayloadJson
+                            )
                             result.success(true)
                         }
 
                         "cancelRoutineAlarm" -> {
                             val routineId = call.argument<String>("routineId") ?: ""
-                            MacroAlarmScheduler.cancelRoutineAlarm(context, routineId)
+                            val triggerId = call.argument<String>("triggerId")
+                            MacroAlarmScheduler.cancelRoutineAlarm(context, routineId, triggerId)
                             result.success(true)
                         }
 
@@ -901,8 +1096,8 @@ class MainActivity : FlutterActivity() {
 
                         "getPendingRoutine" -> {
                             loadPersistedQueues(context)
-                            val rId = synchronized(pendingRoutineIds) {
-                                if (pendingRoutineIds.isNotEmpty()) pendingRoutineIds.removeAt(0) else null
+                            val rId = synchronized(pendingRoutineTriggers) {
+                                if (pendingRoutineTriggers.isNotEmpty()) pendingRoutineTriggers.removeAt(0)["routine_id"] else null
                             }
                             persistRoutineQueue(context)
                             result.success(rId)
@@ -910,13 +1105,85 @@ class MainActivity : FlutterActivity() {
 
                         "getPendingRoutines" -> {
                             loadPersistedQueues(context)
-                            val list = synchronized(pendingRoutineIds) {
-                                val copy = pendingRoutineIds.toList()
-                                pendingRoutineIds.clear()
+                            val list = synchronized(pendingRoutineTriggers) {
+                                val copy = pendingRoutineTriggers.mapNotNull { it["routine_id"] }
+                                pendingRoutineTriggers.clear()
                                 copy
                             }
                             persistRoutineQueue(context)
                             result.success(list)
+                        }
+
+                        "getPendingRoutineTriggers" -> {
+                            loadPersistedQueues(context)
+                            val list = synchronized(pendingRoutineTriggers) {
+                                val copy = pendingRoutineTriggers.toList()
+                                pendingRoutineTriggers.clear()
+                                copy
+                            }
+                            persistRoutineQueue(context)
+                            result.success(list)
+                        }
+
+                        "getPendingTriggerEvents" -> {
+                            loadPersistedQueues(context)
+                            val list = synchronized(pendingTriggerEvents) {
+                                val copy = pendingTriggerEvents.toList()
+                                pendingTriggerEvents.clear()
+                                copy
+                            }
+                            persistTriggerEventQueue(context)
+                            result.success(list)
+                        }
+
+                        "syncTriggerIndex" -> {
+                            val index = call.argument<Map<*, *>>("index")
+                            if (index != null) {
+                                TriggerIndexPrefs.saveIndex(appCtx, index)
+                            }
+                            result.success(true)
+                        }
+
+                        "isNotificationAccessEnabled" -> {
+                            result.success(AgentNotificationListenerService.isEnabled(appCtx))
+                        }
+
+                        "openNotificationAccessSettings" -> {
+                            try {
+                                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("NOTIF_SETTINGS_ERROR", e.message, null)
+                            }
+                        }
+
+                        "checkNativePermissions" -> {
+                            val perms = call.argument<List<*>>("permissions")?.mapNotNull { it?.toString() } ?: emptyList()
+                            val statusMap = mutableMapOf<String, Boolean>()
+                            for (p in perms) {
+                                statusMap[p] = ContextCompat.checkSelfPermission(appCtx, p) == PackageManager.PERMISSION_GRANTED
+                            }
+                            result.success(statusMap)
+                        }
+
+                        "requestNativePermissions" -> {
+                            val perms = call.argument<List<*>>("permissions")?.mapNotNull { it?.toString() } ?: emptyList()
+                            val act = currentActivity
+                            if (perms.isEmpty()) {
+                                result.success(emptyMap<String, Boolean>())
+                            } else if (act == null) {
+                                val statusMap = perms.associateWith { p ->
+                                    ContextCompat.checkSelfPermission(appCtx, p) == PackageManager.PERMISSION_GRANTED
+                                }
+                                result.success(statusMap)
+                            } else {
+                                pendingPermissionResult?.error("CANCELLED", "Superseded by newer permission request", null)
+                                pendingPermissionResult = result
+                                ActivityCompat.requestPermissions(act, perms.toTypedArray(), PERMISSION_REQUEST_CODE)
+                            }
                         }
 
                         "getPendingTelegramMessage" -> {

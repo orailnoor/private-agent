@@ -299,6 +299,44 @@ class PersonaService {
     personasChangedNotifier.value++;
   }
 
+  /// Ensures a newly created or saved-as-copy skill is immediately usable by the
+  /// default persona (and matching specialist persona, e.g. Messaging Agent).
+  Future<void> assignSkillToDefaultAndMatchingPersonas(
+    String skillId, {
+    String category = '',
+  }) async {
+    if (skillId.trim().isEmpty) return;
+    await init();
+
+    final normalizedCategory = category.trim().toLowerCase();
+    final targetIds = <String>{
+      getDefaultFallbackPersona().id,
+      'general_assistant',
+      if (!isAutoPersonaMode) _activePersonaId,
+      if (normalizedCategory == 'messaging') 'messaging_specialist',
+      if (normalizedCategory == 'media') 'media_agent',
+      if (normalizedCategory == 'system') 'device_operator',
+    };
+
+    var changed = false;
+    for (int i = 0; i < _personas.length; i++) {
+      final p = _personas[i];
+      if (p.isDraft || !targetIds.contains(p.id)) continue;
+      if (!p.assignedSkillIds.contains(skillId)) {
+        _personas[i] = p.copyWith(
+          assignedSkillIds: [...p.assignedSkillIds, skillId],
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await _saveAll();
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
+  }
+
   Future<void> removeSkillReferences(String skillId) async {
     var changed = false;
     for (int i = 0; i < _personas.length; i++) {

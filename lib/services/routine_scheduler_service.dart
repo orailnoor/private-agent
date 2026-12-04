@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import '../models/autonomous_routine.dart';
+import '../models/routine_trigger.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
 import 'task_queue_service.dart';
 import 'telegram_service.dart';
+import 'trigger_registry.dart';
 
 class RoutineSchedulerService {
   static final RoutineSchedulerService _instance =
@@ -21,15 +24,29 @@ class RoutineSchedulerService {
   bool _isRoutineRunning = false;
   String? _activeRunningRoutineId;
 
-  /// Callback to execute routine with TaskExecutor when triggered
+  final Map<String, DateTime> _lastTriggeredAt = {};
+  final Set<String> _seenEventIds = {};
+  final List<String> _seenEventIdOrder = [];
+  DateTime Function()? _clockForTest;
+
+  /// Legacy callback to execute routine with TaskExecutor when triggered
   Future<String> Function(AutonomousRoutine routine, {bool wasLockedInitially})?
       onExecuteRoutineCallback;
+
+  /// Extended callback receiving trigger type and payload context
+  Future<String> Function(
+    AutonomousRoutine routine, {
+    bool wasLockedInitially,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
+  })? onExecuteRoutineWithTriggerCallback;
 
   /// Callback to cancel execution
   VoidCallback? onCancelExecutionCallback;
 
   /// Callback when a Telegram message is received natively
-  void Function(String chatId, String text, {String? messageId})? onTelegramMessageCallback;
+  void Function(String chatId, String text, {String? messageId})?
+      onTelegramMessageCallback;
 
   /// Callback when a Telegram inline keyboard callback_query is received natively
   void Function(String callbackId, String chatId, String messageId, String data)?
@@ -39,17 +56,44 @@ class RoutineSchedulerService {
     final activeSource = TaskQueueService().activeTask?.source;
     return _isRoutineRunning ||
         activeSource == QueuedTaskSource.routineScheduled ||
-        activeSource == QueuedTaskSource.routineManual;
+        activeSource == QueuedTaskSource.routineManual ||
+        activeSource == QueuedTaskSource.externalTrigger;
   }
+
   String? get activeRunningRoutineId =>
       _activeRunningRoutineId ?? TaskQueueService().activeTask?.routineId;
+
+  @visibleForTesting
+  void resetTriggerStateForTest({DateTime Function()? clock}) {
+    _lastTriggeredAt.clear();
+    _seenEventIds.clear();
+    _seenEventIdOrder.clear();
+    _clockForTest = clock;
+  }
+
+  @visibleForTesting
+  Map<String, DateTime> get lastTriggeredAtSnapshot =>
+      Map.unmodifiable(_lastTriggeredAt);
+
+  DateTime _now() => _clockForTest?.call() ?? DateTime.now();
 
   Future<void> init({
     Future<String> Function(AutonomousRoutine routine, {bool wasLockedInitially})?
         onExecuteRoutine,
+    Future<String> Function(
+      AutonomousRoutine routine, {
+      bool wasLockedInitially,
+      String? triggerType,
+      Map<String, dynamic>? triggerPayload,
+    })? onExecuteRoutineWithTrigger,
     VoidCallback? onCancelExecution,
   }) async {
-    if (onExecuteRoutine != null) onExecuteRoutineCallback = onExecuteRoutine;
+    if (onExecuteRoutineWithTrigger != null) {
+      onExecuteRoutineWithTriggerCallback = onExecuteRoutineWithTrigger;
+    } else if (onExecuteRoutine != null) {
+      onExecuteRoutineCallback = onExecuteRoutine;
+      onExecuteRoutineWithTriggerCallback = null;
+    }
     if (onCancelExecution != null) onCancelExecutionCallback = onCancelExecution;
 
     if (_initialized) return;
@@ -57,9 +101,36 @@ class RoutineSchedulerService {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'onRoutineTriggered':
-          final routineId = call.arguments['routine_id'] as String? ?? '';
+          final args = call.arguments;
+          final routineId =
+              args is Map ? (args['routine_id'] as String? ?? '') : '';
+          final triggerType =
+              args is Map ? args['trigger_type'] as String? : null;
+          final payload = _decodePayload(
+            args is Map
+                ? (args['trigger_payload'] ?? args['trigger_payload_json'])
+                : null,
+          );
           if (routineId.isNotEmpty) {
-            unawaited(triggerRoutine(routineId));
+            unawaited(triggerRoutine(
+              routineId,
+              triggerType: triggerType,
+              triggerPayload: payload,
+              source: triggerType != null &&
+                      !BuiltinTriggerTypes.isTimeTrigger(triggerType) &&
+                      triggerType != 'timer'
+                  ? QueuedTaskSource.externalTrigger
+                  : QueuedTaskSource.routineScheduled,
+            ));
+          }
+          return true;
+        case 'onTriggerEvent':
+          final args = call.arguments;
+          if (args is Map) {
+            final event = TriggerEvent.fromMap(args);
+            if (event.triggerType.isNotEmpty) {
+              unawaited(handleTriggerEvent(event));
+            }
           }
           return true;
         case 'onRoutineStopped':
@@ -96,13 +167,64 @@ class RoutineSchedulerService {
     await syncAllSchedules();
   }
 
-  /// Drain any pending routine triggers queued before Dart handler became ready
+  static Map<String, dynamic>? _decodePayload(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) {
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Drain any pending routine or event triggers queued before Dart handler became ready
   Future<void> drainPendingRoutines() async {
     await drainPendingStop();
-    final pendingRoutines = await _screenService.getPendingRoutines();
-    for (final routineId in pendingRoutines) {
-      if (routineId.isNotEmpty) {
-        unawaited(triggerRoutine(routineId));
+    final pendingWithPayload = await _screenService.getPendingRoutineTriggers();
+    if (pendingWithPayload.isNotEmpty) {
+      for (final item in pendingWithPayload) {
+        final routineId = item['routine_id']?.toString() ?? '';
+        if (routineId.isEmpty) continue;
+        final triggerType = item['trigger_type']?.toString();
+        final payload = _decodePayload(
+          item['trigger_payload'] ?? item['trigger_payload_json'],
+        );
+        unawaited(triggerRoutine(
+          routineId,
+          triggerType: triggerType,
+          triggerPayload: payload,
+          source: triggerType != null &&
+                  !BuiltinTriggerTypes.isTimeTrigger(triggerType) &&
+                  triggerType != 'timer'
+              ? QueuedTaskSource.externalTrigger
+              : QueuedTaskSource.routineScheduled,
+        ));
+      }
+    } else {
+      final pendingRoutines = await _screenService.getPendingRoutines();
+      for (final routineId in pendingRoutines) {
+        if (routineId.isNotEmpty) {
+          unawaited(triggerRoutine(routineId));
+        }
+      }
+    }
+    await drainPendingTriggerEvents();
+  }
+
+  /// Drain pending event triggers queued natively before Dart initialized
+  Future<void> drainPendingTriggerEvents() async {
+    final pendingEvents = await _screenService.getPendingTriggerEvents();
+    for (final raw in pendingEvents) {
+      final event = TriggerEvent.fromMap(raw);
+      if (event.triggerType.isNotEmpty) {
+        await handleTriggerEvent(event);
       }
     }
   }
@@ -115,66 +237,156 @@ class RoutineSchedulerService {
     }
   }
 
-  /// Synchronize all routine alarms based on their current enabled and schedule states
-  Future<void> syncAllSchedules() async {
-    await _routineService.init();
-    final routines = _routineService.getAllRoutines();
-    bool hasActiveSchedules = false;
+  /// Builds the lightweight trigger subscription index consumed by Android native
+  /// receivers and [AgentNotificationListenerService] to avoid unnecessary engine wakeups.
+  static Map<String, dynamic> buildNativeTriggerIndex(
+    List<AutonomousRoutine> routines,
+  ) {
+    final enabledEventTypes = <String>{};
+    final notificationPackages = <String>{};
+    bool notificationWildcard = false;
+    bool notificationIncludeOngoing = false;
+    bool notificationIncludeGroupSummary = false;
+    final bootTriggers = <Map<String, dynamic>>[];
+    final policies = <String, String>{};
+    bool hasTimeSchedules = false;
+
     for (final routine in routines) {
-      if (routine.isEnabled && routine.schedule.isEnabled) {
-        hasActiveSchedules = true;
-        await scheduleRoutine(routine);
-      } else {
-        await cancelRoutine(routine.id);
+      policies[routine.id] = routine.activeUserPolicy.name;
+      if (!routine.isEnabled) continue;
+
+      for (final trigger in routine.enabledTriggers) {
+        if (BuiltinTriggerTypes.isTimeTrigger(trigger.type)) {
+          hasTimeSchedules = true;
+          continue;
+        }
+        enabledEventTypes.add(trigger.type);
+
+        if (trigger.type == BuiltinTriggerTypes.newNotification) {
+          final pkgs = (trigger.config['package_names'] is List)
+              ? (trigger.config['package_names'] as List)
+                  .map((e) => e.toString().trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList()
+              : const <String>[];
+          if (pkgs.isEmpty) {
+            notificationWildcard = true;
+          } else {
+            notificationPackages.addAll(pkgs);
+          }
+          if (trigger.config['ignore_ongoing'] == false) {
+            notificationIncludeOngoing = true;
+          }
+          if (trigger.config['ignore_group_summary'] == false) {
+            notificationIncludeGroupSummary = true;
+          }
+        } else if (trigger.type == BuiltinTriggerTypes.bootCompleted) {
+          final rawDelay = trigger.config['delay_seconds'];
+          final delay = rawDelay is num
+              ? rawDelay.toInt()
+              : (int.tryParse(rawDelay?.toString() ?? '') ?? 30);
+          bootTriggers.add({
+            'routine_id': routine.id,
+            'trigger_id': trigger.id,
+            'delay_seconds': delay.clamp(0, 300),
+          });
+        }
       }
     }
 
-    if (hasActiveSchedules) {
+    return {
+      'enabled_event_types': enabledEventTypes.toList(),
+      'notification_packages': notificationPackages.toList(),
+      'notification_wildcard': notificationWildcard,
+      'notification_include_ongoing': notificationIncludeOngoing,
+      'notification_include_group_summary': notificationIncludeGroupSummary,
+      'boot_triggers': bootTriggers,
+      'routine_active_user_policies': policies,
+      'has_active_triggers': hasTimeSchedules || enabledEventTypes.isNotEmpty,
+    };
+  }
+
+  Future<void> _syncNativeTriggerIndex() async {
+    await _routineService.init();
+    final index = buildNativeTriggerIndex(_routineService.getAllRoutines());
+    await _screenService.syncTriggerIndex(index);
+  }
+
+  /// Synchronize all routine alarms and native trigger subscriptions
+  Future<void> syncAllSchedules() async {
+    await _routineService.init();
+    final routines = _routineService.getAllRoutines();
+    bool hasActiveTriggers = false;
+
+    for (final routine in routines) {
+      await _scheduleRoutineTimeAlarmsOnly(routine);
+      if (routine.isEnabled && routine.enabledTriggers.isNotEmpty) {
+        hasActiveTriggers = true;
+      }
+    }
+
+    await _screenService.syncTriggerIndex(buildNativeTriggerIndex(routines));
+
+    if (hasActiveTriggers) {
       await _screenService.startBackgroundService();
     }
   }
 
-  /// Schedule the next alarm trigger for a given routine
-  Future<void> scheduleRoutine(AutonomousRoutine routine) async {
-    if (!routine.isEnabled || !routine.schedule.isEnabled) {
-      await cancelRoutine(routine.id);
-      return;
-    }
+  Future<void> _scheduleRoutineTimeAlarmsOnly(AutonomousRoutine routine) async {
+    await _screenService.cancelRoutineAlarm(routine.id);
+    if (!routine.isEnabled) return;
 
-    final delaySeconds = calculateNextTriggerDelaySeconds(routine.schedule);
-    try {
-      await _channel.invokeMethod('scheduleRoutineAlarm', {
-        'routineId': routine.id,
-        'delaySeconds': delaySeconds,
-      });
+    final timeTriggers = routine.enabledTriggers
+        .where((t) => BuiltinTriggerTypes.isTimeTrigger(t.type))
+        .toList();
+    for (final trigger in timeTriggers) {
+      final delaySeconds = calculateNextDelayForTimeTrigger(trigger);
+      await _screenService.scheduleRoutineAlarm(
+        routineId: routine.id,
+        triggerId: trigger.id,
+        triggerType: trigger.type,
+        delaySeconds: delaySeconds,
+      );
       debugPrint(
-          'Scheduled routine "${routine.name}" to trigger in ${delaySeconds}s');
-    } catch (e) {
-      debugPrint('Failed to schedule routine alarm: $e');
+        'Scheduled routine "${routine.name}" (${trigger.type}) in ${delaySeconds}s',
+      );
     }
   }
 
-  /// Cancel any scheduled alarm for a routine
+  /// Schedule alarms and update native trigger index for a given routine
+  Future<void> scheduleRoutine(AutonomousRoutine routine) async {
+    await _scheduleRoutineTimeAlarmsOnly(routine);
+    await _syncNativeTriggerIndex();
+  }
+
+  /// Cancel any scheduled alarms for a routine and update native trigger index
   Future<void> cancelRoutine(String routineId) async {
-    try {
-      await _channel.invokeMethod('cancelRoutineAlarm', {
-        'routineId': routineId,
-      });
-    } catch (e) {
-      debugPrint('Failed to cancel routine alarm: $e');
-    }
+    await _screenService.cancelRoutineAlarm(routineId);
+    await _syncNativeTriggerIndex();
+  }
+
+  /// Calculates seconds until the next execution for a time-based [RoutineTrigger]
+  static int calculateNextDelayForTimeTrigger(
+    RoutineTrigger trigger, [
+    DateTime? now,
+  ]) {
+    return calculateNextTriggerDelaySeconds(
+      RoutineSchedule.fromRoutineTrigger(trigger),
+      now,
+    );
   }
 
   /// Calculates seconds until the next execution based on schedule and active window
-  static int calculateNextTriggerDelaySeconds(RoutineSchedule schedule,
-      [DateTime? now]) {
+  static int calculateNextTriggerDelaySeconds(
+    RoutineSchedule schedule, [
+    DateTime? now,
+  ]) {
     final current = now ?? DateTime.now();
 
     if (schedule.type == ScheduleType.interval) {
       if (schedule.isWithinActiveWindow(current)) {
         return schedule.intervalMinutes * 60;
       } else {
-        // Find seconds until the next activeHourStart
         final startHour = schedule.activeHourStart ?? 9;
         var nextActive = DateTime(
           current.year,
@@ -190,7 +402,6 @@ class RoutineSchedulerService {
         return diff > 0 ? diff : schedule.intervalMinutes * 60;
       }
     } else {
-      // Daily specific time
       final targetHour = schedule.dailyHour ?? 9;
       final targetMin = schedule.dailyMinute ?? 0;
       var targetTime = DateTime(
@@ -207,60 +418,184 @@ class RoutineSchedulerService {
     }
   }
 
+  void _recordSeenEvent(String eventId) {
+    _seenEventIds.add(eventId);
+    _seenEventIdOrder.add(eventId);
+    if (_seenEventIdOrder.length > 200) {
+      final oldest = _seenEventIdOrder.removeAt(0);
+      _seenEventIds.remove(oldest);
+    }
+  }
+
+  /// Evaluates an incoming native or simulated [TriggerEvent] against all
+  /// enabled routines, applying filters, active windows, cooldowns, and queue policies.
+  /// Returns IDs of routines enqueued.
+  Future<List<String>> handleTriggerEvent(TriggerEvent event) async {
+    if (event.triggerType.isEmpty) return const [];
+    if (_seenEventIds.contains(event.eventId)) return const [];
+    _recordSeenEvent(event.eventId);
+
+    await _routineService.init();
+    final routines = _routineService.getAllRoutines();
+    final now = _now();
+    final registry = TriggerRegistry();
+    final queue = TaskQueueService();
+    final triggeredRoutineIds = <String>[];
+
+    for (final routine in routines) {
+      if (!routine.isEnabled) continue;
+
+      for (final trigger in routine.enabledTriggers) {
+        if (!registry.matches(trigger, event)) continue;
+        if (!trigger.isWithinActiveWindow(now)) continue;
+
+        final cooldownKey = '${routine.id}::${trigger.id}';
+        final lastFired = _lastTriggeredAt[cooldownKey];
+        if (trigger.cooldownSeconds > 0 && lastFired != null) {
+          if (now.difference(lastFired).inSeconds < trigger.cooldownSeconds) {
+            continue;
+          }
+        }
+
+        final routineBusy = queue.activeTask?.routineId == routine.id ||
+            queue.queuedTasks.any((q) => q.routineId == routine.id);
+
+        if (trigger.queuePolicy == TriggerQueuePolicy.skipIfQueuedOrRunning &&
+            routineBusy) {
+          continue;
+        }
+        if (trigger.queuePolicy == TriggerQueuePolicy.replacePending) {
+          queue.cancelQueuedTasksForRoutine(routine.id);
+        }
+
+        _lastTriggeredAt[cooldownKey] = now;
+        triggeredRoutineIds.add(routine.id);
+        unawaited(_enqueueRoutineNow(
+          routine,
+          isManual: false,
+          triggerType: event.triggerType,
+          triggerPayload: event.payload,
+          source: BuiltinTriggerTypes.isTimeTrigger(event.triggerType)
+              ? QueuedTaskSource.routineScheduled
+              : QueuedTaskSource.externalTrigger,
+        ));
+        break; // OR semantics: match at most once per routine per event
+      }
+    }
+
+    return triggeredRoutineIds;
+  }
+
   /// Enqueues execution of a routine onto [TaskQueueService] (called by AlarmManager,
-  /// manual run, Telegram, or future event triggers).
+  /// manual run, Telegram, or event triggers).
   Future<String> triggerRoutine(
     String routineId, {
     bool isManual = false,
     String? triggerType,
     Map<String, dynamic>? triggerPayload,
+    QueuedTaskSource? source,
     void Function(int position)? onQueued,
   }) async {
     await _routineService.init();
     final routine = _routineService.getRoutineById(routineId);
     if (routine == null) return 'Routine not found';
 
-    return await TaskQueueService().enqueue(
+    return await _enqueueRoutineNow(
+      routine,
+      isManual: isManual,
+      triggerType: triggerType,
+      triggerPayload: triggerPayload,
+      source: source,
+      onQueued: onQueued,
+    );
+  }
+
+  Future<String> _enqueueRoutineNow(
+    AutonomousRoutine routine, {
+    bool isManual = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
+    QueuedTaskSource? source,
+    void Function(int position)? onQueued,
+  }) {
+    final effectiveType = triggerType ?? (isManual ? 'manual' : 'timer');
+    final effectiveSource = source ??
+        (isManual
+            ? QueuedTaskSource.routineManual
+            : (!BuiltinTriggerTypes.isTimeTrigger(effectiveType) &&
+                    effectiveType != 'timer'
+                ? QueuedTaskSource.externalTrigger
+                : QueuedTaskSource.routineScheduled));
+
+    return TaskQueueService().enqueue(
       title: routine.name,
-      source: isManual
-          ? QueuedTaskSource.routineManual
-          : QueuedTaskSource.routineScheduled,
+      source: effectiveSource,
       routineId: routine.id,
-      triggerType: triggerType ?? (isManual ? 'manual' : 'timer'),
+      triggerType: effectiveType,
       triggerPayload: triggerPayload,
       onQueued: onQueued,
       onCancel: () {
         onCancelExecutionCallback?.call();
       },
-      execute: () => _executeQueuedRoutine(routine, isManual: isManual),
+      execute: () => _executeQueuedRoutine(
+        routine,
+        isManual: isManual,
+        triggerType: effectiveType,
+        triggerPayload: triggerPayload,
+      ),
     );
   }
 
   Future<String> _executeQueuedRoutine(
     AutonomousRoutine routine, {
     bool isManual = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
-    // 1. Idle Screen Gating right before taking screen focus for automated triggers
+    // 1. Active-user gating right before taking screen focus for automated triggers
     if (!isManual) {
       final userActive = await _screenService.isUserInteracting(windowMs: 30000);
       if (userActive) {
-        debugPrint(
-            'User actively using device. Postponing routine "${routine.name}" by 5 minutes');
-        await _routineService.recordRunResult(
-          routine.id,
-          status: 'postponed',
-          failureReason: 'Postponed due to active user interaction',
-        );
-        unawaited(TelegramService.notifyRoutineActivity(
-          routineName: routine.name,
-          event: 'postponed',
-          reason: 'User is actively interacting with the device',
-        ));
-        await _channel.invokeMethod('scheduleRoutineAlarm', {
-          'routineId': routine.id,
-          'delaySeconds': 300,
-        });
-        return 'Postponed';
+        switch (routine.activeUserPolicy) {
+          case RoutineActiveUserPolicy.postpone5m:
+            debugPrint(
+              'User actively using device. Postponing routine "${routine.name}" by 5 minutes',
+            );
+            await _routineService.recordRunResult(
+              routine.id,
+              status: 'postponed',
+              failureReason: 'Postponed due to active user interaction',
+            );
+            unawaited(TelegramService.notifyRoutineActivity(
+              routineName: routine.name,
+              event: 'postponed',
+              reason: 'User is actively interacting with the device',
+              triggerType: triggerType,
+              triggerPayload: triggerPayload,
+            ));
+            await _screenService.scheduleRoutineAlarm(
+              routineId: routine.id,
+              delaySeconds: 300,
+              triggerType: triggerType,
+              triggerPayloadJson:
+                  triggerPayload != null ? jsonEncode(triggerPayload) : null,
+            );
+            return 'Postponed';
+
+          case RoutineActiveUserPolicy.skip:
+            debugPrint(
+              'User actively using device. Skipping routine "${routine.name}" per activeUserPolicy',
+            );
+            await _routineService.recordRunResult(
+              routine.id,
+              status: 'skipped',
+              failureReason: 'Skipped due to active user interaction',
+            );
+            return 'Skipped (user active)';
+
+          case RoutineActiveUserPolicy.runImmediately:
+            break;
+        }
       }
     }
 
@@ -269,6 +604,8 @@ class RoutineSchedulerService {
         routineName: routine.name,
         event: 'triggered',
         goalPrompt: routine.goalPrompt,
+        triggerType: triggerType,
+        triggerPayload: triggerPayload,
       ));
     }
 
@@ -296,7 +633,14 @@ class RoutineSchedulerService {
 
       // 5. Run the actual loop via callback
       String result = 'Executed';
-      if (onExecuteRoutineCallback != null) {
+      if (onExecuteRoutineWithTriggerCallback != null) {
+        result = await onExecuteRoutineWithTriggerCallback!(
+          routine,
+          wasLockedInitially: wasLockedInitially,
+          triggerType: triggerType,
+          triggerPayload: triggerPayload,
+        );
+      } else if (onExecuteRoutineCallback != null) {
         result = await onExecuteRoutineCallback!(
           routine,
           wasLockedInitially: wasLockedInitially,
@@ -318,6 +662,8 @@ class RoutineSchedulerService {
           routineName: routine.name,
           event: isSuccess ? 'completed' : 'failed',
           result: result,
+          triggerType: triggerType,
+          triggerPayload: triggerPayload,
         ));
       }
 
@@ -334,6 +680,8 @@ class RoutineSchedulerService {
           routineName: routine.name,
           event: 'failed',
           reason: e.toString(),
+          triggerType: triggerType,
+          triggerPayload: triggerPayload,
         ));
       }
       return 'Error: $e';
@@ -360,8 +708,9 @@ class RoutineSchedulerService {
       _isRoutineRunning = false;
       _activeRunningRoutineId = null;
 
-      // 8. Reschedule next recurring interval
-      await scheduleRoutine(routine);
+      // 8. Reschedule next recurring interval & sync trigger index (reflecting auto-pause if any)
+      final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
+      await scheduleRoutine(latestRoutine);
     }
   }
 

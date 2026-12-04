@@ -239,6 +239,12 @@ class _EvaluationWorkbenchScreenState extends State<EvaluationWorkbenchScreen>
         }
       } else {
         await _skillService.saveSkill(candidate);
+        if (candidate.isEnabled) {
+          await _personaService.assignSkillToDefaultAndMatchingPersonas(
+            candidate.id,
+            category: candidate.category,
+          );
+        }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Saved skill "${candidate.name}"!')),
@@ -280,12 +286,18 @@ class _EvaluationWorkbenchScreenState extends State<EvaluationWorkbenchScreen>
       final created = await _skillService.promoteDraftAsNew(
         widget.candidateSkill!.id,
       );
-      if (created == null) {
-        await _skillService.saveSkill(
+      final savedSkill = created ??
           widget.candidateSkill!.copyWith(
             id: 'skill_${DateTime.now().millisecondsSinceEpoch}',
             clearDraftOfSkillId: true,
-          ),
+          );
+      if (created == null) {
+        await _skillService.saveSkill(savedSkill);
+      }
+      if (savedSkill.isEnabled) {
+        await _personaService.assignSkillToDefaultAndMatchingPersonas(
+          savedSkill.id,
+          category: savedSkill.category,
         );
       }
     } else {

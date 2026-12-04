@@ -20,6 +20,8 @@ import 'routine_service.dart';
 import 'screen_automation_service.dart';
 import 'task_history_logger.dart';
 import 'task_queue_service.dart';
+import 'trigger_registry.dart';
+import '../models/routine_trigger.dart';
 
 class TelegramService {
   static const int maxMessageChars = 4096;
@@ -1167,9 +1169,10 @@ class TelegramService {
           final last = r.lastRunStatus != null
               ? ' (Last: ${r.lastRunStatus})'
               : '';
+          final triggerSummary = TriggerRegistry().summarizeRoutineTriggers(r);
           buffer.writeln('• *${r.name}* [${r.id}]');
           buffer.writeln(
-              '  $status | Persona: ${r.personaId} | ${r.schedule.intervalMinutes}m$last');
+              '  $status | Persona: ${r.personaId} | $triggerSummary$last');
           keyboard.add([
             {'text': '▶ Run ${r.name}', 'callback_data': 'routine_run:${r.id}'},
             {
@@ -1807,6 +1810,26 @@ class TelegramService {
     }
   }
 
+  static String _triggerLabel(String? triggerType) {
+    switch (triggerType) {
+      case BuiltinTriggerTypes.newNotification:
+        return '🔔 Notification Trigger';
+      case BuiltinTriggerTypes.newSms:
+        return '💬 New SMS Trigger';
+      case BuiltinTriggerTypes.incomingCall:
+        return '📞 Incoming Call Trigger';
+      case BuiltinTriggerTypes.bootCompleted:
+        return '🔌 Boot Trigger';
+      case BuiltinTriggerTypes.timeDaily:
+      case BuiltinTriggerTypes.timeInterval:
+      case 'timer':
+      case null:
+        return '⏰ Scheduled Routine';
+      default:
+        return '⚡ Trigger ($triggerType)';
+    }
+  }
+
   /// Notify the user via Telegram about autonomous routine activities
   static Future<void> notifyRoutineActivity({
     required String routineName,
@@ -1814,6 +1837,8 @@ class TelegramService {
     String? goalPrompt,
     String? reason,
     String? result,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -1825,28 +1850,34 @@ class TelegramService {
         return;
       }
 
+      final label = _triggerLabel(triggerType);
+      final audit = TriggerRegistry.extractAuditFields(triggerType, triggerPayload);
+      final eventContext = (audit['sender']!.isNotEmpty || audit['snippet']!.isNotEmpty)
+          ? '\n🔎 Event: ${_truncate([audit['sender']!, audit['snippet']!].where((s) => s.isNotEmpty).join(' — '), 120)}'
+          : '';
+
       String message;
       switch (event) {
         case 'triggered':
-          message = '⏰ Scheduled Routine Triggered\n\n'
-              '📌 Routine: $routineName\n'
+          message = '$label Triggered\n\n'
+              '📌 Routine: $routineName$eventContext\n'
               '🎯 Goal: ${goalPrompt ?? "Autonomous routine"}\n'
               '⏳ Status: Executing in background...';
           break;
         case 'postponed':
-          message = '⏳ Scheduled Routine Postponed\n\n'
-              '📌 Routine: $routineName\n'
+          message = '⏳ $label Postponed\n\n'
+              '📌 Routine: $routineName$eventContext\n'
               '⚠️ Reason: ${reason ?? "User is actively using the screen."}\n'
               '🔁 Will retry in 5 minutes.';
           break;
         case 'completed':
-          message = '✅ Scheduled Routine Completed\n\n'
-              '📌 Routine: $routineName\n'
+          message = '✅ $label Completed\n\n'
+              '📌 Routine: $routineName$eventContext\n'
               '🏁 Result: ${result ?? "Done."}';
           break;
         case 'failed':
-          message = '❌ Scheduled Routine Failed\n\n'
-              '📌 Routine: $routineName\n'
+          message = '❌ $label Failed\n\n'
+              '📌 Routine: $routineName$eventContext\n'
               '⚠️ Details: ${reason ?? result ?? "Routine did not complete."}';
           break;
         default:

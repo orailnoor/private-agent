@@ -347,6 +347,7 @@ class TaskQueueService {
   /// preserving queued items so the queue automatically advances to the next task.
   TaskQueueCancelResult cancelCurrent() {
     final result = _cancelActiveOnly();
+    _emitSnapshot();
     _notifyStopObservers(clearQueue: false);
     return result;
   }
@@ -362,6 +363,21 @@ class TaskQueueService {
     }
     _emitSnapshot();
     return true;
+  }
+
+  /// Removes all pending queued items belonging to [routineId] without
+  /// interrupting the currently executing task (used by [TriggerQueuePolicy.replacePending]).
+  int cancelQueuedTasksForRoutine(String routineId) {
+    final toRemove = _queue.where((e) => e.info.routineId == routineId).toList();
+    if (toRemove.isEmpty) return 0;
+    _queue.removeWhere((e) => e.info.routineId == routineId);
+    for (final entry in toRemove) {
+      if (!entry.completer.isCompleted) {
+        entry.completer.complete('Replaced by newer trigger.');
+      }
+    }
+    _emitSnapshot();
+    return toRemove.length;
   }
 
   /// Cancels the active task AND flushes all waiting tasks from the queue.
@@ -391,17 +407,33 @@ class TaskQueueService {
       queuedTasks: List.unmodifiable(_queue.map((e) => e.info)),
     );
     snapshotNotifier.value = snapshot;
-    final label = snapshot.activeTask?.title;
-    final visible = snapshot.isBusy;
+    final shouldShowOverlay =
+        (!_activeCancelled && snapshot.activeTask != null) ||
+            snapshot.queuedCount > 0;
+    final overlayLabel =
+        (!_activeCancelled ? snapshot.activeTask?.title : null) ??
+            (_queue.isNotEmpty ? _queue.first.info.title : null);
+    _syncStopOverlayState(
+      visible: shouldShowOverlay,
+      label: shouldShowOverlay ? overlayLabel : null,
+      queuedCount: snapshot.queuedCount,
+    );
+  }
+
+  void _syncStopOverlayState({
+    required bool visible,
+    String? label,
+    required int queuedCount,
+  }) {
     final syncFn = _stopOverlaySyncForTest;
     if (syncFn != null) {
-      unawaited(syncFn(visible, label, snapshot.queuedCount));
+      unawaited(syncFn(visible, label, queuedCount));
     } else {
       unawaited(
         ScreenAutomationService().updateStopOverlayState(
           visible: visible,
           label: label,
-          queuedCount: snapshot.queuedCount,
+          queuedCount: queuedCount,
         ),
       );
     }

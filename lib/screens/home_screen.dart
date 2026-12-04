@@ -23,6 +23,7 @@ import '../services/custom_skill_service.dart';
 import '../services/routine_service.dart';
 import '../services/routine_ledger_service.dart';
 import '../services/routine_scheduler_service.dart';
+import '../services/trigger_registry.dart';
 import '../services/task_executor.dart';
 import '../services/task_queue_service.dart';
 import '../services/screen_automation_service.dart';
@@ -64,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _overlayHistoryTimer;
   int _chatRequestGeneration = 0;
   VoidCallback? _stopObserverDisposer;
+  BuildContext? _confirmationDialogContext;
   StreamSubscription<ChatMessage>? _telegramUiSub;
 
   @override
@@ -85,6 +87,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _stopObserverDisposer = TaskQueueService().addStopObserver((_) {
       _chatRequestGeneration++;
       _actionHandler.cancelTask(clearQueue: false);
+      final dlgCtx = _confirmationDialogContext;
+      if (dlgCtx != null && dlgCtx.mounted) {
+        _confirmationDialogContext = null;
+        Navigator.of(dlgCtx).maybePop(false);
+      }
       if (mounted && _isLoading) {
         setState(() {
           _isLoading = false;
@@ -355,7 +362,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _messages.add(
             ChatMessage(
               role: 'assistant',
-              content: 'Error: ${e.toString().replaceFirst('Exception: ', '')}',
+              content:
+                  'Error: ${e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '')}',
             ),
           );
         });
@@ -1445,6 +1453,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (activeRoutines.isEmpty) return const SizedBox.shrink();
 
         final first = activeRoutines.first;
+        final triggerHint = TriggerRegistry().summarizeRoutineTriggers(first);
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1461,7 +1470,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '${activeRoutines.length} Active Routine${activeRoutines.length > 1 ? "s" : ""}: ${first.name}',
+                  '${activeRoutines.length} Active Routine${activeRoutines.length > 1 ? "s" : ""}: ${first.name} ($triggerHint)',
                   style: const TextStyle(
                       fontSize: 12, fontWeight: FontWeight.w500),
                   overflow: TextOverflow.ellipsis,
@@ -1512,45 +1521,51 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<bool> _showConfirmationDialog(String prompt) async {
     if (!mounted) return false;
-    return await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.15),
-                  shape: BoxShape.circle,
+    try {
+      return await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (dialogContext) {
+              _confirmationDialogContext = dialogContext;
+              return AlertDialog(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                title: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withOpacity(0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.shield_rounded, color: Colors.amber, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    const Text('Confirmation Required', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ],
                 ),
-                child: const Icon(Icons.shield_rounded, color: Colors.amber, size: 22),
-              ),
-              const SizedBox(width: 12),
-              const Text('Confirmation Required', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ],
-          ),
-          content: Text(prompt, style: const TextStyle(fontSize: 14, height: 1.4)),
-          actionsPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel Task', style: TextStyle(color: Colors.redAccent)),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(context).primaryColor,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: const Text('Approve & Continue'),
-            ),
-          ],
-        );
-      },
-    ) ?? false;
+                content: Text(prompt, style: const TextStyle(fontSize: 14, height: 1.4)),
+                actionsPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('Cancel Task', style: TextStyle(color: Colors.redAccent)),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(dialogContext).primaryColor,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: const Text('Approve & Continue'),
+                  ),
+                ],
+              );
+            },
+          ) ??
+          false;
+    } finally {
+      _confirmationDialogContext = null;
+    }
   }
 
   Widget _buildModeButton(

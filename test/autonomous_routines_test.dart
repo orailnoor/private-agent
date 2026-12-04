@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/routine_ledger_entry.dart';
 import 'package:private_agent/services/routine_scheduler_service.dart';
+import 'package:private_agent/services/routine_service.dart';
 
 void main() {
   group('AutonomousRoutine & Schedule Models', () {
@@ -61,6 +62,30 @@ void main() {
       expect(schedule.isWithinActiveWindow(inside), isTrue);
       expect(schedule.isWithinActiveWindow(before), isFalse);
       expect(schedule.isWithinActiveWindow(after), isFalse);
+    });
+
+    test('RoutineService.recordRunResult treats postponed/skipped neutrally without tripping failure pause', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'neutral_test',
+            name: 'Neutral Status Routine',
+            description: 'Should stay enabled when postponed or skipped',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check',
+            successCriteria: 'Done',
+            guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 2),
+          ),
+        ],
+        skipDiskIo: true,
+      );
+
+      await RoutineService().recordRunResult('neutral_test', status: 'postponed');
+      await RoutineService().recordRunResult('neutral_test', status: 'skipped');
+      final routine = RoutineService().getRoutineById('neutral_test')!;
+      expect(routine.consecutiveFailures, 0);
+      expect(routine.isEnabled, isTrue);
+      expect(routine.lastRunStatus, 'skipped');
     });
 
     test('calculateNextTriggerDelaySeconds returns interval seconds when within window', () {

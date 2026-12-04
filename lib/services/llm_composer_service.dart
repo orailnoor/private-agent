@@ -116,6 +116,28 @@ class LlmComposerService {
     'star',
   };
 
+  static const int _composerMinMaxTokens = 8192;
+
+  Future<Map<String, dynamic>> _requestComposerJson({
+    required String systemPrompt,
+    required String prompt,
+    double temperature = 0.3,
+  }) {
+    return _aiService.sendStructuredJsonRequest(
+      systemPrompt: systemPrompt,
+      prompt: prompt,
+      minMaxTokens: _composerMinMaxTokens,
+      temperatureOverride: temperature,
+      parseRetries: 1,
+    );
+  }
+
+  static String _truncateText(String text, int maxChars) {
+    final trimmed = text.trim();
+    if (trimmed.length <= maxChars) return trimmed;
+    return '${trimmed.substring(0, maxChars)}...';
+  }
+
   Map<String, dynamic> _buildCatalogContext() {
     final skills = _skillService.getAllSkills(includeDisabled: true);
     final personas = _personaService.getAllPersonas();
@@ -126,14 +148,14 @@ class LlmComposerService {
                 'id': s.id,
                 'name': s.name,
                 'category': s.category,
-                'description': s.description,
+                'description': _truncateText(s.description, 180),
                 'trigger_keywords': s.triggerKeywords,
                 'parameters': s.parameters
                     .map((p) => {
                           'name': p.name,
                           'type': p.type,
                           'is_required': p.isRequired,
-                          'description': p.description,
+                          'description': _truncateText(p.description, 100),
                         })
                     .toList(),
               })
@@ -142,7 +164,7 @@ class LlmComposerService {
           .map((p) => {
                 'id': p.id,
                 'name': p.name,
-                'description': p.description,
+                'description': _truncateText(p.description, 180),
                 'assigned_skill_ids': p.assignedSkillIds,
               })
           .toList(),
@@ -167,11 +189,10 @@ Design a complete CustomSkill JSON payload. Check existing_skills carefully:
 - If part of the workflow matches an existing skill, reuse it via a step with "action_type_hint": "use_skill", "referenced_skill_id": "<existing_id>", and optional "parameter_mappings".
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _skillComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.35,
+      temperature: 0.35,
     );
 
     return parseSkillCompositionResponse(decoded);
@@ -204,11 +225,9 @@ ${jsonEncode(catalog)}
 Apply the requested refinement while preserving valid structure, parameters, canonical action_type_hint values, and sub-skill references.
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _skillComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.3,
     );
 
     return parseSkillCompositionResponse(
@@ -236,9 +255,20 @@ Apply the requested refinement while preserving valid structure, parameters, can
         : const <Map<String, dynamic>>[];
 
     final isAutoAudit = instruction == null || instruction.trim().isEmpty;
+    final existingHasConfirmation =
+        existingSkill.steps.any((s) => s.requiresConfirmation);
+    final userRequestedConfirmation = instruction != null &&
+        RegExp(
+          r'\b(confirm|confirmation|approve|approval|checkpoint|ask before)\b',
+          caseSensitive: false,
+        ).hasMatch(instruction);
+    final confirmationRule = (!existingHasConfirmation && !userRequestedConfirmation)
+        ? '\nCONFIRMATION RULE: The existing skill has "requires_confirmation": false on all steps and the user did NOT ask for confirmation checkpoints. Keep "requires_confirmation": false on every step.'
+        : '';
+
     final goalText = isAutoAudit
-        ? 'AUTO-AUDIT MODE: Analyze this skill for brittle steps, hardcoded values that should be parameters, weak trigger_keywords, missing confirmation checkpoints on risky/outgoing actions, or reusable existing sub-skills. Improve reliability and safety.'
-        : 'USER ENHANCEMENT GOAL: "${instruction.trim()}"';
+        ? 'AUTO-AUDIT MODE: Analyze this skill for brittle steps, hardcoded values that should be parameters, weak trigger_keywords, or reusable existing sub-skills. Improve reliability and clarity.$confirmationRule'
+        : 'USER ENHANCEMENT GOAL: "${instruction.trim()}"$confirmationRule';
 
     final prompt = '''
 EXISTING SKILL TO ENHANCE:
@@ -255,11 +285,9 @@ ${jsonEncode(catalog)}
 Return an improved version of this skill in the standard JSON response format, with a clear "rationale" explaining every improvement.
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _skillComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.3,
     );
 
     final draftId =
@@ -293,11 +321,10 @@ Design an AgentPersona JSON payload.
 - Only include "proposed_new_skills" if the persona clearly requires capabilities absent from existing_skills.
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _personaComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.35,
+      temperature: 0.35,
     );
 
     return parsePersonaCompositionResponse(decoded);
@@ -334,11 +361,9 @@ ${jsonEncode(catalog)}
 Apply the requested refinement cleanly and return the updated JSON response.
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _personaComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.3,
     );
 
     return parsePersonaCompositionResponse(
@@ -386,11 +411,9 @@ ${jsonEncode(catalog)}
 Return an improved version of this persona in the standard JSON response format with a clear "rationale".
 ''';
 
-    final decoded = await _aiService.sendStructuredJsonRequest(
+    final decoded = await _requestComposerJson(
       systemPrompt: _personaComposerSystemPrompt,
       prompt: prompt,
-      minMaxTokens: 4096,
-      temperatureOverride: 0.3,
     );
 
     final draftId =
@@ -694,13 +717,25 @@ Return an improved version of this persona in the standard JSON response format 
         final matchesGoal = lowerNames.any((name) => goal.contains(name));
 
         if (matchesTrace || matchesGoal) {
+          final rawTail =
+              trace.length > 4 ? trace.sublist(trace.length - 4) : trace;
+          final compactTail = rawTail.map((item) {
+            if (item is Map) {
+              return item.map(
+                (k, v) => MapEntry(
+                  k.toString(),
+                  v is String ? _truncateText(v, 240) : v,
+                ),
+              );
+            }
+            return _truncateText(item.toString(), 240);
+          }).toList();
+
           relevant.add({
-            'goal': entry['goal'],
+            'goal': _truncateText(entry['goal']?.toString() ?? '', 200),
             'status': entry['status'],
             'steps_taken': entry['steps_taken'],
-            'tail_trace': trace.length > 4
-                ? trace.sublist(trace.length - 4)
-                : trace,
+            'tail_trace': compactTail,
           });
         }
         if (relevant.length >= 3) break;
@@ -765,8 +800,9 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
 RULES:
 1. NEVER invent non-canonical action_type_hint values. Use ONLY: open_app, click_text, click_at, type_text, press_enter, scroll, swipe, press_back, press_home, wait, use_skill, custom.
 2. Reuse existing skills with "use_skill" + "referenced_skill_id" whenever a sub-task is already covered in existing_skills.
-3. Add "requires_confirmation": true on irreversible actions (sending messages, payments, purchases, deleting data, toggling critical settings).
+3. Keep "requires_confirmation": false by default on all steps; set "requires_confirmation": true ONLY when the user explicitly requests a confirmation checkpoint or an existing skill being enhanced already enables it.
 4. Parameterize user-specific inputs with {variable_name} placeholders matching declared parameters.
+5. Output ONE strictly valid JSON object only (no markdown fences, no commentary, no trailing commas or extra "}" braces). Always close "[" arrays before "}".
 ''';
 
   static const String _personaComposerSystemPrompt = '''
@@ -823,5 +859,6 @@ RULES:
 2. Only add entries to "proposed_new_skills" for essential capabilities that do NOT exist in existing_skills; include their IDs in "assigned_skill_ids".
 3. Keep temperature_override between 0.0 and 1.5 (lower e.g. 0.2-0.5 for precise/financial/operator tasks, 0.7-1.0 for general/creative tasks).
 4. Write crisp, enforceable safety and reasoning rules in system_prompt_modifier.
+5. Output ONE strictly valid JSON object only (no markdown fences, no commentary, no trailing commas or extra "}" braces). Always close "[" arrays before "}".
 ''';
 }

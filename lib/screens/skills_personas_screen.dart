@@ -9,6 +9,7 @@ import '../services/persona_memory_service.dart';
 import '../services/persona_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/routine_service.dart';
+import '../services/trigger_registry.dart';
 import '../widgets/ai_composer_sheet.dart';
 import 'evaluation_workbench_screen.dart';
 import 'persona_editor_screen.dart';
@@ -1534,16 +1535,31 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       ),
                       visualDensity: VisualDensity.compact,
                     ),
-                    Chip(
-                      avatar: const Icon(Icons.timer_outlined, size: 14),
-                      label: Text(
-                        routine.schedule.type == ScheduleType.interval
-                            ? 'Every ${routine.schedule.intervalMinutes}m'
-                            : 'Daily ${routine.schedule.dailyHour}:${routine.schedule.dailyMinute}',
-                        style: const TextStyle(fontSize: 11),
+                    if (routine.enabledTriggers.isEmpty)
+                      const Chip(
+                        avatar: Icon(Icons.touch_app_outlined, size: 14),
+                        label: Text('Manual only', style: TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                      )
+                    else
+                      ...routine.enabledTriggers.take(3).map(
+                        (trigger) => Chip(
+                          avatar: const Icon(Icons.bolt_rounded, size: 14),
+                          label: Text(
+                            TriggerRegistry().summarizeTrigger(trigger),
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ),
-                      visualDensity: VisualDensity.compact,
-                    ),
+                    if (routine.enabledTriggers.length > 3)
+                      Chip(
+                        label: Text(
+                          '+${routine.enabledTriggers.length - 3} more',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
                     if (routine.lastRunStatus != null)
                       Chip(
                         avatar: Icon(
