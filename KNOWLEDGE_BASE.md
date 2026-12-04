@@ -1,73 +1,77 @@
 # PrivateAgent Knowledge Base
 
-Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the single source of truth for the project's architecture, codebase structure, automation engine, and deployment workflows.
+Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the single source of truth for the project's architecture, codebase structure, automation engine, native Android bridges, and release workflows.
 
 ---
 
 ## 📚 Knowledge Base Index
 
-1. **[Master Architecture & Codebase Guide](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/KNOWLEDGE_BASE.md)**
+1. **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)**
    - System Overview & Core Philosophy
-   - Complete File-by-File Inventory (`lib/`, `android/`, `local_plugins/`)
-   - Core Subsystems (Accessibility, LLM Action Grammar, Skill Memory, Recovery Engine)
-   - Storage Locations & File Formats
-2. **[CI/CD & APK Release Guide](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/CI_CD_RELEASE_GUIDE.md)**
-   - GitHub Workflow Analysis (`.github/workflows/android-release.yml`)
-   - Why GitHub Releases are currently missing & how to fix it
-   - Fork Configuration Guide for `nozelrosario/private-ai-agent`
-   - Release creation process (`git tag` & `workflow_dispatch`)
-   - APK signing details (Debug vs Custom Keystore)
-3. **[Architecture & Workflow Diagrams](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/ARCHITECTURE_DIAGRAMS.md)**
-   - High-Level Architecture Diagram
-   - Perception-Cognition-Action Feedback Loop
-   - Telegram Remote Access Workflow
-   - Autonomous Routine Background Execution & Screen Lifecycle
-   - CI/CD Build and Release Pipeline Diagram
-4. **[Autonomous Routines Plan & Specification](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/AUTONOMOUS_ROUTINES_PLAN.md)**
-   - Autonomous AI Loops, Goals & Success Criteria
-   - Anti-looping Ledger Deduplication Architecture
-   - Android Native Background Alarm Scheduling & Lifecycle
+   - Complete File-by-File Inventory (`lib/`, `android/`, `local_plugins/`, `test/`)
+   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines, FIFO Queue & Floating Stop Pill, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
+   - Native `MethodChannel` & `EventChannel` Reference
+   - On-Device Storage Locations & File Formats
+2. **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)**
+   - High-Level System Architecture
+   - Autonomous Perception-Cognition-Action Feedback Loop
+   - Unified Telegram Ecosystem, Auto-Persona & Media Sharing Workflow
+   - Scalable Multi-Trigger Routine & Lockscreen Lifecycle
+   - 3-Tier Persona Memory Retrieval, Reflection & Condensation Pipeline
+   - LLM Skill/Persona Composer, Draft Lifecycle & Evaluation Workbench
+   - Unified FIFO Queue & Multi-Surface Stop Flow
+   - Dual-Channel CI/CD Build & Signing Pipeline
+3. **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)**
+   - Dual-Channel Product Flavors (`stable` vs `beta`) & Side-by-Side Coexistence
+   - Automatic & Manual (`workflow_dispatch`) Build Triggers
+   - Persistent Release Keystore Signing (`KEYSTORE_BASE64`, `apksigner` verification, `android/key.properties`)
+   - End-User Upgrade Rules (Split-ABI vs Universal `versionCode`)
+4. **Feature Design & Architecture Specifications**
+   - [Autonomous Routines & Background Scheduler (#1)](docs/AUTONOMOUS_ROUTINES_PLAN.md)
+   - [3-Tier Persona Memory & State Replication (#11)](docs/PERSONA_MEMORY_PLAN.md)
+   - [Unified Auto-Persona Routing & Telegram Ecosystem (#6)](docs/TELEGRAM_ECOSYSTEM_PLAN.md)
+   - [Task Cancellation & Serialized FIFO Queue (#10)](docs/ISSUE_10_STOP_AND_QUEUE_PLAN.md)
+   - [Scalable Event-Driven & Multi-Trigger Routine System (#14)](docs/ISSUE_14_SCALABLE_TRIGGERS_PLAN.md)
 
 ---
 
 ## ⚡ Quick Architecture Overview
 
 ```
- ┌───────────────────────────┐      ┌───────────────────────────┐
- │       User Command        │      │   MacroAlarmScheduler     │
- │ (Chat / Voice / Telegram) │      │ (Exact Alarms / WakeLock) │
- └─────────────┬─────────────┘      └─────────────┬─────────────┘
-               │                                  │
-               ▼                                  ▼
- ┌───────────────────────────┐      ┌───────────────────────────┐
- │       Skill Memory        │      │   RoutineLedgerService    │
- │   (Jaccard Fast-Replay)   │      │ (Anti-looping Hash Ledger)│
- └─────────────┬─────────────┘      └─────────────┬─────────────┘
-               ▲                                  ▲
-               │                                  │
-               ▼                                  ▼
- ┌──────────────────────────────────────────────────────────────┐
- │                         TaskExecutor                         │
- │      (Dual-Stage Loop: Action Dispatch + LLM Evaluator)      │
- └──────────────────────────────┬───────────────────────────────┘
-                                │
-          ┌─────────────────────┴─────────────────────┐
-          ▼                                           ▼
-┌─────────────────────────┐               ┌─────────────────────────┐
-│ Screen Perception Layer │               │       LLM Reasoner      │
-│ - AccessibilityNodeTree │               │ - OpenAI / DeepSeek     │
-│ - Bounds & Coordinates  │               │ - NVIDIA NIM / GLM-5.2  │
-│ - Screen Compressor     │               │ - Local Ollama          │
-└────────────┬────────────┘               └────────────┬────────────┘
-             │                                         │
-             └────────────────────┬────────────────────┘
-                                  ▼
-                    ┌───────────────────────────┐
-                    │     Execution Engine      │
-                    │ - Accessibility Gestures  │
-                    │ - RecoveryEngine Diagnoser│
-                    │ - Shizuku ADB Shell       │
-                    └───────────────────────────┘
+ ┌──────────────────────────┐    ┌──────────────────────────┐    ┌──────────────────────────┐
+ │  App UI / Voice / Overlay│    │ 24/7 Telegram Poller     │    │ Native Event Listeners & │
+ │  (HomeScreen / Overlay)  │    │ (MacroForegroundService) │    │ Exact Alarms (Kotlin)    │
+ └────────────┬─────────────┘    └────────────┬─────────────┘    └────────────┬─────────────┘
+              │                               │                               │
+              │                               ▼                               ▼
+              │                  ┌─────────────────────────────────────────────────────────┐
+              │                  │ AgentEngineManager (Persistent Cached FlutterEngine)    │
+              │                  │ + AgentRuntimeService + TriggerRegistry + RoutineSched. │
+              │                  └────────────────────────┬────────────────────────────────┘
+              │                                           │
+              ▼                                           ▼
+ ┌──────────────────────────┐               ┌──────────────────────────────────────────────┐
+ │ PersonaRouterService     │──────────────▶│ TaskQueueService (Global FIFO + Jitter)      │
+ │ (Auto / Pin / @Override) │               │ + Multi-Surface Stop (Pill / Notif / /stop)  │
+ └──────────────────────────┘               └─────────────────────┬────────────────────────┘
+                                                                  │
+                    ┌─────────────────────────────────────────────┼───────────────────────┐
+                    ▼                                             ▼                       ▼
+     ┌────────────────────────────┐               ┌──────────────────────────┐   ┌────────────────┐
+     │ SkillMemory & SkillRouter  │               │      TaskExecutor        │   │ PersonaMemory  │
+     │ (Jaccard Replay & Recipes) │◀─────────────▶│ (Loop + Success Eval +   │◀─▶│ (3-Tier Facts, │
+     └────────────────────────────┘               │  Anti-Loop Run Ledger)   │   │  Contacts/Logs)│
+                                                  └─────────────┬────────────┘   └────────────────┘
+                                                                │
+                              ┌─────────────────────────────────┴─────────────────────────┐
+                              ▼                                                           ▼
+                ┌───────────────────────────┐                               ┌───────────────────────────┐
+                │ Screen Perception & AI    │                               │ Native Execution Engine   │
+                │ - AccessibilityNodeTree   │                               │ - Accessibility Gestures  │
+                │ - Screen Compressor       │                               │ - Floating Stop Pill      │
+                │ - AiService (JSON Repair) │                               │ - Keep-Awake & Relock     │
+                │ - RecoveryEngine          │                               │ - Shizuku / OS Intents    │
+                └───────────────────────────┘                               └───────────────────────────┘
 ```
 
 ---
@@ -77,45 +81,73 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
 ```
 private-ai-agent/
 ├── .github/workflows/
-│   └── android-release.yml      # GitHub Actions CI build & release workflow
+│   └── android-release.yml                  # Dual-channel (beta/stable) build, test, sign & release CI
 ├── android/
-│   ├── app/src/main/
-│   │   ├── AndroidManifest.xml  # Android permissions & service declarations
-│   │   ├── kotlin/.../
-│   │   │   ├── AgentAccessibilityService.kt  # Native UI tree parser & gesture dispatcher
-│   │   │   └── MainActivity.kt               # Flutter engine channel registry
-│   │   └── res/xml/
-│   │       └── accessibility_service_config.xml
-│   └── app/build.gradle.kts     # Android build configuration (Java 17, minSdk 26)
+│   └── app/
+│       ├── build.gradle.kts                 # Flavors (stable/beta), persistent release signing, minSdk 26
+│       └── src/
+│           ├── beta/res/mipmap-*/           # Beta channel launcher icons ("BETA" badge)
+│           └── main/
+│               ├── AndroidManifest.xml      # Permissions, receivers, NotificationListener, FGS, Accessibility
+│               ├── kotlin/com/orailnoor/privateagent/
+│               │   ├── AgentAccessibilityService.kt       # UI tree dump, gestures, keep-awake & Stop pill
+│               │   ├── AgentEngineManager.kt              # Single persistent cached FlutterEngine + BAL launch
+│               │   ├── AgentNotificationListenerService.kt# Native new_notification listener + 2s dedupe
+│               │   ├── BootReceiver.kt                    # Boot/update service restore + boot_completed triggers
+│               │   ├── CallTriggerReceiver.kt             # PHONE_STATE ringing / missed_call coalescing receiver
+│               │   ├── MacroAlarmScheduler.kt             # AlarmManager exact/inexact scheduler with jitter
+│               │   ├── MacroForegroundService.kt          # 24/7 Telegram poller, WakeLocks, dual channels
+│               │   ├── MacroWakeReceiver.kt               # Alarm/event wakeups, user gating & stop intents
+│               │   ├── MainActivity.kt                    # MethodChannel/EventChannel bridge, ACK queues, MediaStore
+│               │   ├── SmsTriggerReceiver.kt              # Multi-part SMS PDU receiver + Contact lookup
+│               │   ├── TriggerIndexPrefs.kt               # Native pre-filter cache of active routine triggers
+│               │   └── Test.kt                            # Accessibility IME action probe
+│               └── res/xml/accessibility_service_config.xml
 ├── docs/
-│   ├── KNOWLEDGE_BASE.md        # Deep-dive architecture and file documentation
-│   ├── CI_CD_RELEASE_GUIDE.md   # GitHub Actions release setup for forked repo
-│   └── ARCHITECTURE_DIAGRAMS.md # Mermaid architecture & flow diagrams
+│   ├── KNOWLEDGE_BASE.md                    # Deep-dive technical manual & API reference
+│   ├── ARCHITECTURE_DIAGRAMS.md             # Mermaid architecture & sequence diagrams
+│   ├── CI_CD_RELEASE_GUIDE.md               # Release channels, keystore signing & upgrade guide
+│   ├── AUTONOMOUS_ROUTINES_PLAN.md          # Issue #1 specification
+│   ├── PERSONA_MEMORY_PLAN.md               # Issue #11 specification
+│   ├── TELEGRAM_ECOSYSTEM_PLAN.md           # Issue #6 specification
+│   ├── ISSUE_10_STOP_AND_QUEUE_PLAN.md      # Issue #10 specification
+│   └── ISSUE_14_SCALABLE_TRIGGERS_PLAN.md   # Issue #14 specification
 ├── lib/
-│   ├── main.dart                # Application entrypoint & theme management
-│   ├── overlay_main.dart        # Floating background overlay window isolate
+│   ├── main.dart                            # App & overlay entrypoints, theme & AgentRuntimeService boot
+│   ├── overlay_main.dart                    # Floating overlay isolate UI & task runner
 │   ├── config/
-│   │   └── feature_flags.dart   # Feature toggles (floating overlay switch)
-│   ├── models/                  # Data classes (AgentAction, ChatMessage, SavedSkill)
-│   ├── screens/                 # UI screens (Home, Onboarding, Settings, History)
-│   ├── services/                # Automation, AI, Voice, Telegram, Shizuku, Logging
-│   └── widgets/                 # Reusable UI components (MessageBubble)
-├── local_plugins/               # Vendored plugins (flutter_overlay_window)
-└── pubspec.yaml                 # Dependencies and asset declarations
+│   │   ├── feature_flags.dart               # Compile-time toggles (floatingOverlayEnabled)
+│   │   └── flavor_config.dart               # Runtime stable/beta package & label resolution
+│   ├── models/                              # 10 data models (Actions, Personas, Skills, Memory, Triggers, Bundles)
+│   ├── screens/                             # 11 UI screens (Home, Onboarding, Settings, Hub, Studios, Workbench, etc.)
+│   ├── services/                            # 28 services (AI, Runtime, Queue, Routers, Memory, Triggers, Telegram, etc.)
+│   ├── utils/
+│   │   └── json_helpers.dart                # Defensive type coercion for LLM/persisted JSON
+│   └── widgets/
+│       ├── ai_composer_sheet.dart           # Conversational LLM Skill/Persona Composer modal
+│       └── message_bubble.dart              # Markdown chat bubbles with persona badge & action chips
+├── local_plugins/                           # Vendored flutter_overlay_window & agent_native scaffold
+├── test/                                    # 8 unit & widget test suites (94 tests)
+└── pubspec.yaml                             # App version (1.0.7+2032), Dart SDK ^3.10.3 & dependencies
 ```
 
 ---
 
 ## 🚀 Quick Release Cheatsheet
 
-To generate a new release APK once your fork's CI/CD is configured:
+### Beta Pre-release (Automatic on `develop`)
+Push or merge to `develop` to trigger `.github/workflows/android-release.yml` automatically:
+- Builds the `beta` flavor (`com.orailnoor.privateagent.beta` / **PrivateAgent Beta**)
+- Tags & publishes a GitHub Pre-release (`v<base>-beta.<run_number>`) with signed universal + split-ABI APKs and `SHA256SUMS.txt`.
+
+### Stable Production Release (Tag on `main`)
 ```bash
-# 1. Update version in pubspec.yaml (e.g. 1.0.3+2022)
-git commit -am "chore: bump version to v1.0.3"
+# 1. Update version in pubspec.yaml (e.g. 1.0.8+2033)
+git commit -am "chore: bump version to v1.0.8"
 git push origin main
 
 # 2. Push release tag
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.0.8
+git push origin v1.0.8
 ```
-*Artifacts (`app-universal-release.apk`, split ABIs, and SHA256 checksums) will be automatically compiled and attached to your GitHub Releases page.*
+*Signs and publishes `app-stable-universal-release.apk`, split-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`), and `SHA256SUMS.txt` after running `flutter test` and verifying all APK signing certificates with `apksigner`.*

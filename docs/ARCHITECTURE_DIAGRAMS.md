@@ -1,6 +1,6 @@
 # Architecture & Workflow Diagrams
 
-This document contains visual diagrams mapping out the key processes, architecture, and data flows within PrivateAgent.
+This document maps out the key subsystems, execution lifecycles, and pipelines inside **PrivateAgent** using Mermaid diagrams.
 
 ---
 
@@ -8,48 +8,75 @@ This document contains visual diagrams mapping out the key processes, architectu
 
 ```mermaid
 graph TB
-    subgraph Client_Inputs [User Input Channels]
-        Voice[Voice Recognition STT]
-        ChatUI[Flutter Chat Interface]
-        Telegram[Telegram Bot Polling]
+    subgraph Client_Inputs["Input & Event Channels"]
+        Voice["Voice Recognition (STT)"]
+        ChatUI["Flutter HomeScreen & OverlayApp"]
+        TGPoller["MacroForegroundService (24/7 Telegram Poller)"]
+        NativeTriggers["Native Receivers & Listeners (Notif / SMS / Call / Boot / Alarm)"]
     end
 
-    subgraph Flutter_Framework [Flutter App Core - lib/]
-        HomeScreen[HomeScreen / Mode Switcher]
-        ActionHandler[ActionHandler]
-        TaskExecutor[TaskExecutor Engine]
-        SkillMemory[SkillMemoryService]
-        Recovery[RecoveryEngine]
-        AiService[AiService]
+    subgraph Runtime_Core["Headless Persistent Engine & Routing"]
+        EngineMgr["AgentEngineManager (Shared Cached FlutterEngine)"]
+        RuntimeSvc["AgentRuntimeService"]
+        PersonaRouter["PersonaRouterService (Auto / Pin / @Override)"]
+        TriggerReg["TriggerRegistry & RoutineSchedulerService"]
+        TaskQueue["TaskQueueService (Global FIFO + Startup Jitter)"]
     end
 
-    subgraph Native_Android [Android Native Layer - android/]
-        Bridge[MainActivity MethodChannel Bridge]
-        AccessService[AgentAccessibilityService.kt]
-        ShizukuService[Shizuku / ADB API]
-        SystemIntents[Android System Intents: Dialer, SMS, Alarms, Apps]
+    subgraph Flutter_Execution["Automation, Memory & Authoring (lib/)"]
+        ActionHandler["ActionHandler"]
+        TaskExecutor["TaskExecutor Loop + LLM Evaluator"]
+        SkillMemory["SkillMemoryService (Jaccard Replay)"]
+        SkillRouter["SkillRouterService (Scoped CustomSkills)"]
+        PersonaMemory["PersonaMemoryService (3-Tier Memory)"]
+        Ledger["RoutineLedgerService (FNV-1a Dedupe)"]
+        Recovery["RecoveryEngine"]
+        AiService["AiService (JSON Repair & Retries)"]
+        Composer["LlmComposerService + EvaluationService + TransferBundleService"]
     end
 
-    subgraph Cloud_AI [AI Model Providers]
-        DeepSeek[DeepSeek API]
-        Nvidia[NVIDIA NIM Catalog]
-        Groq[Groq / Llama 3.3]
-        LocalLLM[Ollama / Local LM Studio]
+    subgraph Native_Android["Android Native Layer (android/)"]
+        Bridge["MainActivity MethodChannel / EventChannel + ACK Queues"]
+        TriggerPrefs["TriggerIndexPrefs Pre-Filter"]
+        AccessService["AgentAccessibilityService.kt (UI Tree, Gestures, Keep-Awake, Stop Pill)"]
+        ShizukuService["ShizukuService / ADB Shell"]
+        SystemIntents["OS Intents & MediaStore (Dialer, SMS, Alarms, Media)"]
     end
 
-    Client_Inputs --> HomeScreen
-    HomeScreen --> ActionHandler
+    subgraph Cloud_AI["OpenAI-Compatible LLM Providers"]
+        NVIDIA["NVIDIA NIM Free Catalog"]
+        DeepSeek["DeepSeek API"]
+        Groq["Groq"]
+        LocalLLM["Ollama / LM Studio / OpenRouter / Custom"]
+    end
+
+    Voice --> ChatUI
+    ChatUI --> PersonaRouter
+    TGPoller --> EngineMgr
+    NativeTriggers --> TriggerPrefs --> EngineMgr
+    EngineMgr --> RuntimeSvc
+    RuntimeSvc --> PersonaRouter
+    RuntimeSvc --> TriggerReg
+
+    PersonaRouter --> TaskQueue
+    TriggerReg --> TaskQueue
+    TaskQueue --> ActionHandler
     ActionHandler --> TaskExecutor
+
     TaskExecutor <--> SkillMemory
+    TaskExecutor <--> SkillRouter
+    TaskExecutor <--> PersonaMemory
+    TaskExecutor <--> Ledger
     TaskExecutor <--> Recovery
     TaskExecutor <--> AiService
+    Composer <--> AiService
     AiService <--> Cloud_AI
 
     TaskExecutor --> Bridge
     ActionHandler --> SystemIntents
     Bridge <--> AccessService
     TaskExecutor <--> ShizukuService
-    AccessService --> AndroidOS[Android OS UI & Target Applications]
+    AccessService --> AndroidOS["Android OS UI & Target Apps"]
 ```
 
 ---
@@ -60,168 +87,203 @@ graph TB
 sequenceDiagram
     autonumber
     actor User
-    participant App as Flutter (TaskExecutor)
+    participant Router as PersonaRouterService
+    participant Queue as TaskQueueService
+    participant TE as TaskExecutor
+    participant Mem as PersonaMemoryService
     participant Nat as AgentAccessibilityService
-    participant LLM as AI Provider (DeepSeek / NVIDIA)
-    participant Screen as Android Device UI
+    participant LLM as AI Provider (AiService)
 
-    User->>App: "Open Settings and turn on WiFi"
-    App->>App: Check Skill Memory (Jaccard Similarity)
-    alt Memory Match Found (Reliable Skill)
-        App->>Nat: Replay recorded ActionSteps
-        Nat->>Screen: Dispatch gestures / clicks
-    else Autonomous LLM Reasoning
-        loop Until is_complete == true (up to Max Steps)
-            App->>Nat: dumpScreen()
-            Nat->>Screen: Traverse AccessibilityNodeInfo Hierarchy
-            Screen-->>Nat: Raw Node Tree (Bounds, Text, Types)
-            Nat-->>App: Filtered Node Map with Screen Coordinates
-            App->>App: Compress screen & tag interactive elements
-            App->>LLM: Send Screen Dump + Task Context
-            LLM-->>App: JSON {"action": "click_text", "params": {"text": "Network & internet"}}
-            App->>App: Loop & Duplicate Detection
-            alt Action Execution
-                App->>Nat: clickByText() or clickAt(x, y)
-                Nat->>Screen: Dispatch Accessibility Action / GestureDescription
-            else Action Failure
-                App->>App: RecoveryEngine.diagnose() (Scroll / Dismiss Keyboard / Wait)
+    User->>Router: "Send WhatsApp to Alice confirming 4 PM"
+    Router-->>Queue: Resolved Persona (Messaging Agent) + enqueue(FIFO)
+    Queue->>Queue: Wait cancellable random jitter (500-2500ms)
+    Queue->>Nat: Show edge-docked Stop Pill & Keep-Awake 1x1 overlay
+    Queue->>TE: executeTask(goal, overridePersona)
+
+    TE->>TE: Check SkillMemoryService (Jaccard > 0.6 & reliable)
+    alt Reliable Skill Memory Match
+        TE->>Nat: Replay recorded ActionSteps
+    else Scoped Skill Recipe / Autonomous LLM Loop
+        TE->>LLM: SkillRouterService.routeTaskWithSkills(scopedSkills)
+        loop Until is_complete == true (up to maxSteps, race with Stop)
+            TE->>Nat: dumpScreen() (filters ownPackageName & Stop pill)
+            Nat-->>TE: Compressed UI tree + center(x,y)
+            TE->>Mem: buildPromptContext(persona, goal, screenContent)
+            Mem-->>TE: Bounded Facts + Matched Contact Profiles + Episodes
+            TE->>LLM: sendTaskMessage(system + screen + recipe + memory)
+            LLM-->>TE: Extracted/Repaired JSON {"action": ..., "final_response": ...}
+            alt Step requires_confirmation
+                TE->>User: Prompt Approval (UI Dialog or Telegram Inline Keyboard)
+                User-->>TE: Approved
             end
-            App->>App: Adaptive Delay (1.0s - 3.0s)
+            alt Action Execution
+                TE->>Nat: clickByText / clickAt / typeText / swipe
+            else Action Failure
+                TE->>TE: RecoveryEngine.diagnose() (wait / dismiss keyboard / scroll)
+            end
+            TE->>TE: Cancellable adaptive delay (1.0s - 3.0s)
         end
-        App->>App: Save ActionSteps to SkillMemoryService
-        App->>User: Notify "Task Completed"
+        TE->>TE: Save SkillMemory & TaskHistoryLogger trace
+        TE-->>Mem: Async non-blocking recordExecution() reflection
     end
+    Queue->>Nat: Hide Stop Pill & release Keep-Awake
+    TE->>User: Return final_response / result
 ```
 
 ---
 
-## 3. Telegram Remote Control Architecture
+## 3. Unified Telegram Ecosystem, Auto-Persona & Media Sharing
 
 ```mermaid
 flowchart TD
-    subgraph Telegram_Cloud [Telegram Cloud]
-        UserTG([User on Telegram App])
-        TGApi[Telegram Bot API: getUpdates / sendMessage]
-    end
+    UserTG(["User on Telegram App"]) -->|"Text / Slash Cmd / Inline Button Tap"| TGApi["Telegram Bot API (getUpdates: message + callback_query)"]
+    TGApi -->|"Native 24/7 Poll"| FGS["MacroForegroundService.kt"]
 
-    subgraph Device_Background [PrivateAgent Device Process]
-        Poller[TelegramService: Long-Polling Loop]
-        MsgParser[Action Parser]
-        Exec[TaskExecutor / ActionHandler]
-        Feedback[Send Progress Updates]
-    end
+    FGS -->|"Stop cmd (/stop, stop, /stop all)"| FastStop["Immediate Native/Dart Stop Dispatch"]
+    FGS -->|"Message / Callback"| Engine["AgentEngineManager -> TelegramService"]
 
-    UserTG -->|Sends message| TGApi
-    TGApi -->|Poll HTTP response| Poller
-    Poller -->|Raw Text| MsgParser
-    MsgParser -->|Structured Command| Exec
-    Exec -->|Live status update| Feedback
-    Feedback -->|POST /sendMessage| TGApi
-    TGApi -->|Push message| UserTG
-    Exec -->|Final Result| Feedback
+    Engine -->|"Slash Command (/personas, /skills, /routines, /queue, /screenshot, /status, /history)"| CmdHandler["Telegram Ecosystem Command Handler"]
+    Engine -->|"Natural Language Request"| Router["PersonaRouterService"]
+
+    Router -->|"@Persona or Pinned Mode"| SkipConfirm["Proceed Directly"]
+    Router -->|"Auto-Selected Non-Trivial Persona"| InlineKB["Send Inline Keyboard (Use Persona / Alternatives / Cancel)"]
+    InlineKB -->|"2-min Timer (Cancel or Auto-Proceed)"| SkipConfirm
+
+    SkipConfirm -->|"intent == routine"| RoutineExec["RoutineSchedulerService.triggerRoutine / toggle"]
+    SkipConfirm -->|"intent == take_screenshot / send_media"| MediaExec["Accessibility Screenshot / Android MediaStore Query"]
+    SkipConfirm -->|"intent == skill_or_task / direct_action"| ActionExec["ActionHandler -> TaskQueueService -> TaskExecutor"]
+    SkipConfirm -->|"intent == chat"| ChatReply["AiService (Isolated _telegramConversationHistory + PersonaMemory)"]
+
+    ActionExec -->|"requires_confirmation"| ConfirmKB["Inline Keyboard (Approve / Reject)"]
+    ActionExec -->|"Attach Screenshot Toggle / final_response"| Outbound
+    MediaExec -->|"<= 50MB Check"| Outbound["Chunked sendMessage (4096 chars) + Multipart sendPhoto/sendVideo/sendDocument"]
+    CmdHandler --> Outbound
+    ChatReply --> Outbound
+    Outbound --> TGApi --> UserTG
 ```
 
 ---
 
-## 4. Autonomous Routine Background Execution & Screen Lifecycle
+## 4. Scalable Multi-Trigger Routine & Screen Lifecycle
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant AM as Android AlarmManager
-    participant MWR as MacroWakeReceiver
-    participant MFS as MacroForegroundService
-    participant AAS as AgentAccessibilityService
+    participant Sources as Android Triggers (AlarmManager / NotificationListener / SMS / Call / Boot)
+    participant Index as TriggerIndexPrefs
+    participant Bridge as MainActivity / AgentEngineManager
+    participant Sched as RoutineSchedulerService & TriggerRegistry
+    participant Queue as TaskQueueService
     participant TE as TaskExecutor
-    participant RLS as RoutineLedgerService
-    participant LLM as LLM Provider
-    participant App as Target App (e.g. WhatsApp)
+    participant Ledger as RoutineLedgerService
+    participant Mem as PersonaMemoryService
 
-    AM->>MWR: Trigger Exact Alarm (Routine Schedule)
-    MWR->>AAS: isUserActivelyInteracting(30s)?
-    alt User is touching screen
-        MWR->>AM: Postpone by 5 minutes
-        MWR-->>MWR: Exit (Do not interrupt user)
-    else Screen is idle or locked
-        MWR->>MWR: Acquire WakeLock
-        MWR->>MFS: Start Foreground Service + Ongoing Notification
-        MWR->>TE: executeAutonomousRoutine(routine)
-        
-        opt Screen was locked
-            TE->>AAS: Wake display & Replay unlockSkill
-            TE->>AAS: Verify Keyguard is unlocked
-        end
-
-        loop Action Loop (bounded by maxSteps & timeout)
-            TE->>AAS: dumpScreen()
-            AAS-->>TE: Accessibility Tree & Coordinates
-            
-            opt Step > 0
-                TE->>LLM: Evaluate Screen against SuccessCriteria
-                LLM-->>TE: criteria_met?
-                opt Criteria Met
-                    TE-->>TE: Break loop (Success)
-                end
+    Sources->>Index: Event arrives (e.g., WhatsApp notification or Missed Call)
+    alt No enabled routine subscribes to type/package
+        Index-->>Sources: Drop natively (Zero Flutter wakeup)
+    else Subscribed trigger match
+        Index->>Bridge: Persist to ACK queue + Ensure headless FlutterEngine
+        Bridge->>Sched: onTriggerEvent / onRoutineTriggered
+        Sched->>Sched: Match filters, active window, cooldown & TriggerQueuePolicy
+        Sched->>Queue: Enqueue (externalTrigger / routineScheduled) + jitter
+        Queue->>Sched: Check isUserInteracting(30s) & activeUserPolicy
+        alt User is touching screen
+            alt postpone5m
+                Sched->>Sources: Reschedule 5m alarm preserving triggerPayload
+            else skip
+                Sched-->>Sched: Log 'skipped' (neutral to failure counter)
             end
-
-            TE->>RLS: Fetch recent processed message hashes
-            RLS-->>TE: Deduplication Context
-            TE->>LLM: Decide next action (click/type/scroll)
-            LLM-->>TE: Action JSON (e.g. type_text)
-
-            opt Supervised Mode
-                TE->>MWR: Request user confirmation (Notification / Telegram)
-                MWR-->>TE: Approved
+        else Ready to execute (or runImmediately)
+            Sched->>Bridge: Wake screen, fullScreenIntent & MacroForegroundService execution mode
+            Sched->>TE: executeAutonomousRoutine(routine, triggerType, triggerPayload)
+            opt Screen was locked initially
+                TE->>Bridge: Uncover lockscreen (setShowWhenLocked=false), dismissKeyguard / unlockSkill
             end
-
-            TE->>AAS: Dispatch action
-            AAS->>App: Inject gesture / text
-            
-            opt Sent outgoing message
-                TE->>RLS: Record entry (sender, snippet hash, reply)
+            TE->>TE: Interpolate {{trigger.*}} + inject TRIGGER EVENT context
+            loop Action Loop (bounded by maxSteps & maxDuration)
+                TE->>Bridge: dumpScreen()
+                TE->>Mem: Screen-aware dynamic memory lookup
+                TE->>Ledger: Check recent FNV-1a hashes (prevent duplicate replies)
+                TE->>TE: Execute action + LLM Success Criteria Evaluator
             end
+            TE->>Mem: Async recordExecution() + condensation check
+            opt Screen was locked initially & !Queue.hasQueuedTasks
+                TE->>Bridge: pressHome() + lockScreen()
+            end
+            Sched->>Bridge: Return FGS to listener mode & send Telegram activity alert
         end
-
-        opt Screen was locked initially
-            TE->>AAS: pressHome()
-            TE->>AAS: lockScreen() (Restore Security)
-        end
-
-        TE->>MFS: Stop Foreground Service
-        TE->>MWR: Release WakeLock
-        TE->>AM: Schedule next recurring run
     end
 ```
 
 ---
 
-## 5. CI/CD Release Automation Pipeline
+## 5. 3-Tier Persona Memory & LLM Skill Lifecycle
 
 ```mermaid
 flowchart LR
-    Dev([Developer]) -->|Push Git Tag v1.0.3| GH[GitHub Repository]
-    
-    subgraph GitHub_Actions [GitHub Actions Runner: ubuntu-latest]
-        Checkout[Checkout Code]
-        SetupEnv[Setup Java 17 + Flutter Stable]
-        Tests[Run flutter test]
-        BuildUniversal[Build Universal APK]
-        BuildSplits[Build Split ABI APKs: arm64, armeabi, x86_64]
-        Checksums[Generate SHA256SUMS.txt]
-        PublishRelease[softprops/action-gh-release@v2]
+    subgraph Authoring["AI Composer & Sandbox Workbench"]
+        Prompt["Natural Language Goal"] --> Composer["LlmComposerService (Duplicate Check + Catalog Aware)"]
+        Composer --> Draft["Isolated Draft (draftOfSkillId / draftOfPersonaId)"]
+        Draft --> WB1["Tab 1: Diff & Audit"]
+        Draft --> WB2["Tab 2: Dry-Run Simulation"]
+        Draft --> WB3["Tab 3: Live Sandbox Test (Read-Only Memory)"]
+        WB3 --> Promote["Promote In-Place (Saves previousVersionSnapshot) or Save as New"]
+        Promote --> Rollback["1-Step Rollback Anytime"]
     end
 
-    GH --> Checkout
-    Checkout --> SetupEnv
-    SetupEnv --> Tests
-    Tests --> BuildUniversal
-    BuildUniversal --> BuildSplits
-    BuildSplits --> Checksums
-    Checksums --> PublishRelease
-
-    subgraph GitHub_Releases [Public Release Page]
-        ReleaseAsset[Release v1.0.3 with APKs & SHA256]
+    subgraph Memory["3-Tier Stateful Persona Memory"]
+        Exec["Live Run (Chat / Task / Routine / Telegram)"] -->|"Read Query + Screen Dump"| Retrieval["Budgeted Retrieval (Zero LLM)"]
+        Retrieval -->|"Inject PERSONA MEMORY"| Exec
+        Exec -->|"Async Post-Run"| Reflect["Selective Reflection (Skips greetings/no-ops)"]
+        Reflect --> Store["Atomic JSON (persona_memories/{personaId}.json)"]
+        Store -->|"uncondensed >= threshold"| Condense["LLM Condensation (Protects isPinned) + Offline Fallback"]
+        Condense --> Store
     end
 
-    PublishRelease --> ReleaseAsset
+    subgraph Replication["Unified Transfer Hub (privateagent_bundle_v1)"]
+        Promote --> Export["Export Bundle (Auto Dependency Graph + Memory Toggle)"]
+        Store --> Export
+        Export --> Import["Import Review (Diffs + Skip / Clone ID Remap / Overwrite Replace or Merge)"]
+    end
+```
+
+---
+
+## 6. Unified FIFO Queue & Multi-Surface Stop Flow
+
+```mermaid
+flowchart TD
+    Triggers["Concurrent Requests (Home Chat + Telegram + Overlay + Alarms + Event Triggers)"] --> Queue["TaskQueueService.enqueue (FIFO, max 25, 500-2500ms jitter)"]
+    Queue -->|"Active Task Running"| StopUI["Show Native Edge-Docked Stop Pill (+N Badge) + Notification Emergency Stop"]
+
+    StopSignal1["Tap Stop Pill / Notification Stop / Home Stop / Telegram '/stop' or 'stop'"] --> CancelCurr["TaskQueueService.cancelCurrent()"]
+    CancelCurr --> Abort["Cancel Startup Jitter + Complete _cancelCompleter + Notify Stop Observers"]
+    Abort --> Next["Auto-Advance to Next Queued Task"]
+
+    StopSignal2["Telegram '/stop all' or 'clear queue' / Queue Tab 'Clear All'"] --> CancelAll["TaskQueueService.cancelAll()"]
+    CancelAll --> Flush["Flush Pending Queue + Abort Active Task + Hide Stop Pill"]
+```
+
+---
+
+## 7. Dual-Channel CI/CD Build & Release Pipeline
+
+```mermaid
+flowchart LR
+    DevPush["Push to develop"] -->|"Auto Beta Channel"| CI
+    TagPush["Push Git Tag v* on main"] -->|"Auto Stable Channel"| CI
+    Manual["Manual workflow_dispatch (beta or stable)"] --> CI
+
+    subgraph CI["GitHub Actions Runner (ubuntu-latest)"]
+        Checkout["Checkout + Setup Java 21 & Flutter Stable"]
+        Tests["flutter pub get & flutter test"]
+        Decode["Decode KEYSTORE_BASE64 Secret (Fail if missing)"]
+        BuildUni["Build Universal APK (--flavor beta|stable --release)"]
+        BuildSplit["Build Split-ABI APKs (arm64-v8a, armeabi-v7a, x86_64)"]
+        Verify["apksigner verify --print-certs (Reject debug cert, assert matching SHA-256)"]
+        Checksums["Generate SHA256SUMS.txt + Cleanup Keystore"]
+        Publish["Upload Artifact & Publish GitHub Release / Pre-release"]
+    end
+
+    Checkout --> Tests --> Decode --> BuildUni --> BuildSplit --> Verify --> Checksums --> Publish
 ```
