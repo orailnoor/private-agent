@@ -713,8 +713,10 @@ void main() {
         ],
       );
 
+      String routerSystemPrompt = '';
       String routerPrompt = '';
-      final routerAi = FakeAiService((_, prompt) {
+      final routerAi = FakeAiService((sysPrompt, prompt) {
+        routerSystemPrompt = sysPrompt;
         routerPrompt = prompt;
         return jsonEncode({
           'matched_skill_id': 'custom_wa_1',
@@ -730,7 +732,8 @@ void main() {
 
       expect(match, isNotNull);
       expect(match!.skill.id, 'custom_wa_1');
-      expect(routerPrompt, contains('prefer the custom skill'));
+      expect(routerSystemPrompt, contains('prefer the custom skill'));
+      expect(routerPrompt, contains('"is_custom":true'));
       expect(
         routerPrompt.indexOf('custom_wa_1'),
         lessThan(routerPrompt.indexOf('whatsapp_send')),

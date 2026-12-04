@@ -347,11 +347,7 @@ class TaskQueueService {
   /// preserving queued items so the queue automatically advances to the next task.
   TaskQueueCancelResult cancelCurrent() {
     final result = _cancelActiveOnly();
-    _syncStopOverlayState(
-      visible: _queue.isNotEmpty,
-      label: _queue.isNotEmpty ? _activeTask?.info.title : null,
-      queuedCount: _queue.length,
-    );
+    _emitSnapshot();
     _notifyStopObservers(clearQueue: false);
     return result;
   }
@@ -395,7 +391,6 @@ class TaskQueueService {
       }
     }
     final activeResult = _cancelActiveOnly();
-    _syncStopOverlayState(visible: false, label: null, queuedCount: 0);
     _emitSnapshot();
     _notifyStopObservers(clearQueue: true);
     return TaskQueueCancelResult(
@@ -412,9 +407,15 @@ class TaskQueueService {
       queuedTasks: List.unmodifiable(_queue.map((e) => e.info)),
     );
     snapshotNotifier.value = snapshot;
+    final shouldShowOverlay =
+        (!_activeCancelled && snapshot.activeTask != null) ||
+            snapshot.queuedCount > 0;
+    final overlayLabel =
+        (!_activeCancelled ? snapshot.activeTask?.title : null) ??
+            (_queue.isNotEmpty ? _queue.first.info.title : null);
     _syncStopOverlayState(
-      visible: snapshot.isBusy,
-      label: snapshot.activeTask?.title,
+      visible: shouldShowOverlay,
+      label: shouldShowOverlay ? overlayLabel : null,
       queuedCount: snapshot.queuedCount,
     );
   }

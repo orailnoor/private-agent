@@ -1116,6 +1116,7 @@ void main() {
       final taskFuture = executor.executeTask(
         'Send message to Alice',
         sandboxSkill: confirmSkill,
+        sandboxParameters: const {'target': 'Send'},
       );
 
       final promptMsg = await confirmationShown.future;
@@ -1169,6 +1170,7 @@ void main() {
       final retryResult = await retryExecutor.executeTask(
         'Send message to Alice',
         sandboxSkill: confirmSkill,
+        sandboxParameters: const {'target': 'Send'},
       );
       expect(retryResult, contains('Sent'));
       expect(confirmCount, 1);
