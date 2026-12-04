@@ -504,6 +504,76 @@ void main() {
       expect(res.rationale, contains('Added confirmation checkpoint on Send'));
     });
 
+    test(
+        'enhanceSkill recovers from truncated }}} step output and retries unparseable JSON once',
+        () async {
+      final truncatedAi = FakeAiService((_, __) {
+        return '''
+{
+  "skill": {
+    "id": "whatsapp_send",
+    "name": "Send WhatsApp Safe",
+    "description": "Improved skill",
+    "steps": [
+      {
+        "step_number": 1,
+        "instruction": "Open WhatsApp and confirm {recipient}",
+        "action_type_hint": "open_app"
+      }
+      }}}
+''';
+      });
+
+      final composer1 = LlmComposerService(
+        truncatedAi,
+        skillService: skillService,
+        personaService: personaService,
+      );
+      final orig = skillService.getSkillById('whatsapp_send')!;
+      final repairedRes = await composer1.enhanceSkill(
+        orig,
+        includeRecentFailures: false,
+      );
+      expect(repairedRes.skill.name, 'Send WhatsApp Safe');
+      expect(repairedRes.skill.steps.length, 1);
+
+      var attempt = 0;
+      final retryAi = FakeAiService((_, __) {
+        attempt++;
+        if (attempt == 1) {
+          return 'Unable to format JSON right now.';
+        }
+        return jsonEncode({
+          'skill': {
+            'id': 'whatsapp_send',
+            'name': 'Recovered WhatsApp',
+            'description': 'Valid after retry',
+            'steps': [
+              {
+                'step_number': 1,
+                'instruction': 'Open WhatsApp',
+                'action_type_hint': 'open_app',
+              },
+            ],
+          },
+          'rationale': 'Recovered on retry.',
+        });
+      });
+
+      final composer2 = LlmComposerService(
+        retryAi,
+        skillService: skillService,
+        personaService: personaService,
+      );
+      final retriedRes = await composer2.enhanceSkill(
+        orig,
+        includeRecentFailures: false,
+      );
+      expect(attempt, 2);
+      expect(retriedRes.skill.name, 'Recovered WhatsApp');
+      expect(retriedRes.rationale, 'Recovered on retry.');
+    });
+
     test('EvaluationService computes structured diff and simulates dry-run routing',
         () async {
       final fakeAi = FakeAiService((_, __) => jsonEncode({

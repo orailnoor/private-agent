@@ -7,7 +7,8 @@ import '../models/agent_action.dart';
 class AiResponse {
   final String content;
   final int totalTokens;
-  AiResponse(this.content, this.totalTokens);
+  final String? finishReason;
+  AiResponse(this.content, this.totalTokens, {this.finishReason});
 }
 
 class AiService {
@@ -48,35 +49,455 @@ class AiService {
         .toList(growable: false);
   }
 
-  /// Strips <think> blocks, extracts fenced or outermost JSON object, and
-  /// attempts balanced-brace repair if truncated.
+  /// Strips `<think>` blocks, extracts fenced or top-level JSON objects with
+  /// full JSON string awareness, and repairs common LLM JSON syntax/truncation
+  /// issues (trailing commas, comments, unescaped control chars, mismatched
+  /// array/object closers, and unclosed tails) before `jsonDecode`.
   static String extractJsonObject(String rawText) {
-    final cleaned = rawText
-        .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
-        .trim();
+    final cleaned = _stripThinkingBlocks(rawText);
+    if (cleaned.isEmpty) return '';
 
-    final fencedMatch =
-        RegExp(r'```(?:json)?\s*(\{[\s\S]*\})\s*```').firstMatch(cleaned);
-    var jsonStr = fencedMatch != null ? fencedMatch.group(1)!.trim() : cleaned;
-
-    if (fencedMatch == null) {
-      final startIdx = cleaned.indexOf('{');
-      final endIdx = cleaned.lastIndexOf('}');
-      if (startIdx != -1 && endIdx > startIdx) {
-        jsonStr = cleaned.substring(startIdx, endIdx + 1).trim();
-      } else if (startIdx != -1) {
-        jsonStr = cleaned.substring(startIdx).trim();
+    final candidates = _collectJsonCandidates(cleaned);
+    for (final candidate in candidates) {
+      final resolved = _tryResolveJsonObject(candidate);
+      if (resolved != null) {
+        return resolved;
       }
     }
 
-    // Attempt minor brace repair if truncated at the tail
-    final openBraces = '{'.allMatches(jsonStr).length;
-    final closeBraces = '}'.allMatches(jsonStr).length;
-    if (openBraces > closeBraces && openBraces - closeBraces <= 2) {
-      jsonStr += '}' * (openBraces - closeBraces);
+    if (candidates.isNotEmpty) {
+      return _repairTruncatedOrMismatchedJson(
+        _sanitizeJsonSyntax(candidates.first),
+      );
+    }
+    return cleaned;
+  }
+
+  static String _stripThinkingBlocks(String rawText) {
+    return rawText
+        .replaceAll(RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false), '')
+        .trim();
+  }
+
+  static List<String> _collectJsonCandidates(String cleaned) {
+    final candidates = <String>[];
+    final seen = <String>{};
+
+    void addCandidate(String value) {
+      final trimmed = value.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        candidates.add(trimmed);
+      }
     }
 
-    return jsonStr;
+    // 1. Complete fenced blocks (non-greedy so multiple blocks stay isolated)
+    final fencedMatches = RegExp(
+      r'```(?:json)?\s*([\s\S]*?)\s*```',
+      caseSensitive: false,
+    ).allMatches(cleaned);
+    for (final m in fencedMatches) {
+      final block = (m.group(1) ?? '').trim();
+      final braceIdx = block.indexOf('{');
+      if (braceIdx != -1) {
+        addCandidate(block.substring(braceIdx));
+      }
+    }
+
+    // 2. Unclosed code fence (e.g. response truncated before closing ```)
+    final openFenceMatch = RegExp(
+      r'```(?:json)?\s*(\{[\s\S]*)',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (openFenceMatch != null) {
+      addCandidate(openFenceMatch.group(1)!);
+    }
+
+    // 3. Top-level object slices starting from '{' positions (capped to stay linear)
+    var scanIdx = 0;
+    var fallbackStarts = 0;
+    while (scanIdx < cleaned.length) {
+      final start = cleaned.indexOf('{', scanIdx);
+      if (start == -1) break;
+      final balanced = _sliceBalancedJsonObject(cleaned, start);
+      if (balanced != null) {
+        addCandidate(balanced);
+        scanIdx = start + balanced.length;
+      } else {
+        addCandidate(cleaned.substring(start));
+        fallbackStarts++;
+        if (fallbackStarts >= 8) break;
+        scanIdx = start + 1;
+      }
+    }
+
+    return candidates;
+  }
+
+  static String? _tryResolveJsonObject(String candidate) {
+    final directSlice = _sliceBalancedJsonObject(candidate, 0);
+    if (directSlice != null && _decodesToMap(directSlice)) {
+      return directSlice;
+    }
+    if (_decodesToMap(candidate)) {
+      return candidate;
+    }
+
+    final sanitized = _sanitizeJsonSyntax(candidate);
+    final sanitizedSlice = _sliceBalancedJsonObject(sanitized, 0);
+    if (sanitizedSlice != null && _decodesToMap(sanitizedSlice)) {
+      return sanitizedSlice;
+    }
+    if (_decodesToMap(sanitized)) {
+      return sanitized;
+    }
+
+    final repaired = _repairTruncatedOrMismatchedJson(sanitized);
+    if (_decodesToMap(repaired)) {
+      return repaired;
+    }
+    return null;
+  }
+
+  static bool _decodesToMap(String candidate) {
+    try {
+      return jsonDecode(candidate) is Map;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Tracks string escapes and brace/bracket nesting to return the exact slice
+  /// of the outermost JSON object at [startIdx], ignoring trailing text or braces.
+  static String? _sliceBalancedJsonObject(String input, int startIdx) {
+    if (startIdx < 0 || startIdx >= input.length || input[startIdx] != '{') {
+      return null;
+    }
+    var inString = false;
+    var escaped = false;
+    final stack = <String>[];
+
+    for (var i = startIdx; i < input.length; i++) {
+      final ch = input[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == '\\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (ch == '"') {
+        inString = true;
+      } else if (ch == '{' || ch == '[') {
+        stack.add(ch);
+      } else if (ch == '}') {
+        if (stack.isNotEmpty && stack.last == '{') {
+          stack.removeLast();
+          if (stack.isEmpty) {
+            return input.substring(startIdx, i + 1);
+          }
+        } else {
+          return null;
+        }
+      } else if (ch == ']') {
+        if (stack.isNotEmpty && stack.last == '[') {
+          stack.removeLast();
+        } else {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  static bool _isHexDigit(String ch) {
+    if (ch.length != 1) return false;
+    final code = ch.codeUnitAt(0);
+    return (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 70) ||
+        (code >= 97 && code <= 102);
+  }
+
+  /// Removes JS comments and trailing commas outside strings, and escapes raw
+  /// control characters and invalid backslashes inside strings.
+  static String _sanitizeJsonSyntax(String input) {
+    final out = StringBuffer();
+    var inString = false;
+    var escaped = false;
+
+    for (var i = 0; i < input.length; i++) {
+      final ch = input[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+          if (ch == 'u') {
+            final has4Hex = i + 4 < input.length &&
+                _isHexDigit(input[i + 1]) &&
+                _isHexDigit(input[i + 2]) &&
+                _isHexDigit(input[i + 3]) &&
+                _isHexDigit(input[i + 4]);
+            if (has4Hex) {
+              out.write('\\u');
+            } else {
+              out.write('\\\\u');
+            }
+          } else if ('"\\/bfnrt'.contains(ch)) {
+            out.write('\\$ch');
+          } else {
+            // Invalid JSON escape such as \d or \s -> double-escape backslash
+            out.write('\\\\$ch');
+          }
+          continue;
+        }
+        if (ch == '\\') {
+          escaped = true;
+          continue;
+        }
+        if (ch == '"') {
+          inString = false;
+          out.write(ch);
+          continue;
+        }
+        if (ch == '\n') {
+          out.write('\\n');
+        } else if (ch == '\r') {
+          out.write('\\r');
+        } else if (ch == '\t') {
+          out.write('\\t');
+        } else if (ch.codeUnitAt(0) < 0x20) {
+          out.write(' ');
+        } else {
+          out.write(ch);
+        }
+        continue;
+      }
+
+      // Skip // line comments outside strings
+      if (ch == '/' && i + 1 < input.length && input[i + 1] == '/') {
+        i += 2;
+        while (i < input.length && input[i] != '\n') {
+          i++;
+        }
+        if (i < input.length) out.write('\n');
+        continue;
+      }
+
+      // Skip /* ... */ block comments outside strings
+      if (ch == '/' && i + 1 < input.length && input[i + 1] == '*') {
+        i += 2;
+        while (i + 1 < input.length &&
+            !(input[i] == '*' && input[i + 1] == '/')) {
+          i++;
+        }
+        i++;
+        continue;
+      }
+
+      // Skip trailing commas before closing '}' or ']'
+      if (ch == ',') {
+        var look = i + 1;
+        while (look < input.length && _isWhitespaceOrCommentStart(input, look)) {
+          if (input[look] == '/' &&
+              look + 1 < input.length &&
+              input[look + 1] == '/') {
+            look += 2;
+            while (look < input.length && input[look] != '\n') {
+              look++;
+            }
+          } else if (input[look] == '/' &&
+              look + 1 < input.length &&
+              input[look + 1] == '*') {
+            look += 2;
+            while (look + 1 < input.length &&
+                !(input[look] == '*' && input[look + 1] == '/')) {
+              look++;
+            }
+            look += 2;
+          } else {
+            look++;
+          }
+        }
+        if (look < input.length &&
+            (input[look] == '}' || input[look] == ']')) {
+          continue;
+        }
+      }
+
+      if (ch == '"') {
+        inString = true;
+      }
+      out.write(ch);
+    }
+
+    if (inString && escaped) {
+      out.write('\\\\');
+    }
+    return out.toString();
+  }
+
+  static bool _isWhitespaceOrCommentStart(String text, int index) {
+    final ch = text[index];
+    if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') return true;
+    if (ch == '/' && index + 1 < text.length) {
+      return text[index + 1] == '/' || text[index + 1] == '*';
+    }
+    return false;
+  }
+
+  /// Repairs truncated tails and mismatched container closers (for example when
+  /// a model forgets ']' and emits '}}}') while keeping LIFO bracket order.
+  static String _repairTruncatedOrMismatchedJson(String input) {
+    final startIdx = input.indexOf('{');
+    if (startIdx == -1) return input.trim();
+
+    final out = StringBuffer();
+    final stack = <String>[];
+    final expectingValueStack = <bool>[];
+    var inString = false;
+    var escaped = false;
+
+    for (var i = startIdx; i < input.length; i++) {
+      final ch = input[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+          out.write(ch);
+        } else if (ch == '\\') {
+          escaped = true;
+          out.write(ch);
+        } else if (ch == '"') {
+          inString = false;
+          out.write(ch);
+        } else {
+          out.write(ch);
+        }
+        continue;
+      }
+
+      if (ch == '"') {
+        inString = true;
+        out.write(ch);
+      } else if (ch == '{') {
+        stack.add('{');
+        expectingValueStack.add(false);
+        out.write(ch);
+      } else if (ch == '[') {
+        stack.add('[');
+        expectingValueStack.add(true);
+        out.write(ch);
+      } else if (ch == ':') {
+        if (stack.isNotEmpty && stack.last == '{') {
+          expectingValueStack[expectingValueStack.length - 1] = true;
+        }
+        out.write(ch);
+      } else if (ch == ',') {
+        if (stack.isNotEmpty && stack.last == '{') {
+          expectingValueStack[expectingValueStack.length - 1] = false;
+        }
+        out.write(ch);
+      } else if (ch == '}') {
+        // If an array '[' was left open before enclosing object '}', close ']' first.
+        while (stack.isNotEmpty &&
+            stack.last == '[' &&
+            stack.contains('{')) {
+          _trimTrailingCommaInBuffer(out);
+          stack.removeLast();
+          expectingValueStack.removeLast();
+          out.write(']');
+        }
+        if (stack.isNotEmpty && stack.last == '{') {
+          _trimTrailingCommaInBuffer(out);
+          stack.removeLast();
+          expectingValueStack.removeLast();
+          out.write('}');
+          if (stack.isEmpty) {
+            return out.toString();
+          }
+        }
+      } else if (ch == ']') {
+        while (stack.isNotEmpty &&
+            stack.last == '{' &&
+            stack.contains('[')) {
+          _trimTrailingCommaInBuffer(out);
+          stack.removeLast();
+          expectingValueStack.removeLast();
+          out.write('}');
+        }
+        if (stack.isNotEmpty && stack.last == '[') {
+          _trimTrailingCommaInBuffer(out);
+          stack.removeLast();
+          expectingValueStack.removeLast();
+          out.write(']');
+        }
+      } else {
+        out.write(ch);
+      }
+    }
+
+    var repaired = out.toString();
+    if (inString) {
+      if (escaped && repaired.isNotEmpty) {
+        repaired = repaired.substring(0, repaired.length - 1);
+      }
+      repaired += '"';
+      if (stack.isNotEmpty &&
+          stack.last == '{' &&
+          !expectingValueStack.last) {
+        repaired += ': null';
+      }
+    } else {
+      repaired = _repairNonStringTail(repaired);
+      if (stack.isNotEmpty &&
+          stack.last == '{' &&
+          !expectingValueStack.last &&
+          repaired.endsWith('"')) {
+        repaired += ': null';
+      }
+    }
+
+    final closeBuf = StringBuffer(repaired);
+    for (final opener in stack.reversed) {
+      closeBuf.write(opener == '[' ? ']' : '}');
+    }
+    return closeBuf.toString();
+  }
+
+  static void _trimTrailingCommaInBuffer(StringBuffer buf) {
+    final s = buf.toString();
+    final trimmedRight = s.replaceFirst(RegExp(r',\s*$'), '');
+    if (trimmedRight.length != s.length) {
+      buf
+        ..clear()
+        ..write(trimmedRight);
+    }
+  }
+
+  static String _repairNonStringTail(String text) {
+    var trimmed = text.trimRight();
+    if (trimmed.endsWith(',')) {
+      return trimmed.substring(0, trimmed.length - 1).trimRight();
+    }
+    if (trimmed.endsWith(':')) {
+      return '$trimmed null';
+    }
+    final tokenMatch = RegExp(r'(^|[\s:\[,])(tru|tr|t|fals|fal|fa|f|nul|nu|n)$')
+        .firstMatch(trimmed);
+    if (tokenMatch != null) {
+      final partial = tokenMatch.group(2)!;
+      final completed = partial.startsWith('t')
+          ? 'true'
+          : (partial.startsWith('f') ? 'false' : 'null');
+      return trimmed.substring(0, trimmed.length - partial.length) + completed;
+    }
+    final numMatch = RegExp(r'(^|[\s:\[,])(-|\d+\.|\d+(?:\.\d+)?[eE][+-]?)$')
+        .firstMatch(trimmed);
+    if (numMatch != null) {
+      return '${trimmed}0';
+    }
+    return trimmed;
   }
 
   String? _apiKey;
@@ -624,18 +1045,20 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         if (choices.isEmpty || choices[0] is! Map) {
           throw Exception('Unexpected API choices format: $data');
         }
-        final message = (choices[0] as Map)['message'];
+        final firstChoice = choices[0] as Map;
+        final message = firstChoice['message'];
+        final finishReason = firstChoice['finish_reason']?.toString();
         String content = message is Map
             ? (message['content']?.toString() ?? '')
             : '';
 
-        content = content
-            .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
-            .trim();
+        content = _stripThinkingBlocks(content);
 
         if (content.trim().isEmpty) {
           throw Exception(
-            'API returned an empty response. This may be due to strict rate limits or safety filters.',
+            finishReason == 'length'
+                ? 'API exhausted its token limit during reasoning before answering. Try again or increase Max Tokens in Settings.'
+                : 'API returned an empty response. This may be due to strict rate limits or safety filters.',
           );
         }
 
@@ -644,7 +1067,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         if (usage is Map && usage['total_tokens'] is num) {
           tokens = (usage['total_tokens'] as num).toInt();
         }
-        return AiResponse(content, tokens);
+        return AiResponse(content, tokens, finishReason: finishReason);
       } catch (e) {
         if (currentTry > maxRetries) {
           if (e is Exception) rethrow;
@@ -667,56 +1090,66 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     required String prompt,
     int minMaxTokens = 4096,
     double? temperatureOverride,
+    int parseRetries = 0,
   }) async {
-    final response = await sendTaskMessage(
-      systemPrompt,
-      prompt,
-      temperatureOverride: temperatureOverride ?? 0.3,
-      minMaxTokens: minMaxTokens,
-    );
-    final jsonStr = extractJsonObject(response.content);
-    final decoded = jsonDecode(jsonStr);
-    if (decoded is! Map) {
-      throw const FormatException('LLM response did not contain a JSON object.');
+    var activePrompt = prompt;
+    var activeMinTokens = minMaxTokens;
+    FormatException? lastFormatError;
+
+    for (var attempt = 0; attempt <= parseRetries; attempt++) {
+      final response = await sendTaskMessage(
+        systemPrompt,
+        activePrompt,
+        temperatureOverride: temperatureOverride ?? 0.3,
+        minMaxTokens: activeMinTokens,
+      );
+      final jsonStr = extractJsonObject(response.content);
+      try {
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is! Map) {
+          throw const FormatException(
+            'LLM response did not contain a JSON object.',
+          );
+        }
+        return Map<String, dynamic>.from(decoded);
+      } on FormatException catch (e) {
+        lastFormatError = e;
+        if (attempt >= parseRetries) {
+          rethrow;
+        }
+        if (response.finishReason == 'length' && activeMinTokens < 8192) {
+          activeMinTokens = 8192;
+        }
+        activePrompt = '''
+Your previous response could not be parsed as valid JSON (${e.message}).
+Respond again with ONLY ONE complete, strictly valid JSON object matching the exact schema requested.
+CRITICAL:
+- Output raw JSON only (no markdown code fences, no commentary, no extra trailing braces).
+- Keep all strings valid JSON and close every array "[" before closing "}".
+
+Original request:
+$prompt
+''';
+      }
     }
-    return Map<String, dynamic>.from(decoded);
+
+    throw lastFormatError ??
+        const FormatException('LLM response did not contain a JSON object.');
   }
 
   /// Parse the AI response to check if it's an action or plain text
   AgentAction? parseAction(String response) {
     try {
       final trimmed = response.trim();
-      String jsonStr = trimmed;
-
-      final codeBlockMatch = RegExp(
-        r'```(?:json)?\s*(\{[\s\S]*?\})\s*```',
-      ).firstMatch(trimmed);
-      if (codeBlockMatch != null) {
-        jsonStr = codeBlockMatch.group(1)!.trim();
-      } else {
-        final startIdx = trimmed.indexOf('{');
-        final endIdx = trimmed.lastIndexOf('}');
-        if (startIdx != -1 && endIdx > startIdx) {
-          jsonStr = trimmed.substring(startIdx, endIdx + 1).trim();
-        } else if (startIdx != -1) {
-          jsonStr = '${trimmed.substring(startIdx).trim()}\n}';
-        }
+      if (!trimmed.contains('{') || !trimmed.contains('"action"')) {
+        return null;
       }
 
+      final jsonStr = extractJsonObject(trimmed);
       if (jsonStr.startsWith('{') && jsonStr.contains('"action"')) {
-        try {
-          final json = jsonDecode(jsonStr) as Map<String, dynamic>;
-          if (json.containsKey('action')) {
-            return AgentAction.fromJson(json);
-          }
-        } catch (e) {
-          if (e.toString().contains('Unexpected end of input')) {
-            jsonStr += '\n}';
-            final json = jsonDecode(jsonStr) as Map<String, dynamic>;
-            if (json.containsKey('action')) {
-              return AgentAction.fromJson(json);
-            }
-          }
+        final json = jsonDecode(jsonStr);
+        if (json is Map && json.containsKey('action')) {
+          return AgentAction.fromJson(Map<String, dynamic>.from(json));
         }
       }
     } catch (_) {}

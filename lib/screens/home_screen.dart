@@ -356,7 +356,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _messages.add(
             ChatMessage(
               role: 'assistant',
-              content: 'Error: ${e.toString().replaceFirst('Exception: ', '')}',
+              content:
+                  'Error: ${e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '')}',
             ),
           );
         });

@@ -266,7 +266,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     } catch (e) {
       setState(() {
         _validationError =
-            'Error: ${e.toString().replaceFirst('Exception: ', '')}';
+            'Error: ${e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '')}';
         _isValidating = false;
       });
     }
@@ -393,7 +393,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Error: ${e.toString().replaceFirst('Exception: ', '')}',
+              'Error: ${e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '')}',
             ),
             backgroundColor: Colors.redAccent,
             behavior: SnackBarBehavior.floating,
