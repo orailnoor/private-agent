@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
+import 'package:private_agent/models/custom_skill.dart';
 import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/agent_runtime_service.dart';
@@ -841,6 +842,433 @@ void main() {
       expect(await f1, 'first_ok');
       expect(await f3, 'third_ok');
       expect(ran, ['1', '3']);
+    });
+  });
+
+  group('Skill Over-Execution, Confirmation Cancellation & Stop Overlay Sync', () {
+    void installMockAccessibility({
+      required List<String> clickedTexts,
+      required List<List<double>> clickedCoords,
+      bool Function(String text)? clickByTextResult,
+    }) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(accessibilityChannel, (MethodCall call) async {
+        switch (call.method) {
+          case 'ping':
+          case 'logToNative':
+          case 'isServiceRunning':
+          case 'isScreenInteractive':
+          case 'wakeScreen':
+          case 'dismissKeyguard':
+          case 'setShowWhenLocked':
+          case 'setKeepScreenOn':
+          case 'setTaskKeepAwake':
+          case 'updateStopOverlay':
+          case 'stopRoutineForegroundService':
+          case 'startRoutineForegroundService':
+          case 'launchPackage':
+            return true;
+          case 'isKeyguardLocked':
+            return false;
+          case 'getCurrentPackage':
+            return 'com.whatsapp';
+          case 'dumpScreen':
+            return [
+              {
+                'index': 0,
+                'text': '',
+                'contentDescription': 'Message',
+                'className': 'android.widget.EditText',
+                'isClickable': true,
+                'isEditable': true,
+                'isScrollable': false,
+                'bounds': {'left': 100, 'top': 2100, 'right': 850, 'bottom': 2200},
+              },
+              {
+                'index': 1,
+                'text': 'Send',
+                'contentDescription': 'Send',
+                'className': 'android.widget.ImageButton',
+                'isClickable': true,
+                'isEditable': false,
+                'isScrollable': false,
+                'bounds': {'left': 920, 'top': 2100, 'right': 1040, 'bottom': 2200},
+              },
+              {
+                'index': 2,
+                'text': '',
+                'contentDescription': 'Send a voice message',
+                'className': 'android.widget.ImageButton',
+                'isClickable': true,
+                'isEditable': false,
+                'isScrollable': false,
+                'bounds': {'left': 920, 'top': 2100, 'right': 1040, 'bottom': 2200},
+              },
+            ];
+          case 'clickByText':
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final text = args['text']?.toString() ?? '';
+            clickedTexts.add(text);
+            return clickByTextResult != null ? clickByTextResult(text) : true;
+          case 'clickAt':
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            clickedCoords.add([
+              (args['x'] as num).toDouble(),
+              (args['y'] as num).toDouble(),
+            ]);
+            return true;
+          case 'typeText':
+          case 'pressBack':
+          case 'pressHome':
+          case 'pressEnter':
+          case 'scroll':
+          case 'swipe':
+            return true;
+          case 'showToast':
+            return null;
+          default:
+            return null;
+        }
+      });
+    }
+
+    test('blocks duplicate post-recipe Send/Voice click_text after final skill step completes', () async {
+      final clickedTexts = <String>[];
+      final clickedCoords = <List<double>>[];
+      installMockAccessibility(
+        clickedTexts: clickedTexts,
+        clickedCoords: clickedCoords,
+      );
+
+      final prompts = <String>[];
+      var aiCalls = 0;
+      final ai = _StubAiService(
+        taskResponder: (systemPrompt, prompt) {
+          prompts.add(prompt);
+          aiCalls++;
+          if (aiCalls == 1) {
+            return jsonEncode({
+              'action': 'click_text',
+              'params': {'text': 'Send'},
+              'reasoning': 'Tap Send to deliver message',
+            });
+          }
+          // Simulate an over-eager LLM trying to tap WhatsApp's replacement
+          // Voice/Mic button at the bottom-right after Send already ran.
+          return jsonEncode({
+            'action': 'click_text',
+            'params': {'text': 'Send a voice message'},
+            'reasoning': 'Tap send button again',
+          });
+        },
+      );
+
+      final skill = CustomSkill(
+        id: 'wa_send_test',
+        name: 'Send WhatsApp Message',
+        description: 'Send WhatsApp text message',
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Tap the Send button to send "{message}"',
+            targetAppPackage: 'com.whatsapp',
+            expectedElementHint: 'Send',
+            actionTypeHint: SkillActionTypes.clickText,
+          ),
+        ],
+      );
+
+      final executor = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      final result = await executor.executeTask(
+        'Send WhatsApp message Hi to Alice',
+        sandboxSkill: skill,
+        sandboxParameters: {'recipient': 'Alice', 'message': 'Hi'},
+      );
+
+      expect(result.toLowerCase(), contains('complet'));
+      expect(aiCalls, 2);
+      expect(prompts[1], contains('ACTIVE SKILL RECIPE'));
+      expect(prompts[1], contains('COMPLETE'));
+      expect(prompts[1], contains('EXECUTED ACTIONS SO FAR'));
+      expect(clickedTexts, ['Send']);
+    });
+
+    test('blocks duplicate post-recipe nearby click_at repeat on Send location', () async {
+      final clickedTexts = <String>[];
+      final clickedCoords = <List<double>>[];
+      installMockAccessibility(
+        clickedTexts: clickedTexts,
+        clickedCoords: clickedCoords,
+      );
+
+      var aiCalls = 0;
+      final ai = _StubAiService(
+        taskResponder: (systemPrompt, prompt) {
+          aiCalls++;
+          if (aiCalls == 1) {
+            return jsonEncode({
+              'action': 'click_at',
+              'params': {'x': 980, 'y': 2150},
+              'reasoning': 'Tap Send button',
+            });
+          }
+          return jsonEncode({
+            'action': 'click_at',
+            'params': {'x': 984, 'y': 2153},
+            'reasoning': 'Tap bottom-right button again',
+          });
+        },
+      );
+
+      final skill = CustomSkill(
+        id: 'wa_send_coord_test',
+        name: 'Send WhatsApp Message',
+        description: 'Send WhatsApp text message',
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Tap the Send button',
+            targetAppPackage: 'com.whatsapp',
+            expectedElementHint: 'Send',
+            actionTypeHint: SkillActionTypes.clickAt,
+          ),
+        ],
+      );
+
+      final executor = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      final result = await executor.executeTask(
+        'Send WhatsApp message Hello to Alice',
+        sandboxSkill: skill,
+        sandboxParameters: {'recipient': 'Alice', 'message': 'Hello'},
+      );
+
+      expect(result.toLowerCase(), contains('complet'));
+      expect(aiCalls, 2);
+      expect(clickedCoords, [
+        [980.0, 2150.0],
+      ]);
+    });
+
+    test('executor cancel() aborts immediately while onConfirmationRequired is pending and deduplicates per-step prompts', () async {
+      final clickedTexts = <String>[];
+      final clickedCoords = <List<double>>[];
+      installMockAccessibility(
+        clickedTexts: clickedTexts,
+        clickedCoords: clickedCoords,
+      );
+
+      final confirmationShown = Completer<String>();
+      final neverCompletes = Completer<bool>();
+      addTearDown(() {
+        if (!neverCompletes.isCompleted) neverCompletes.complete(false);
+      });
+
+      var aiCalls = 0;
+      final executor = TaskExecutor(
+        aiService: _StubAiService(
+          taskResponder: (_, __) {
+            aiCalls++;
+            return jsonEncode({
+              'action': 'done',
+              'params': {'summary': 'Done'},
+              'final_response': 'Done',
+              'reasoning': 'Done',
+            });
+          },
+        ),
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onConfirmationRequired: (msg) {
+          if (!confirmationShown.isCompleted) confirmationShown.complete(msg);
+          return neverCompletes.future;
+        },
+      );
+
+      final confirmSkill = CustomSkill(
+        id: 'confirm_skill',
+        name: 'Confirmed Send',
+        description: 'Requires confirmation',
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Tap Send',
+            expectedElementHint: 'Send',
+            actionTypeHint: SkillActionTypes.clickText,
+            requiresConfirmation: true,
+            confirmationMessage: 'Send message to Alice?',
+          ),
+        ],
+      );
+
+      final taskFuture = executor.executeTask(
+        'Send message to Alice',
+        sandboxSkill: confirmSkill,
+      );
+
+      final promptMsg = await confirmationShown.future;
+      expect(promptMsg, contains('Send message to Alice?'));
+      executor.cancel();
+
+      final outcome = await taskFuture.timeout(const Duration(seconds: 2));
+      expect(outcome.toLowerCase(), contains('cancel'));
+      expect(aiCalls, 0);
+
+      // Verify confirmed step prompt is asked at most once even if step retries.
+      var confirmCount = 0;
+      var attempt = 0;
+      installMockAccessibility(
+        clickedTexts: clickedTexts,
+        clickedCoords: clickedCoords,
+        clickByTextResult: (_) {
+          attempt++;
+          return attempt >= 2; // Fail attempt 1 so step 0 repeats on turn 2.
+        },
+      );
+      var retryAiCalls = 0;
+      final retryExecutor = TaskExecutor(
+        aiService: _StubAiService(
+          taskResponder: (_, __) {
+            retryAiCalls++;
+            if (retryAiCalls <= 2) {
+              return jsonEncode({
+                'action': 'click_text',
+                'params': {'text': 'Send'},
+                'reasoning': 'Tap Send button',
+              });
+            }
+            return jsonEncode({
+              'action': 'done',
+              'params': {'summary': 'Sent'},
+              'final_response': 'Sent',
+              'reasoning': 'Sent',
+            });
+          },
+        ),
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onConfirmationRequired: (_) async {
+          confirmCount++;
+          return true;
+        },
+      );
+
+      final retryResult = await retryExecutor.executeTask(
+        'Send message to Alice',
+        sandboxSkill: confirmSkill,
+      );
+      expect(retryResult, contains('Sent'));
+      expect(confirmCount, 1);
+    });
+
+    test('TaskQueueService.cancelCurrent and cancelAll immediately hide stop overlay before async teardown ends', () async {
+      final overlayCalls = <({bool visible, String? label, int queuedCount})>[];
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => Duration.zero,
+        stopOverlaySync: (visible, label, queuedCount) async {
+          overlayCalls.add((
+            visible: visible,
+            label: label,
+            queuedCount: queuedCount,
+          ));
+        },
+      );
+
+      final started1 = Completer<void>();
+      final unblock1 = Completer<void>();
+      final holdCleanup1 = Completer<void>();
+      addTearDown(() {
+        if (!unblock1.isCompleted) unblock1.complete();
+        if (!holdCleanup1.isCompleted) holdCleanup1.complete();
+      });
+
+      final f1 = TaskQueueService().enqueue(
+        title: 'Task With Slow Cleanup',
+        source: QueuedTaskSource.homeChat,
+        onCancel: () {
+          if (!unblock1.isCompleted) unblock1.complete();
+        },
+        execute: () async {
+          if (!started1.isCompleted) started1.complete();
+          try {
+            await unblock1.future;
+          } finally {
+            await holdCleanup1.future;
+          }
+          return 'cancelled_cleanly';
+        },
+      );
+      await started1.future;
+
+      overlayCalls.clear();
+      TaskQueueService().cancelCurrent();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(overlayCalls, isNotEmpty);
+      expect(overlayCalls.last.visible, isFalse);
+      expect(overlayCalls.last.label, isNull);
+      expect(overlayCalls.last.queuedCount, 0);
+
+      holdCleanup1.complete();
+      await f1;
+
+      // Also verify cancelAll() hides immediately while queued items existed.
+      final started2 = Completer<void>();
+      final unblock2 = Completer<void>();
+      final holdCleanup2 = Completer<void>();
+      addTearDown(() {
+        if (!unblock2.isCompleted) unblock2.complete();
+        if (!holdCleanup2.isCompleted) holdCleanup2.complete();
+      });
+
+      final f2 = TaskQueueService().enqueue(
+        title: 'Active Task 2',
+        source: QueuedTaskSource.homeChat,
+        onCancel: () {
+          if (!unblock2.isCompleted) unblock2.complete();
+        },
+        execute: () async {
+          if (!started2.isCompleted) started2.complete();
+          try {
+            await unblock2.future;
+          } finally {
+            await holdCleanup2.future;
+          }
+          return 'cancelled_cleanly_2';
+        },
+      );
+      await started2.future;
+      final f3 = TaskQueueService().enqueue(
+        title: 'Queued Task 3',
+        source: QueuedTaskSource.telegram,
+        execute: () async => 'never',
+      );
+
+      overlayCalls.clear();
+      TaskQueueService().cancelAll();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(overlayCalls, isNotEmpty);
+      expect(overlayCalls.last.visible, isFalse);
+      expect(overlayCalls.last.label, isNull);
+      expect(overlayCalls.last.queuedCount, 0);
+
+      holdCleanup2.complete();
+      await f2;
+      await f3;
     });
   });
 

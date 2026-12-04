@@ -255,9 +255,20 @@ Apply the requested refinement while preserving valid structure, parameters, can
         : const <Map<String, dynamic>>[];
 
     final isAutoAudit = instruction == null || instruction.trim().isEmpty;
+    final existingHasConfirmation =
+        existingSkill.steps.any((s) => s.requiresConfirmation);
+    final userRequestedConfirmation = instruction != null &&
+        RegExp(
+          r'\b(confirm|confirmation|approve|approval|checkpoint|ask before)\b',
+          caseSensitive: false,
+        ).hasMatch(instruction);
+    final confirmationRule = (!existingHasConfirmation && !userRequestedConfirmation)
+        ? '\nCONFIRMATION RULE: The existing skill has "requires_confirmation": false on all steps and the user did NOT ask for confirmation checkpoints. Keep "requires_confirmation": false on every step.'
+        : '';
+
     final goalText = isAutoAudit
-        ? 'AUTO-AUDIT MODE: Analyze this skill for brittle steps, hardcoded values that should be parameters, weak trigger_keywords, missing confirmation checkpoints on risky/outgoing actions, or reusable existing sub-skills. Improve reliability and safety.'
-        : 'USER ENHANCEMENT GOAL: "${instruction.trim()}"';
+        ? 'AUTO-AUDIT MODE: Analyze this skill for brittle steps, hardcoded values that should be parameters, weak trigger_keywords, or reusable existing sub-skills. Improve reliability and clarity.$confirmationRule'
+        : 'USER ENHANCEMENT GOAL: "${instruction.trim()}"$confirmationRule';
 
     final prompt = '''
 EXISTING SKILL TO ENHANCE:
@@ -789,7 +800,7 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
 RULES:
 1. NEVER invent non-canonical action_type_hint values. Use ONLY: open_app, click_text, click_at, type_text, press_enter, scroll, swipe, press_back, press_home, wait, use_skill, custom.
 2. Reuse existing skills with "use_skill" + "referenced_skill_id" whenever a sub-task is already covered in existing_skills.
-3. Add "requires_confirmation": true on irreversible actions (sending messages, payments, purchases, deleting data, toggling critical settings).
+3. Keep "requires_confirmation": false by default on all steps; set "requires_confirmation": true ONLY when the user explicitly requests a confirmation checkpoint or an existing skill being enhanced already enables it.
 4. Parameterize user-specific inputs with {variable_name} placeholders matching declared parameters.
 5. Output ONE strictly valid JSON object only (no markdown fences, no commentary, no trailing commas or extra "}" braces). Always close "[" arrays before "}".
 ''';

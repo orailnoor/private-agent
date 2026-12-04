@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
@@ -10,6 +11,7 @@ import 'package:private_agent/services/evaluation_service.dart';
 import 'package:private_agent/services/llm_composer_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/routine_service.dart';
+import 'package:private_agent/services/skill_router_service.dart';
 import 'package:private_agent/services/transfer_bundle_service.dart';
 
 class FakeAiService extends AiService {
@@ -572,6 +574,171 @@ void main() {
       expect(attempt, 2);
       expect(retriedRes.skill.name, 'Recovered WhatsApp');
       expect(retriedRes.rationale, 'Recovered on retry.');
+    });
+
+    test('enhanceSkill preserves confirmation-free steps unless confirmation is requested',
+        () async {
+      String capturedSystemPrompt = '';
+      String capturedUserPrompt = '';
+      final fakeAi = FakeAiService((sysPrompt, userPrompt) {
+        capturedSystemPrompt = sysPrompt;
+        capturedUserPrompt = userPrompt;
+        return jsonEncode({
+          'skill': {
+            'id': 'custom_wa_no_confirm',
+            'name': 'WhatsApp Direct Send',
+            'description': 'Send without confirmation checkpoint',
+            'icon': 'chat',
+            'category': 'Messaging',
+            'trigger_keywords': ['whatsapp', 'send'],
+            'parameters': [
+              {'name': 'recipient', 'description': 'Contact', 'is_required': true},
+              {'name': 'message', 'description': 'Body', 'is_required': true},
+            ],
+            'steps': [
+              {
+                'step_number': 1,
+                'instruction': 'Open WhatsApp and send "{message}" to {recipient}',
+                'action_type_hint': 'open_app',
+                'requires_confirmation': false,
+              },
+              {
+                'step_number': 2,
+                'instruction': 'Tap Send button',
+                'expected_element_hint': 'Send',
+                'action_type_hint': 'click_text',
+                'requires_confirmation': false,
+              },
+            ],
+          },
+          'rationale': 'Added Wait hint without forcing confirmation.',
+        });
+      });
+
+      final noConfirmSkill = CustomSkill(
+        id: 'custom_wa_no_confirm',
+        name: 'WhatsApp Direct Send',
+        description: 'Send WhatsApp message',
+        category: 'Messaging',
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Open WhatsApp',
+            actionTypeHint: SkillActionTypes.openApp,
+            requiresConfirmation: false,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction: 'Tap Send',
+            expectedElementHint: 'Send',
+            actionTypeHint: SkillActionTypes.clickText,
+            requiresConfirmation: false,
+          ),
+        ],
+      );
+
+      final composer = LlmComposerService(
+        fakeAi,
+        skillService: skillService,
+        personaService: personaService,
+      );
+      final enhanced = await composer.enhanceSkill(
+        noConfirmSkill,
+        instruction: 'Wait for Send button before tapping it',
+        includeRecentFailures: false,
+      );
+
+      expect(
+        capturedSystemPrompt,
+        contains('Keep "requires_confirmation": false by default on all steps'),
+      );
+      expect(
+        capturedUserPrompt,
+        contains('Keep "requires_confirmation": false on every step.'),
+      );
+      expect(enhanced.skill.steps.every((s) => !s.requiresConfirmation), isTrue);
+    });
+
+    test('default whatsapp_send template does not force step confirmation and custom skills auto-assign and route first',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('skill_defaults_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      skillService.configureForTest(
+        directoryProvider: () async => tempDir,
+        skipDiskIo: false,
+      );
+      await skillService.resetToDefaults();
+      final defaultWhatsapp = skillService.getById('whatsapp_send');
+      expect(defaultWhatsapp, isNotNull);
+      expect(defaultWhatsapp!.steps, isNotEmpty);
+      expect(
+        defaultWhatsapp.steps.every((s) => !s.requiresConfirmation),
+        isTrue,
+      );
+
+      personaService.configureForTest(
+        initialPersonas: [],
+        skipDiskIo: true,
+      );
+      await personaService.resetToDefaults();
+      await personaService.assignSkillToDefaultAndMatchingPersonas(
+        'custom_wa_1',
+        category: 'Messaging',
+      );
+
+      final general = personaService.personas.firstWhere(
+        (p) => p.id == 'general_assistant',
+      );
+      final messaging = personaService.personas.firstWhere(
+        (p) => p.id == 'messaging_specialist',
+      );
+      expect(general.assignedSkillIds, contains('custom_wa_1'));
+      expect(messaging.assignedSkillIds, contains('custom_wa_1'));
+
+      final systemTemplate = defaultWhatsapp;
+      final customSkill = CustomSkill(
+        id: 'custom_wa_1',
+        name: 'My Custom WhatsApp Send',
+        description: 'User custom WhatsApp skill without confirmation',
+        category: 'Messaging',
+        triggerKeywords: ['whatsapp', 'send'],
+        isSystemTemplate: false,
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Send "{message}" to {recipient}',
+            actionTypeHint: SkillActionTypes.clickText,
+          ),
+        ],
+      );
+
+      String routerPrompt = '';
+      final routerAi = FakeAiService((_, prompt) {
+        routerPrompt = prompt;
+        return jsonEncode({
+          'matched_skill_id': 'custom_wa_1',
+          'confidence': 0.95,
+          'parameters': {'recipient': 'Alice', 'message': 'Hi'},
+        });
+      });
+
+      final match = await SkillRouterService(routerAi).routeTaskWithSkills(
+        'send whatsapp message to Alice',
+        [systemTemplate, customSkill],
+      );
+
+      expect(match, isNotNull);
+      expect(match!.skill.id, 'custom_wa_1');
+      expect(routerPrompt, contains('prefer the custom skill'));
+      expect(
+        routerPrompt.indexOf('custom_wa_1'),
+        lessThan(routerPrompt.indexOf('whatsapp_send')),
+      );
     });
 
     test('EvaluationService computes structured diff and simulates dry-run routing',

@@ -347,6 +347,11 @@ class TaskQueueService {
   /// preserving queued items so the queue automatically advances to the next task.
   TaskQueueCancelResult cancelCurrent() {
     final result = _cancelActiveOnly();
+    _syncStopOverlayState(
+      visible: _queue.isNotEmpty,
+      label: _queue.isNotEmpty ? _activeTask?.info.title : null,
+      queuedCount: _queue.length,
+    );
     _notifyStopObservers(clearQueue: false);
     return result;
   }
@@ -390,6 +395,7 @@ class TaskQueueService {
       }
     }
     final activeResult = _cancelActiveOnly();
+    _syncStopOverlayState(visible: false, label: null, queuedCount: 0);
     _emitSnapshot();
     _notifyStopObservers(clearQueue: true);
     return TaskQueueCancelResult(
@@ -406,17 +412,27 @@ class TaskQueueService {
       queuedTasks: List.unmodifiable(_queue.map((e) => e.info)),
     );
     snapshotNotifier.value = snapshot;
-    final label = snapshot.activeTask?.title;
-    final visible = snapshot.isBusy;
+    _syncStopOverlayState(
+      visible: snapshot.isBusy,
+      label: snapshot.activeTask?.title,
+      queuedCount: snapshot.queuedCount,
+    );
+  }
+
+  void _syncStopOverlayState({
+    required bool visible,
+    String? label,
+    required int queuedCount,
+  }) {
     final syncFn = _stopOverlaySyncForTest;
     if (syncFn != null) {
-      unawaited(syncFn(visible, label, snapshot.queuedCount));
+      unawaited(syncFn(visible, label, queuedCount));
     } else {
       unawaited(
         ScreenAutomationService().updateStopOverlayState(
           visible: visible,
           label: label,
-          queuedCount: snapshot.queuedCount,
+          queuedCount: queuedCount,
         ),
       );
     }

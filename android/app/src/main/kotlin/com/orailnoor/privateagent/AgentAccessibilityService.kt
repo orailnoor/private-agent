@@ -76,7 +76,17 @@ class AgentAccessibilityService : AccessibilityService() {
             stopOverlayExplicitVisible = visible
             stopOverlayLabel = label
             stopOverlayQueuedCount = queuedCount
+            if (!visible) {
+                synchronized(keepAwakeOwners) {
+                    keepAwakeOwners.remove("task_executor")
+                    keepAwakeOwners.remove("routine_executor")
+                    if (!MacroForegroundService.isExecutingRoutine) {
+                        keepAwakeOwners.remove("fgs_execution")
+                    }
+                }
+            }
             val shouldShow = visible || hasKeepAwakeOwners()
+            instance?.setKeepScreenAwakeOverlay(hasKeepAwakeOwners())
             instance?.renderStopOverlay(shouldShow, label, queuedCount)
         }
 
@@ -118,8 +128,13 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        if (hasKeepAwakeOwners() || MacroForegroundService.isExecutingRoutine || stopOverlayExplicitVisible) {
+        if (MacroForegroundService.isExecutingRoutine) {
             acquireKeepAwake("fgs_execution")
+            renderStopOverlay(true, stopOverlayLabel, stopOverlayQueuedCount)
+        } else if (hasKeepAwakeOwners() || stopOverlayExplicitVisible) {
+            if (hasKeepAwakeOwners()) {
+                setKeepScreenAwakeOverlay(true)
+            }
             renderStopOverlay(true, stopOverlayLabel, stopOverlayQueuedCount)
         }
     }
@@ -337,8 +352,15 @@ class AgentAccessibilityService : AccessibilityService() {
 
         val exactMatch = text.equals(targetText, ignoreCase = true)
             || desc.equals(targetText, ignoreCase = true)
-        val containsMatch = text.contains(targetText, ignoreCase = true)
+        val rawContainsMatch = text.contains(targetText, ignoreCase = true)
             || desc.contains(targetText, ignoreCase = true)
+        // Guard: when searching partially for "Send", never accidentally tap
+        // "Send a voice message" / voice / mic buttons after a text message was sent.
+        val isVoiceControl = text.contains("voice", ignoreCase = true) ||
+            desc.contains("voice", ignoreCase = true) ||
+            desc.contains("audio", ignoreCase = true)
+        val containsMatch = rawContainsMatch &&
+            !(targetText.equals("send", ignoreCase = true) && isVoiceControl)
         val matches = if (exactOnly) exactMatch else containsMatch
 
         if (matches && (!skipEditable || !node.isEditable) && clickNodeOrParent(node)) {
@@ -985,38 +1007,41 @@ class AgentAccessibilityService : AccessibilityService() {
         stopOverlayHandler.post {
             autoCollapseRunnable?.let { stopOverlayHandler.removeCallbacks(it) }
             autoCollapseRunnable = null
-
-            stopOverlayStopping = true
-            renderStopOverlay(
-                visible = true,
-                label = stopOverlayLabel,
-                queuedCount = stopOverlayQueuedCount
-            )
-
             stoppingResetRunnable?.let { stopOverlayHandler.removeCallbacks(it) }
-            val resetRunnable = Runnable {
-                if (stopOverlayStopping) {
-                    stopOverlayStopping = false
-                    stopOverlayExpanded = false
-                    renderStopOverlay(
-                        visible = stopOverlayExplicitVisible || hasKeepAwakeOwners(),
-                        label = stopOverlayLabel,
-                        queuedCount = stopOverlayQueuedCount
-                    )
-                }
-            }
-            stoppingResetRunnable = resetRunnable
-            stopOverlayHandler.postDelayed(resetRunnable, 2500L)
+            stoppingResetRunnable = null
 
+            val noMoreQueued = clearQueue || stopOverlayQueuedCount <= 0
             Toast.makeText(
                 this,
                 if (clearQueue) "🛑 Stopping task & clearing queue..." else "⏹ Stopping active task...",
                 Toast.LENGTH_SHORT
             ).show()
+
             MainActivity.dispatchEmergencyStop(this, clearQueue = clearQueue)
-            if (clearQueue || !MainActivity.isDartReady || MainActivity.channelSink == null) {
-                releaseKeepAwake("fgs_execution")
+
+            if (noMoreQueued || !MainActivity.isDartReady || MainActivity.channelSink == null) {
+                clearAllKeepAwake()
                 MacroForegroundService.startListener(this)
+            } else {
+                stopOverlayStopping = true
+                renderStopOverlay(
+                    visible = true,
+                    label = stopOverlayLabel,
+                    queuedCount = stopOverlayQueuedCount
+                )
+                val resetRunnable = Runnable {
+                    if (stopOverlayStopping) {
+                        stopOverlayStopping = false
+                        stopOverlayExpanded = false
+                        renderStopOverlay(
+                            visible = stopOverlayExplicitVisible || hasKeepAwakeOwners(),
+                            label = stopOverlayLabel,
+                            queuedCount = stopOverlayQueuedCount
+                        )
+                    }
+                }
+                stoppingResetRunnable = resetRunnable
+                stopOverlayHandler.postDelayed(resetRunnable, 2500L)
             }
         }
     }
