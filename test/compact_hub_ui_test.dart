@@ -238,6 +238,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          key: const ValueKey('dark_palette_app'),
           theme: _darkAppTheme(),
           home: Builder(
             builder: (context) {
@@ -247,6 +248,7 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
       expect(darkPalette.isDark, isTrue);
       expect(darkPalette.surfaceCard, const Color(0xFF151D30));
       expect(darkPalette.textPrimary, const Color(0xFFF8FAFC));
@@ -452,11 +454,65 @@ void main() {
       expect(leftDx, lessThan(rightDx));
 
       // Tapping compact trigger row opens the focused Trigger Config sheet.
-      await tester.tap(find.text('Time Interval'));
+      await tester.tap(find.text('Periodic Interval'));
       await tester.pumpAndSettle();
 
       expect(find.text('Restrict Active Hours Window'), findsOneWidget);
       expect(find.text('Done'), findsOneWidget);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.text('Restrict Active Hours Window'), findsNothing);
+    });
+
+    testWidgets(
+        'all 3 editors and hub render cleanly on narrow 360px phones without overflow',
+        (tester) async {
+      setViewport(tester, const Size(360, 760));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _darkAppTheme(),
+          home: SkillsPersonasScreen(aiService: _StubAiService()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Personas & Skills Hub'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('narrow_persona'),
+          theme: _darkAppTheme(),
+          home: PersonaEditorScreen(
+            personaToEdit: samplePersonas.first,
+            aiService: _StubAiService(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Persona'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('narrow_skill'),
+          theme: _darkAppTheme(),
+          home: SkillEditorScreen(
+            skillToEdit: sampleSkills.first,
+            aiService: _StubAiService(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Skill Recipe'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('narrow_routine'),
+          theme: _darkAppTheme(),
+          home: RoutineEditorScreen(routineToEdit: sampleRoutines.first),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Routine'), findsOneWidget);
     });
   });
 }

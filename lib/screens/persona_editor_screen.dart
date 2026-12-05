@@ -438,7 +438,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
                     children: [
                       Icon(Icons.tune_rounded, size: 15),
                       SizedBox(width: 6),
-                      Text('Visual Studio'),
+                      Flexible(
+                        child: Text('Visual', overflow: TextOverflow.ellipsis),
+                      ),
                     ],
                   ),
                 ),
@@ -449,7 +451,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
                     children: [
                       Icon(Icons.data_object_rounded, size: 15),
                       SizedBox(width: 6),
-                      Text('JSON Editor'),
+                      Flexible(
+                        child: Text('JSON', overflow: TextOverflow.ellipsis),
+                      ),
                     ],
                   ),
                 ),

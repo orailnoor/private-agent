@@ -982,18 +982,19 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: reqConfirm
-                          ? palette.warningBg
-                          : palette.surfaceInset,
+                  Material(
+                    color: reqConfirm
+                        ? palette.warningBg
+                        : palette.surfaceInset,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
+                      side: BorderSide(
                         color: reqConfirm
                             ? palette.warningFg.withValues(alpha: 0.45)
                             : palette.borderSubtle,
                       ),
                     ),
+                    clipBehavior: Clip.antiAlias,
                     child: SwitchListTile(
                       dense: true,
                       title: Text(
@@ -1243,7 +1244,9 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                     children: [
                       Icon(Icons.auto_fix_high_rounded, size: 15),
                       SizedBox(width: 6),
-                      Text('Visual Composer'),
+                      Flexible(
+                        child: Text('Visual', overflow: TextOverflow.ellipsis),
+                      ),
                     ],
                   ),
                 ),
@@ -1254,7 +1257,9 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                     children: [
                       Icon(Icons.data_object_rounded, size: 15),
                       SizedBox(width: 6),
-                      Text('JSON Editor'),
+                      Flexible(
+                        child: Text('JSON', overflow: TextOverflow.ellipsis),
+                      ),
                     ],
                   ),
                 ),
