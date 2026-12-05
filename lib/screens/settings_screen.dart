@@ -46,6 +46,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   late TextEditingController _telegramTokenController;
   bool _obscureKey = true;
   bool _telegramEnabled = false;
+  bool _autoProceedOnPersonaTimeout = false;
+  bool _attachScreenshotOnTask = false;
   double _maxSteps = 15;
   bool _disableMaxSteps = false;
   late TextEditingController _maxTokensController;
@@ -59,6 +61,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _canScheduleExactAlarms = true;
   bool _canDrawOverlays = false;
   bool _canUseFullScreenIntent = true;
+  bool _isNotificationAccessGranted = false;
+  bool _isReceiveSmsGranted = false;
+  bool _isCallLogGranted = false;
 
   final PersonaService _personaService = PersonaService();
   final CustomSkillService _customSkillService = CustomSkillService();
@@ -79,6 +84,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       text: widget.telegramService.botToken,
     );
     _telegramEnabled = widget.telegramService.isEnabled;
+    _autoProceedOnPersonaTimeout =
+        widget.telegramService.autoProceedOnPersonaTimeout;
+    _attachScreenshotOnTask =
+        widget.telegramService.attachScreenshotOnTaskComplete;
     _maxSteps = widget.aiService.rawMaxSteps.toDouble();
     _disableMaxSteps = widget.aiService.disableMaxSteps;
     _temperature = widget.aiService.temperature;
@@ -211,9 +220,21 @@ class _SettingsScreenState extends State<SettingsScreen>
     final overlayGranted = FeatureFlags.floatingOverlayEnabled
         ? await FlutterOverlayWindow.isPermissionGranted()
         : false;
+    final notifAccess =
+        await widget.screenAutomationService.isNotificationAccessEnabled();
+    final nativePerms =
+        await widget.screenAutomationService.checkNativePermissions(const [
+      'android.permission.RECEIVE_SMS',
+      'android.permission.READ_CALL_LOG',
+    ]);
     if (mounted) {
       setState(() {
         _isOverlayPermissionGranted = overlayGranted;
+        _isNotificationAccessGranted = notifAccess;
+        _isReceiveSmsGranted =
+            nativePerms['android.permission.RECEIVE_SMS'] ?? false;
+        _isCallLogGranted =
+            nativePerms['android.permission.READ_CALL_LOG'] ?? false;
       });
     }
   }
@@ -233,6 +254,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     widget.telegramService.saveSettings(
       botToken: _telegramTokenController.text.trim(),
       isEnabled: _telegramEnabled,
+      autoProceedOnPersonaTimeout: _autoProceedOnPersonaTimeout,
+      attachScreenshotOnTaskComplete: _attachScreenshotOnTask,
     );
 
     widget.aiService.saveMaxSteps(_maxSteps.toInt());
@@ -857,6 +880,30 @@ class _SettingsScreenState extends State<SettingsScreen>
                 },
                 contentPadding: EdgeInsets.zero,
               ),
+              SwitchListTile(
+                title: const Text('Auto-Proceed After Persona Timeout'),
+                subtitle: const Text(
+                  'If a Telegram persona confirmation times out (2 min), continue with the suggested persona instead of cancelling',
+                ),
+                value: _autoProceedOnPersonaTimeout,
+                onChanged: (val) {
+                  setState(() => _autoProceedOnPersonaTimeout = val);
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
+              SwitchListTile(
+                title: const Text('Attach Screenshot After Telegram Tasks'),
+                subtitle: const Text(
+                  'Send a final screenshot when a Telegram UI automation task completes',
+                ),
+                value: _attachScreenshotOnTask,
+                onChanged: (val) {
+                  setState(() => _attachScreenshotOnTask = val);
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
             ],
           ),
 
@@ -1198,7 +1245,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       'Notifications': Icons.notifications,
     };
 
-    final list = permissionMap.entries.map((entry) {
+    final list = permissionMap.entries.map<Widget>((entry) {
       final status = _permissions[entry.key];
       final isGranted = status?.isGranted ?? false;
 
@@ -1263,6 +1310,95 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
       );
     }
+
+    list.addAll([
+      const Divider(height: 16),
+      ListTile(
+        leading: const Icon(Icons.notifications_active_outlined),
+        title: const Text('Notification Access (Optional)'),
+        subtitle: Text(
+          _isNotificationAccessGranted
+              ? 'Granted: Notification triggers active'
+              : 'Optional: needed only for New Notification routine triggers',
+          style: TextStyle(
+            color: _isNotificationAccessGranted
+                ? Theme.of(context).colorScheme.primary
+                : Colors.orange,
+            fontSize: 12,
+          ),
+        ),
+        trailing: _isNotificationAccessGranted
+            ? Icon(
+                Icons.check_circle,
+                color: Theme.of(context).colorScheme.primary,
+              )
+            : TextButton(
+                onPressed: () async {
+                  await widget.screenAutomationService
+                      .openNotificationAccessSettings();
+                },
+                child: const Text('Grant'),
+              ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.mark_chat_unread_outlined),
+        title: const Text('Receive SMS (Optional)'),
+        subtitle: Text(
+          _isReceiveSmsGranted
+              ? 'Granted: New SMS triggers active'
+              : 'Optional: needed only for New SMS routine triggers',
+          style: TextStyle(
+            color: _isReceiveSmsGranted
+                ? Theme.of(context).colorScheme.primary
+                : Colors.orange,
+            fontSize: 12,
+          ),
+        ),
+        trailing: _isReceiveSmsGranted
+            ? Icon(
+                Icons.check_circle,
+                color: Theme.of(context).colorScheme.primary,
+              )
+            : TextButton(
+                onPressed: () async {
+                  await widget.screenAutomationService.requestNativePermissions(
+                    const ['android.permission.RECEIVE_SMS'],
+                  );
+                  await _checkPermissions();
+                },
+                child: const Text('Grant'),
+              ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.call_received_rounded),
+        title: const Text('Call Log / Caller ID (Optional)'),
+        subtitle: Text(
+          _isCallLogGranted
+              ? 'Granted: Incoming Call caller filter active'
+              : 'Optional: needed to read caller number on Incoming Call triggers',
+          style: TextStyle(
+            color: _isCallLogGranted
+                ? Theme.of(context).colorScheme.primary
+                : Colors.orange,
+            fontSize: 12,
+          ),
+        ),
+        trailing: _isCallLogGranted
+            ? Icon(
+                Icons.check_circle,
+                color: Theme.of(context).colorScheme.primary,
+              )
+            : TextButton(
+                onPressed: () async {
+                  await widget.screenAutomationService.requestNativePermissions(
+                    const ['android.permission.READ_CALL_LOG'],
+                  );
+                  await _checkPermissions();
+                },
+                child: const Text('Grant'),
+              ),
+      ),
+    ]);
 
     return list;
   }

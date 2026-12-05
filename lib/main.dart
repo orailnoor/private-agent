@@ -6,6 +6,7 @@ import 'dart:developer';
 import 'config/feature_flags.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
+import 'services/agent_runtime_service.dart';
 import 'overlay_main.dart';
 
 @pragma("vm:entry-point")
@@ -66,6 +67,16 @@ void main() async {
   }
 
   final onboardingCompleted = prefs.getBool('onboarding_completed') ?? false;
+  if (onboardingCompleted) {
+    try {
+      await AgentRuntimeService().ensureInitialized().timeout(
+        const Duration(seconds: 8),
+        onTimeout: () {},
+      );
+    } catch (e) {
+      log('AgentRuntimeService init warning: $e');
+    }
+  }
 
   runApp(PrivateAgentApp(onboardingCompleted: onboardingCompleted));
 }
@@ -166,6 +177,12 @@ class PrivateAgentApp extends StatelessWidget {
           home: onboardingCompleted
               ? const HomeScreen()
               : const OnboardingScreen(),
+          builder: (context, child) {
+            if (MediaQuery.sizeOf(context).isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return child ?? const SizedBox.shrink();
+          },
         );
       },
     );

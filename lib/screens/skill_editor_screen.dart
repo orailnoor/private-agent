@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/custom_skill.dart';
 import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
+import '../services/persona_service.dart';
 import '../services/teach_mode_service.dart';
 import '../widgets/ai_composer_sheet.dart';
 
@@ -263,6 +264,12 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       await _skillService.saveDraft(skill);
     } else {
       await _skillService.saveSkill(skill);
+      if (widget.skillToEdit == null && skill.isEnabled) {
+        await PersonaService().assignSkillToDefaultAndMatchingPersonas(
+          skill.id,
+          category: skill.category,
+        );
+      }
     }
 
     if (mounted) {

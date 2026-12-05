@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_persona.dart';
+import 'persona_memory_service.dart';
 
 class PersonaService {
   static final PersonaService _instance = PersonaService._internal();
@@ -12,25 +13,32 @@ class PersonaService {
 
   List<AgentPersona> _personas = [];
   String _activePersonaId = 'general_assistant';
+  bool _isAutoPersonaMode = true;
   bool _isLoaded = false;
   bool _skipDiskIoForTest = false;
   Future<Directory> Function()? _directoryProvider;
 
   final ValueNotifier<AgentPersona?> activePersonaNotifier = ValueNotifier(null);
+  final ValueNotifier<bool> autoPersonaModeNotifier = ValueNotifier(true);
   final ValueNotifier<int> personasChangedNotifier = ValueNotifier(0);
+
+  bool get isAutoPersonaMode => _isAutoPersonaMode;
 
   @visibleForTesting
   void configureForTest({
     List<AgentPersona>? initialPersonas,
     String activePersonaId = 'general_assistant',
+    bool isAutoPersonaMode = true,
     Future<Directory> Function()? directoryProvider,
     bool skipDiskIo = false,
   }) {
     _personas = initialPersonas != null ? List.from(initialPersonas) : [];
     _activePersonaId = activePersonaId;
+    _isAutoPersonaMode = isAutoPersonaMode;
     _directoryProvider = directoryProvider;
     _skipDiskIoForTest = skipDiskIo;
     _isLoaded = true;
+    autoPersonaModeNotifier.value = isAutoPersonaMode;
     _updateActiveNotifier();
     personasChangedNotifier.value++;
   }
@@ -46,6 +54,8 @@ class PersonaService {
     if (_isLoaded) return;
     final prefs = await SharedPreferences.getInstance();
     _activePersonaId = prefs.getString('active_persona_id') ?? 'general_assistant';
+    _isAutoPersonaMode = prefs.getBool('auto_persona_mode') ?? true;
+    autoPersonaModeNotifier.value = _isAutoPersonaMode;
 
     try {
       final file = await _localFile;
@@ -94,11 +104,70 @@ class PersonaService {
   }
 
   AgentPersona getActivePersona() {
+    if (_isAutoPersonaMode) {
+      return getDefaultFallbackPersona();
+    }
     final live = getAllPersonas();
     for (final p in live) {
       if (p.id == _activePersonaId) return p;
     }
     return live.isNotEmpty ? live.first : _getDefaultPersonas().first;
+  }
+
+  AgentPersona getDefaultFallbackPersona() {
+    final live = getAllPersonas();
+    for (final p in live) {
+      if (p.isDefault) return p;
+    }
+    for (final p in live) {
+      if (p.id == 'general_assistant') return p;
+    }
+    return live.isNotEmpty ? live.first : _getDefaultPersonas().first;
+  }
+
+  AgentPersona? findPersonaByQuery(String query) {
+    final clean = query.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    final live = getAllPersonas();
+    for (final p in live) {
+      if (p.id.toLowerCase() == clean) return p;
+    }
+    for (final p in live) {
+      if (p.name.trim().toLowerCase() == clean) return p;
+    }
+    for (final p in live) {
+      if (p.name.toLowerCase().contains(clean) ||
+          p.id.toLowerCase().contains(clean)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  Future<void> setAutoPersonaMode(bool enabled) async {
+    _isAutoPersonaMode = enabled;
+    if (!_skipDiskIoForTest) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('auto_persona_mode', enabled);
+    }
+    autoPersonaModeNotifier.value = enabled;
+    _updateActiveNotifier();
+    personasChangedNotifier.value++;
+  }
+
+  Future<void> pinPersona(String id) async {
+    if (_personas.any((p) => p.id == id && !p.isDraft)) {
+      _activePersonaId = id;
+      _isAutoPersonaMode = false;
+      if (!_skipDiskIoForTest) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('active_persona_id', id);
+        await prefs.setBool('auto_persona_mode', false);
+      }
+      autoPersonaModeNotifier.value = false;
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
   }
 
   Future<void> setActivePersona(String id) async {
@@ -230,6 +299,44 @@ class PersonaService {
     personasChangedNotifier.value++;
   }
 
+  /// Ensures a newly created or saved-as-copy skill is immediately usable by the
+  /// default persona (and matching specialist persona, e.g. Messaging Agent).
+  Future<void> assignSkillToDefaultAndMatchingPersonas(
+    String skillId, {
+    String category = '',
+  }) async {
+    if (skillId.trim().isEmpty) return;
+    await init();
+
+    final normalizedCategory = category.trim().toLowerCase();
+    final targetIds = <String>{
+      getDefaultFallbackPersona().id,
+      'general_assistant',
+      if (!isAutoPersonaMode) _activePersonaId,
+      if (normalizedCategory == 'messaging') 'messaging_specialist',
+      if (normalizedCategory == 'media') 'media_agent',
+      if (normalizedCategory == 'system') 'device_operator',
+    };
+
+    var changed = false;
+    for (int i = 0; i < _personas.length; i++) {
+      final p = _personas[i];
+      if (p.isDraft || !targetIds.contains(p.id)) continue;
+      if (!p.assignedSkillIds.contains(skillId)) {
+        _personas[i] = p.copyWith(
+          assignedSkillIds: [...p.assignedSkillIds, skillId],
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await _saveAll();
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
+  }
+
   Future<void> removeSkillReferences(String skillId) async {
     var changed = false;
     for (int i = 0; i < _personas.length; i++) {
@@ -274,6 +381,9 @@ class PersonaService {
       return; // Prevent deleting the last active persona
     }
     _personas.removeWhere((p) => p.id == id || p.draftOfPersonaId == id);
+    if (target != null && !target.isDraft) {
+      await PersonaMemoryService().deleteMemoryForPersona(id);
+    }
     if (_activePersonaId == id) {
       final remaining = getAllPersonas();
       if (remaining.isNotEmpty) {
@@ -294,7 +404,11 @@ class PersonaService {
   }
 
   Future<void> resetToDefaults() async {
+    final previousIds = _personas.where((p) => !p.isDraft).map((p) => p.id).toList();
     _personas = _getDefaultPersonas();
+    for (final oldId in previousIds) {
+      await PersonaMemoryService().deleteMemoryForPersona(oldId);
+    }
     _activePersonaId = _personas.first.id;
     if (!_skipDiskIoForTest) {
       final prefs = await SharedPreferences.getInstance();

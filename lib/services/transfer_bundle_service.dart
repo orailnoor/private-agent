@@ -2,27 +2,33 @@ import 'dart:convert';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import '../models/custom_skill.dart';
+import '../models/persona_memory.dart';
 import '../models/transfer_bundle.dart';
 import 'custom_skill_service.dart';
+import 'persona_memory_service.dart';
 import 'persona_service.dart';
 import 'routine_scheduler_service.dart';
 import 'routine_service.dart';
+import 'trigger_registry.dart';
 
 class TransferBundleService {
   final CustomSkillService _skillService;
   final PersonaService _personaService;
   final RoutineService _routineService;
   final RoutineSchedulerService? _schedulerService;
+  final PersonaMemoryService _memoryService;
 
   TransferBundleService({
     CustomSkillService? skillService,
     PersonaService? personaService,
     RoutineService? routineService,
     RoutineSchedulerService? schedulerService,
+    PersonaMemoryService? memoryService,
   })  : _skillService = skillService ?? CustomSkillService(),
         _personaService = personaService ?? PersonaService(),
         _routineService = routineService ?? RoutineService(),
-        _schedulerService = schedulerService;
+        _schedulerService = schedulerService,
+        _memoryService = memoryService ?? PersonaMemoryService();
 
   /// Computes full export selection including linked Persona, Unlock Skill,
   /// Assigned Skills, and recursive composable Sub-Skills when
@@ -130,10 +136,21 @@ class TransferBundleService {
   }
 
   /// Builds a clean portable [TransferBundle] for the selected IDs.
-  TransferBundle buildBundle(DependencyResolutionResult selection) {
+  TransferBundle buildBundle(
+    DependencyResolutionResult selection, {
+    Map<String, PersonaMemoryState> personaMemories = const {},
+  }) {
     final allSkills = _skillService.getAllSkills(includeDisabled: true);
     final allPersonas = _personaService.getAllPersonas();
     final allRoutines = _routineService.getAllRoutines();
+
+    final filteredMemories = <String, PersonaMemoryState>{};
+    for (final personaId in selection.finalPersonaIds) {
+      final mem = personaMemories[personaId];
+      if (mem != null && !mem.isEmpty) {
+        filteredMemories[personaId] = mem.copyWith(personaId: personaId);
+      }
+    }
 
     return TransferBundle(
       skills: allSkills
@@ -153,7 +170,25 @@ class TransferBundleService {
       routines: allRoutines
           .where((r) => selection.finalRoutineIds.contains(r.id))
           .toList(),
+      personaMemories: filteredMemories,
     );
+  }
+
+  /// Async bundle builder that loads fresh persisted memory states from disk.
+  Future<TransferBundle> buildBundleAsync(
+    DependencyResolutionResult selection, {
+    bool includePersonaMemories = true,
+  }) async {
+    final memories = <String, PersonaMemoryState>{};
+    if (includePersonaMemories) {
+      for (final personaId in selection.finalPersonaIds) {
+        final mem = await _memoryService.loadMemory(personaId);
+        if (!mem.isEmpty) {
+          memories[personaId] = mem;
+        }
+      }
+    }
+    return buildBundle(selection, personaMemories: memories);
   }
 
   /// Strictly parses a `privateagent_bundle_v1` JSON string and builds an
@@ -202,16 +237,24 @@ class TransferBundleService {
     final personaReviews = bundle.personas.map((incoming) {
       final match = _findPersonaConflict(incoming, localPersonas);
       final local = match?.item;
+      final incomingMem = bundle.personaMemories[incoming.id];
+      final memSubtitle = incomingMem != null && !incomingMem.isEmpty
+          ? ' • Mem: ${incomingMem.coreFacts.length}F/${incomingMem.entityProfiles.length}C/${incomingMem.episodes.length}E'
+          : '';
       return ImportItemReview<AgentPersona>(
         item: incoming,
         id: incoming.id,
         title: incoming.name,
-        subtitle: '${incoming.assignedSkillIds.length} scoped skills',
+        subtitle: '${incoming.assignedSkillIds.length} scoped skills$memSubtitle',
         hasConflict: local != null,
         conflictReason: match?.reason,
         existingLocalItem: local,
-        diffLines:
-            local != null ? _buildPersonaDiffLines(local, incoming) : const [],
+        diffLines: local != null
+            ? _buildPersonaDiffLines(local, incoming,
+                incomingMemory: incomingMem)
+            : (incomingMem != null && !incomingMem.isEmpty
+                ? ['Includes Persona Memory (${incomingMem.summaryCountsLabel})']
+                : const []),
         isActiveOrCritical: local != null && local.id == activePersonaId,
         conflictAction:
             local != null ? ImportConflictAction.clone : ImportConflictAction.overwrite,
@@ -221,17 +264,27 @@ class TransferBundleService {
     final routineReviews = bundle.routines.map((incoming) {
       final match = _findRoutineConflict(incoming, localRoutines);
       final local = match?.item;
+      final triggerSummary =
+          TriggerRegistry().summarizeRoutineTriggers(incoming);
+      final reqPerms =
+          TriggerRegistry().requiredPermissionsForRoutine(incoming);
+      final newRoutineHints = local == null && reqPerms.isNotEmpty
+          ? [
+              'Requires: ${reqPerms.map((p) => p.displayName).join(', ')}',
+            ]
+          : const <String>[];
       return ImportItemReview<AutonomousRoutine>(
         item: incoming,
         id: incoming.id,
         title: incoming.name,
         subtitle:
-            'Persona: ${incoming.personaId} • ${incoming.executionMode.name}',
+            'Persona: ${incoming.personaId} • ${incoming.executionMode.name} • $triggerSummary',
         hasConflict: local != null,
         conflictReason: match?.reason,
         existingLocalItem: local,
-        diffLines:
-            local != null ? _buildRoutineDiffLines(local, incoming) : const [],
+        diffLines: local != null
+            ? _buildRoutineDiffLines(local, incoming)
+            : newRoutineHints,
         isActiveOrCritical: local != null && local.isEnabled,
         conflictAction:
             local != null ? ImportConflictAction.clone : ImportConflictAction.overwrite,
@@ -430,6 +483,7 @@ class TransferBundleService {
       }
     }
 
+    final pendingMemoryOps = <Future<void> Function()>[];
     for (final review in plan.personaReviews) {
       if (!review.willBeApplied) continue;
       final incoming = review.item;
@@ -443,14 +497,32 @@ class TransferBundleService {
           .map((sid) => skillIdRemap[sid] ?? sid)
           .toList();
 
-      personasToSave.add(incoming.copyWith(
+      final savedPersona = incoming.copyWith(
         id: targetId,
         name: isClone ? '${incoming.name} (Imported)' : incoming.name,
         isDefault: isOverwrite ? review.existingLocalItem!.isDefault : false,
         assignedSkillIds: remappedSkillIds,
         clearDraftOfPersonaId: true,
         clearPreviousVersionSnapshot: true,
-      ));
+      );
+      personasToSave.add(savedPersona);
+
+      final incomingMem = plan.bundle.personaMemories[incoming.id];
+      if (incomingMem != null && !incomingMem.isEmpty) {
+        pendingMemoryOps.add(() async {
+          if (isOverwrite && !plan.overwriteReplacesMemory) {
+            await _memoryService.mergeMemory(
+              targetId,
+              incomingMem,
+              savedPersona.memoryConfig,
+            );
+          } else {
+            await _memoryService.replaceMemory(
+              incomingMem.copyWith(personaId: targetId),
+            );
+          }
+        });
+      }
     }
 
     // 3. Routines
@@ -497,6 +569,9 @@ class TransferBundleService {
     }
     if (personasToSave.isNotEmpty) {
       await _personaService.applyImportedPersonas(personasToSave);
+      for (final op in pendingMemoryOps) {
+        await op();
+      }
     }
     if (routinesToSave.isNotEmpty) {
       await _routineService.applyImportedRoutines(routinesToSave);
@@ -592,7 +667,10 @@ class TransferBundleService {
   }
 
   List<String> _buildPersonaDiffLines(
-      AgentPersona local, AgentPersona incoming) {
+    AgentPersona local,
+    AgentPersona incoming, {
+    PersonaMemoryState? incomingMemory,
+  }) {
     final diffs = <String>[];
     if (local.name != incoming.name) {
       diffs.add('Name: "${local.name}" → "${incoming.name}"');
@@ -608,6 +686,12 @@ class TransferBundleService {
     if (local.temperatureOverride != incoming.temperatureOverride) {
       diffs.add(
           'Temperature: ${local.temperatureOverride?.toStringAsFixed(1) ?? "Default"} → ${incoming.temperatureOverride?.toStringAsFixed(1) ?? "Default"}');
+    }
+    if (local.memoryConfig != incoming.memoryConfig) {
+      diffs.add('Memory guardrails modified');
+    }
+    if (incomingMemory != null && !incomingMemory.isEmpty) {
+      diffs.add('Includes Persona Memory (${incomingMemory.summaryCountsLabel})');
     }
     if (diffs.isEmpty) diffs.add('Identical configuration');
     return diffs;
@@ -629,9 +713,24 @@ class TransferBundleService {
       diffs.add(
           'Mode: ${local.executionMode.name} → ${incoming.executionMode.name}');
     }
-    if (local.schedule.intervalMinutes != incoming.schedule.intervalMinutes ||
-        local.schedule.type != incoming.schedule.type) {
-      diffs.add('Schedule configuration modified');
+    if (local.activeUserPolicy != incoming.activeUserPolicy) {
+      diffs.add(
+          'Active-user policy: ${local.activeUserPolicy.label} → ${incoming.activeUserPolicy.label}');
+    }
+    final localTriggersJson = jsonEncode(
+      local.effectiveTriggers.map((t) => t.toJson()).toList(),
+    );
+    final incomingTriggersJson = jsonEncode(
+      incoming.effectiveTriggers.map((t) => t.toJson()).toList(),
+    );
+    if (localTriggersJson != incomingTriggersJson) {
+      final reg = TriggerRegistry();
+      diffs.add(
+          'Triggers: ${reg.summarizeRoutineTriggers(local)} → ${reg.summarizeRoutineTriggers(incoming)}');
+    }
+    final reqPerms = TriggerRegistry().requiredPermissionsForRoutine(incoming);
+    if (reqPerms.isNotEmpty) {
+      diffs.add('Requires: ${reqPerms.map((p) => p.displayName).join(', ')}');
     }
     if (diffs.isEmpty) diffs.add('Identical configuration');
     return diffs;

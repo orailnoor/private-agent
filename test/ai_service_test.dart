@@ -1,5 +1,30 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:private_agent/services/ai_service.dart';
+
+class _TestSequenceAiService extends AiService {
+  final List<AiResponse> responses;
+  int calls = 0;
+  final List<int?> seenMinMaxTokens = [];
+
+  _TestSequenceAiService(this.responses);
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<AiResponse> sendTaskMessage(
+    String systemPrompt,
+    String prompt, {
+    double? temperatureOverride,
+    int? minMaxTokens,
+  }) async {
+    seenMinMaxTokens.add(minMaxTokens);
+    final idx = calls < responses.length ? calls : responses.length - 1;
+    calls++;
+    return responses[idx];
+  }
+}
 
 void main() {
   test('recognizes only the NVIDIA hosted API URL', () {
@@ -45,5 +70,117 @@ void main() {
 
     final plainChat = ai.parseAction('Hello! How can I help you today?');
     expect(plainChat, isNull);
+  });
+
+  group('extractJsonObject & sendStructuredJsonRequest resilience', () {
+    test('ignores unmatched braces inside strings and trailing extra braces or prose', () {
+      const raw = '''
+<think>Thinking with {unbalanced brace...</think>
+{
+  "skill": {
+    "id": "demo_skill",
+    "steps": [
+      {
+        "step_number": 1,
+        "instruction": "Type {recipient or {{token in chat and send"
+      }
+    ]
+  },
+  "rationale": "Uses {recipient} safely"
+}
+}}}
+Note: customize {another_placeholder} if desired.
+''';
+      final extracted = AiService.extractJsonObject(raw);
+      final decoded = jsonDecode(extracted) as Map<String, dynamic>;
+      expect((decoded['skill'] as Map)['id'], 'demo_skill');
+      expect(decoded['rationale'], 'Uses {recipient} safely');
+    });
+
+    test('repairs truncated steps array and mismatched }}} instead of corrupting closing order', () {
+      const truncatedAtStep = '''
+{
+  "skill": {
+    "id": "wa_reply",
+    "steps": [
+      {
+        "step_number": 1,
+        "instruction": "Open WhatsApp"
+      }
+''';
+      final decoded1 = jsonDecode(AiService.extractJsonObject(truncatedAtStep))
+          as Map<String, dynamic>;
+      final steps1 = (decoded1['skill'] as Map)['steps'] as List;
+      expect(steps1.length, 1);
+
+      const omittedBracketTripleBrace = '''
+{
+  "skill": {
+    "id": "wa_reply_2",
+    "steps": [
+      {
+        "step_number": 1,
+        "instruction": "Tap Send"
+      }
+      }}}
+''';
+      final decoded2 = jsonDecode(
+        AiService.extractJsonObject(omittedBracketTripleBrace),
+      ) as Map<String, dynamic>;
+      expect((decoded2['skill'] as Map)['id'], 'wa_reply_2');
+      expect(((decoded2['skill'] as Map)['steps'] as List).length, 1);
+    });
+
+    test('sanitizes comments, trailing commas, raw newlines, invalid regex escapes, and truncated strings', () {
+      const messy = '''
+```json
+{
+  // explanatory comment
+  "skill": {
+    "id": "regex_test",
+    "steps": [
+      {
+        "step_number": 1,
+        "instruction": "Line one
+Line two with \\d+ digits",
+        "expected_element_hint": "OK",
+      },
+    ],
+  },
+  "rationale": "Truncated explanation mid-sentence
+''';
+      final decoded =
+          jsonDecode(AiService.extractJsonObject(messy)) as Map<String, dynamic>;
+      final skill = decoded['skill'] as Map<String, dynamic>;
+      expect(skill['id'], 'regex_test');
+      final steps = skill['steps'] as List;
+      expect(steps.length, 1);
+      expect((steps.first as Map)['instruction'], contains('Line one\nLine two'));
+      expect(decoded['rationale'], 'Truncated explanation mid-sentence');
+    });
+
+    test('sendStructuredJsonRequest retries on parse failure when parseRetries > 0', () async {
+      final seqAi = _TestSequenceAiService([
+        AiResponse('Sorry, let me think about that first.', 50,
+            finishReason: 'length'),
+        AiResponse(
+          jsonEncode({'ok': true, 'recovered': 'yes'}),
+          80,
+          finishReason: 'stop',
+        ),
+      ]);
+
+      final res = await seqAi.sendStructuredJsonRequest(
+        systemPrompt: 'sys',
+        prompt: 'user',
+        minMaxTokens: 4096,
+        parseRetries: 1,
+      );
+
+      expect(res['ok'], isTrue);
+      expect(res['recovered'], 'yes');
+      expect(seqAi.calls, 2);
+      expect(seqAi.seenMinMaxTokens, [4096, 8192]);
+    });
   });
 }

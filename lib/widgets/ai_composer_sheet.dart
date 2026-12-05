@@ -206,7 +206,7 @@ class _AiComposerSheetState extends State<AiComposerSheet> {
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+        setState(() => _error = _formatComposerError(e));
       }
     } finally {
       if (mounted) setState(() => _isGenerating = false);
@@ -257,11 +257,18 @@ class _AiComposerSheetState extends State<AiComposerSheet> {
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+        setState(() => _error = _formatComposerError(e));
       }
     } finally {
       if (mounted) setState(() => _isGenerating = false);
     }
+  }
+
+  String _formatComposerError(Object error) {
+    if (error is FormatException) {
+      return 'AI returned malformed or incomplete JSON (${error.message}). Please try again.';
+    }
+    return error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
   }
 
   Future<void> _finishWithSelection({

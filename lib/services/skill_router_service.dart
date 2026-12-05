@@ -62,10 +62,16 @@ class SkillRouterService {
       return null;
     }
 
+    // Prioritize user-created skills before built-in system templates
+    final orderedSkills = [
+      ...availableSkills.where((s) => !s.isSystemTemplate),
+      ...availableSkills.where((s) => s.isSystemTemplate),
+    ];
+
     // Fast-path keyword check for deterministic fallback if LLM fails
     final lowerGoal = userGoal.toLowerCase();
     CustomSkill? keywordCandidate;
-    for (final skill in availableSkills) {
+    for (final skill in orderedSkills) {
       for (final kw in skill.triggerKeywords) {
         if (kw.trim().isNotEmpty && lowerGoal.contains(kw.toLowerCase())) {
           keywordCandidate = skill;
@@ -75,11 +81,12 @@ class SkillRouterService {
       if (keywordCandidate != null) break;
     }
 
-    final skillsSchema = availableSkills
+    final skillsSchema = orderedSkills
         .map((s) => {
               'id': s.id,
               'name': s.name,
               'description': s.description,
+              'is_custom': !s.isSystemTemplate,
               'trigger_keywords': s.triggerKeywords,
               'parameters': s.parameters
                   .map((p) => {
@@ -97,6 +104,7 @@ class SkillRouterService {
     const systemPrompt = '''
 You are a precise task intent router. Analyze the user request against the available skills catalog.
 If the user request can be accomplished by one of the skills, return a JSON object with the matched skill ID and extracted parameters.
+If both a user-created custom skill (is_custom: true) and a built-in system template fit the request, prefer the custom skill.
 If no skill matches, return {"matched_skill_id": null}.
 
 RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):

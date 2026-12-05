@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'trigger_registry.dart';
 
 /// Dart bridge to the native AccessibilityService.
 /// Provides screen reading, UI element interaction, and gesture control.
@@ -508,6 +509,175 @@ class ScreenAutomationService {
     }
   }
 
+  /// Drain pending routine triggers including preserved postponed trigger metadata.
+  Future<List<Map<String, dynamic>>> getPendingRoutineTriggers() async {
+    try {
+      final list = await _invoke<List>('getPendingRoutineTriggers');
+      if (list == null) return [];
+      return list
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Drain all pending native trigger events queued while Dart engine was booting.
+  Future<List<Map<String, dynamic>>> getPendingTriggerEvents() async {
+    try {
+      final list = await _invoke<List>('getPendingTriggerEvents');
+      if (list == null) return [];
+      return list
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Sync active routine trigger index to native Android listeners & receivers.
+  Future<bool> syncTriggerIndex(Map<String, dynamic> index) async {
+    try {
+      return await _invoke<bool>('syncTriggerIndex', {'index': index}) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Schedule a native exact/inexact routine alarm, optionally carrying postponed trigger context.
+  Future<bool> scheduleRoutineAlarm({
+    required String routineId,
+    required int delaySeconds,
+    String? triggerId,
+    String? triggerType,
+    String? triggerPayloadJson,
+  }) async {
+    try {
+      return await _invoke<bool>('scheduleRoutineAlarm', {
+        'routineId': routineId,
+        'delaySeconds': delaySeconds,
+        if (triggerId != null) 'triggerId': triggerId,
+        if (triggerType != null) 'triggerType': triggerType,
+        if (triggerPayloadJson != null)
+          'triggerPayloadJson': triggerPayloadJson,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Cancel scheduled alarms for [routineId] (or a specific [triggerId]).
+  Future<bool> cancelRoutineAlarm(String routineId, {String? triggerId}) async {
+    try {
+      return await _invoke<bool>('cancelRoutineAlarm', {
+        'routineId': routineId,
+        if (triggerId != null) 'triggerId': triggerId,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Check whether PrivateAgent's NotificationListenerService is enabled in Android settings.
+  Future<bool> isNotificationAccessEnabled() async {
+    try {
+      return await _invoke<bool>('isNotificationAccessEnabled') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Open Android's Notification Listener Settings screen.
+  Future<bool> openNotificationAccessSettings() async {
+    try {
+      return await _invoke<bool>('openNotificationAccessSettings') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Check Android runtime permissions by exact manifest permission string.
+  Future<Map<String, bool>> checkNativePermissions(
+    List<String> permissions,
+  ) async {
+    try {
+      final res = await _invoke<Map>('checkNativePermissions', {
+        'permissions': permissions,
+      });
+      if (res == null) return const {};
+      return res.map((k, v) => MapEntry(k.toString(), v == true));
+    } catch (e) {
+      return const {};
+    }
+  }
+
+  /// Request Android runtime permissions via native ActivityCompat dialog.
+  Future<Map<String, bool>> requestNativePermissions(
+    List<String> permissions,
+  ) async {
+    try {
+      final res = await _channel
+          .invokeMapMethod<String, dynamic>(
+            'requestNativePermissions',
+            {'permissions': permissions},
+          )
+          .timeout(const Duration(seconds: 30));
+      if (res == null) return const {};
+      return res.map((k, v) => MapEntry(k.toString(), v == true));
+    } catch (e) {
+      return const {};
+    }
+  }
+
+  static const Map<TriggerPermissionType, String> _runtimePermNameMap = {
+    TriggerPermissionType.receiveSms: 'android.permission.RECEIVE_SMS',
+    TriggerPermissionType.readPhoneState: 'android.permission.READ_PHONE_STATE',
+    TriggerPermissionType.readCallLog: 'android.permission.READ_CALL_LOG',
+    TriggerPermissionType.contacts: 'android.permission.READ_CONTACTS',
+  };
+
+  /// Checks grant status for a set of [TriggerPermissionType] values.
+  Future<Map<TriggerPermissionType, bool>> checkTriggerPermissions(
+    Iterable<TriggerPermissionType> types,
+  ) async {
+    final result = <TriggerPermissionType, bool>{};
+    final runtimePerms = <String>[];
+    for (final t in types) {
+      if (t == TriggerPermissionType.exactAlarm) {
+        result[t] = await canScheduleExactAlarms();
+      } else if (t == TriggerPermissionType.notificationAccess) {
+        result[t] = await isNotificationAccessEnabled();
+      } else if (_runtimePermNameMap.containsKey(t)) {
+        runtimePerms.add(_runtimePermNameMap[t]!);
+      }
+    }
+    if (runtimePerms.isNotEmpty) {
+      final statuses = await checkNativePermissions(runtimePerms);
+      for (final entry in _runtimePermNameMap.entries) {
+        if (types.contains(entry.key)) {
+          result[entry.key] = statuses[entry.value] ?? false;
+        }
+      }
+    }
+    return result;
+  }
+
+  /// Requests or opens system settings for a given [TriggerPermissionType].
+  Future<void> requestTriggerPermission(TriggerPermissionType type) async {
+    if (type == TriggerPermissionType.exactAlarm) {
+      await requestExactAlarmPermission();
+    } else if (type == TriggerPermissionType.notificationAccess) {
+      await openNotificationAccessSettings();
+    } else {
+      final perm = _runtimePermNameMap[type];
+      if (perm != null) {
+        await requestNativePermissions([perm]);
+      }
+    }
+  }
+
   /// Query any telegram message that triggered activity launch while locked/backgrounded
   Future<Map<String, String>?> getPendingTelegramMessage() async {
     try {
@@ -531,6 +701,74 @@ class ScreenAutomationService {
           .toList();
     } catch (e) {
       return [];
+    }
+  }
+
+  /// Drain all pending Telegram inline-keyboard callback queries queued before Dart became ready
+  Future<List<Map<String, String>>> getPendingTelegramCallbacks() async {
+    try {
+      final res = await _invoke<List>('getPendingTelegramCallbacks');
+      if (res == null) return [];
+      return res
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')))
+          .toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Drain any emergency stop request recorded natively while Dart channel was detached
+  Future<({bool requested, bool clearQueue})> consumePendingStop() async {
+    try {
+      final res = await _invoke<Map>('consumePendingStop');
+      if (res == null) return (requested: false, clearQueue: false);
+      return (
+        requested: res['requested'] == true,
+        clearQueue: res['clearQueue'] == true,
+      );
+    } catch (e) {
+      return (requested: false, clearQueue: false);
+    }
+  }
+
+  /// Query local device media (photos, videos, documents) via Android MediaStore
+  Future<List<Map<String, dynamic>>> queryDeviceMedia({
+    String mediaType = 'any',
+    String? query,
+    int limit = 8,
+  }) async {
+    try {
+      final res = await _channel.invokeMethod<List>('queryDeviceMedia', {
+        'mediaType': mediaType,
+        if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+        'limit': limit,
+      }).timeout(const Duration(seconds: 10));
+      if (res == null) return [];
+      return res
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      developer.log('Failed to query device media: $e', name: 'PrivateAgent');
+      return [];
+    }
+  }
+
+  /// Copies a content:// URI or file path into app cache (enforces 50MB limit)
+  Future<String?> copyMediaToCache(
+    String uriOrPath, {
+    String? fileName,
+  }) async {
+    try {
+      return await _channel.invokeMethod<String>('copyMediaToCache', {
+        'uriOrPath': uriOrPath,
+        if (fileName != null && fileName.trim().isNotEmpty)
+          'fileName': fileName.trim(),
+      }).timeout(const Duration(seconds: 20));
+    } catch (e) {
+      developer.log('Failed to copy media to cache: $e', name: 'PrivateAgent');
+      return null;
     }
   }
 
@@ -582,6 +820,23 @@ class ScreenAutomationService {
       return await _invoke<bool>('setTaskKeepAwake', {
         'enabled': enabled,
         'owner': owner,
+      }) ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Sync the native draggable floating Stop pill across apps
+  Future<bool> updateStopOverlayState({
+    required bool visible,
+    String? label,
+    int queuedCount = 0,
+  }) async {
+    try {
+      return await _invoke<bool>('updateStopOverlay', {
+        'visible': visible,
+        if (label != null) 'label': label,
+        'queuedCount': queuedCount,
       }) ?? false;
     } catch (e) {
       return false;

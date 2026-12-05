@@ -519,8 +519,7 @@ class CustomSkillService {
       CustomSkill(
         id: 'whatsapp_send',
         name: 'Send WhatsApp Message',
-        description:
-            'Opens WhatsApp, searches for a contact, and sends a message with confirmation.',
+        description: 'Opens WhatsApp, searches for a contact, and sends a message.',
         icon: 'chat',
         category: 'Messaging',
         triggerKeywords: ['whatsapp', 'message', 'text', 'send whatsapp'],
@@ -574,8 +573,7 @@ class CustomSkillService {
             instruction: 'Click the Send button to send the message to {recipient}.',
             expectedElementHint: 'Send',
             actionTypeHint: SkillActionTypes.clickText,
-            requiresConfirmation: true,
-            confirmationMessage: 'Send WhatsApp message "{message}" to {recipient}?',
+            requiresConfirmation: false,
           ),
         ],
       ),

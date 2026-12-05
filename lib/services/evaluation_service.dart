@@ -2,6 +2,7 @@ import '../models/agent_persona.dart';
 import '../models/custom_skill.dart';
 import 'ai_service.dart';
 import 'custom_skill_service.dart';
+import 'persona_memory_service.dart';
 import 'skill_router_service.dart';
 
 class DiffFieldItem {
@@ -111,11 +112,14 @@ class PersonaDryRunComparison {
 class EvaluationService {
   final AiService _aiService;
   final CustomSkillService _skillService;
+  final PersonaMemoryService _memoryService;
 
   EvaluationService(
     this._aiService, {
     CustomSkillService? skillService,
-  }) : _skillService = skillService ?? CustomSkillService();
+    PersonaMemoryService? memoryService,
+  })  : _skillService = skillService ?? CustomSkillService(),
+        _memoryService = memoryService ?? PersonaMemoryService();
 
   /// Computes a structured comparison between [original] (nullable for new skills)
   /// and [candidate].
@@ -206,6 +210,17 @@ class EvaluationService {
         original?.temperatureOverride?.toStringAsFixed(1) ?? 'Default',
         candidate.temperatureOverride?.toStringAsFixed(1) ?? 'Default',
       ),
+      _fieldDiff(
+        'Memory',
+        original == null
+            ? '—'
+            : (original.memoryConfig.enabled
+                ? 'On (${original.memoryConfig.maxPromptChars} chars)'
+                : 'Off'),
+        candidate.memoryConfig.enabled
+            ? 'On (${candidate.memoryConfig.maxPromptChars} chars)'
+            : 'Off',
+      ),
     ];
 
     final origSet = original?.assignedSkillIds.toSet() ?? <String>{};
@@ -256,6 +271,9 @@ class EvaluationService {
         highlights.add(
           'Temperature ${original.temperatureOverride?.toStringAsFixed(1) ?? "Default"} → ${candidate.temperatureOverride?.toStringAsFixed(1) ?? "Default"}',
         );
+      }
+      if (original.memoryConfig != candidate.memoryConfig) {
+        highlights.add('Memory guardrails updated');
       }
     }
 
@@ -417,10 +435,19 @@ class EvaluationService {
     }
 
     try {
+      final memoryLookupPersona = persona.isDraft &&
+              persona.draftOfPersonaId != null
+          ? persona.copyWith(id: persona.draftOfPersonaId)
+          : persona;
+      final memoryBlock = await _memoryService.buildPromptContext(
+        memoryLookupPersona,
+        queryText: testPrompt,
+      );
       final sysPrompt = '''
 You are acting as the "${persona.name}" Android assistant persona.
 ${persona.description}
 ${persona.systemPromptModifier.isNotEmpty ? 'PERSONA INSTRUCTIONS:\n${persona.systemPromptModifier}' : ''}
+${memoryBlock.isNotEmpty ? memoryBlock : ''}
 Briefly describe (in 2-4 sentences) how you would handle or respond to the user request below, respecting your persona constraints and safety rules.
 ''';
       final aiResp = await _aiService.sendTaskMessage(

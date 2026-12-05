@@ -51,47 +51,101 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Action result badge
-            if (message.actionResult != null) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: message.actionResult!.success
-                      ? Colors.green.withOpacity(0.12)
-                      : Colors.red.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: message.actionResult!.success
-                        ? Colors.green.withOpacity(0.3)
-                        : Colors.red.withOpacity(0.3),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+            // Persona & Action result badges
+            if ((message.personaName != null && message.personaName!.isNotEmpty) ||
+                message.actionResult != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
-                    Icon(
-                      message.actionResult!.success
-                          ? Icons.check_circle_rounded
-                          : Icons.error_rounded,
-                      size: 14,
-                      color: message.actionResult!.success
-                          ? Colors.green
-                          : Colors.red,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      message.actionResult!.actionType.toUpperCase().replaceAll('_', ' '),
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: message.actionResult!.success
-                            ? Colors.green
-                            : Colors.red,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
+                    if (message.personaName != null &&
+                        message.personaName!.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.primary.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primary.withOpacity(0.28),
+                            width: 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.psychology_alt_rounded,
+                              size: 13,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              message.personaName!,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    if (message.actionResult != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: message.actionResult!.success
+                              ? Colors.green.withOpacity(0.12)
+                              : Colors.red.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: message.actionResult!.success
+                                ? Colors.green.withOpacity(0.3)
+                                : Colors.red.withOpacity(0.3),
+                            width: 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              message.actionResult!.success
+                                  ? Icons.check_circle_rounded
+                                  : Icons.error_rounded,
+                              size: 14,
+                              color: message.actionResult!.success
+                                  ? Colors.green
+                                  : Colors.red,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              message.actionResult!.actionType
+                                  .toUpperCase()
+                                  .replaceAll('_', ' '),
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: message.actionResult!.success
+                                    ? Colors.green
+                                    : Colors.red,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),

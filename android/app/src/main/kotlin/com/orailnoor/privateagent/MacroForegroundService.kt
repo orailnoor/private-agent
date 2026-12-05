@@ -1,5 +1,6 @@
 package com.orailnoor.privateagent
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,6 +27,7 @@ class MacroForegroundService : Service() {
         const val CHANNEL_ID = "privateagent_routine_fgs_channel"
         const val EXECUTION_CHANNEL_ID = "privateagent_execution_channel"
         const val NOTIFICATION_ID = 2001
+        const val WAKEUP_NOTIFICATION_ID = 2002
 
         const val ACTION_START_LISTENER = "START_LISTENER"
         const val ACTION_START_EXECUTION = "START_EXECUTION"
@@ -74,14 +76,32 @@ class MacroForegroundService : Service() {
 
         fun reloadTelegramPoller(botToken: String? = null, telegramEnabled: Boolean? = null) {
             instance?.let { service ->
+                val prefs = service.getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                val prevToken = prefs.getString("telegram_bot_token", null)
+                val prevEnabled = prefs.getBoolean("telegram_enabled", false)
+                val nextToken = botToken ?: prevToken
+                val nextEnabled = telegramEnabled ?: prevEnabled
+                val configChanged = (botToken != null && botToken != prevToken) ||
+                    (telegramEnabled != null && telegramEnabled != prevEnabled)
+
                 if (botToken != null || telegramEnabled != null) {
-                    val prefs = service.getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE).edit()
-                    botToken?.let { prefs.putString("telegram_bot_token", it) }
-                    telegramEnabled?.let { prefs.putBoolean("telegram_enabled", it) }
-                    prefs.apply()
+                    prefs.edit().apply {
+                        botToken?.let { putString("telegram_bot_token", it) }
+                        telegramEnabled?.let { putBoolean("telegram_enabled", it) }
+                        apply()
+                    }
                 }
-                service.stopTelegramPoller()
-                service.startTelegramPoller()
+
+                if (!nextEnabled || nextToken.isNullOrEmpty()) {
+                    service.stopTelegramPoller()
+                    return
+                }
+                if (configChanged || !service.isPollingTelegram || service.pollingThread?.isAlive != true) {
+                    service.stopTelegramPoller()
+                    service.startTelegramPoller()
+                } else {
+                    Log.d(TAG, "Telegram poller already active with matching config; skipping redundant restart")
+                }
             }
         }
 
@@ -98,6 +118,93 @@ class MacroForegroundService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error waking screen: ${e.message}")
             }
+        }
+
+        fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val listenerChannel = NotificationChannel(
+                    CHANNEL_ID,
+                    "PrivateAgent Background Service",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Keeps PrivateAgent active in the background for Telegram remote control and autonomous routines."
+                    setShowBadge(false)
+                }
+
+                val executionChannel = NotificationChannel(
+                    EXECUTION_CHANNEL_ID,
+                    "PrivateAgent Task Wakeup & Execution",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Wakes the screen over the lockscreen when an autonomous routine or remote Telegram task starts."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(true)
+                }
+
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.createNotificationChannel(listenerChannel)
+                manager?.createNotificationChannel(executionChannel)
+            }
+        }
+
+        /**
+         * Posts a fresh high-priority notification with a BAL-opted-in fullScreenIntent
+         * so Android 10-16 wakes and surfaces MainActivity over lockscreen when keyguard
+         * dismissal is needed. Cancels automatically when MainActivity resumes or task ends.
+         */
+        fun triggerFullScreenWakeup(context: Context, title: String = "PrivateAgent starting task") {
+            try {
+                val appCtx = context.applicationContext
+                ensureChannels(appCtx)
+                val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic().apply {
+                        setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }
+                    PendingIntent.getActivity(appCtx, WAKEUP_NOTIFICATION_ID, openIntent, flags, opts.toBundle())
+                } else {
+                    PendingIntent.getActivity(appCtx, WAKEUP_NOTIFICATION_ID, openIntent, flags)
+                }
+
+                val notif = NotificationCompat.Builder(appCtx, EXECUTION_CHANNEL_ID)
+                    .setContentTitle("PrivateAgent Executing")
+                    .setContentText(title)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setContentIntent(pendingIntent)
+                    .setFullScreenIntent(pendingIntent, true)
+                    .build()
+
+                val manager = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.notify(WAKEUP_NOTIFICATION_ID, notif)
+            } catch (e: Exception) {
+                Log.w(TAG, "Full-screen wakeup notification error: ${e.message}")
+            }
+        }
+
+        fun cancelWakeupNotification(context: Context) {
+            try {
+                val manager = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(WAKEUP_NOTIFICATION_ID)
+            } catch (_: Exception) {}
         }
 
         private fun startServiceCompat(context: Context, intent: Intent) {
@@ -117,9 +224,16 @@ class MacroForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var screenBrightWakeLock: PowerManager.WakeLock? = null
 
+    @Volatile
     private var isPollingTelegram = false
+    @Volatile
+    private var pollerGeneration: Long = 0L
+    @Volatile
+    private var activePollConnection: HttpURLConnection? = null
     private var pollingThread: Thread? = null
+    @Volatile
     private var lastUpdateId: Long = 0
+    @Volatile
     private var lastDispatchedUpdateId: Long = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -143,6 +257,7 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Stopping service via ACTION_STOP_SERVICE")
                 isRunning = false
                 isExecutingRoutine = false
+                cancelWakeupNotification(this)
                 AgentAccessibilityService.clearAllKeepAwake()
                 MainActivity.currentActivity?.applyKeepScreenOn(false)
                 releaseScreenBrightLock()
@@ -157,6 +272,7 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Starting execution mode")
                 isRunning = true
                 isExecutingRoutine = true
+                AgentEngineManager.ensureEngineRunningAsync(applicationContext)
                 acquireLocks()
                 acquireScreenBrightLock()
                 AgentAccessibilityService.acquireKeepAwake("fgs_execution")
@@ -170,20 +286,28 @@ class MacroForegroundService : Service() {
                 Log.d(TAG, "Starting listener mode")
                 isRunning = true
                 isExecutingRoutine = false
+                cancelWakeupNotification(this)
                 AgentAccessibilityService.releaseKeepAwake("fgs_execution")
                 MainActivity.currentActivity?.applyKeepScreenOn(false)
                 releaseScreenBrightLock()
                 acquireLocks()
+                AgentEngineManager.ensureEngineRunningAsync(applicationContext)
 
-                // Save credentials passed in intent if present
+                // Save credentials passed in intent if present and restart poller if config changed
                 val tokenExtra = intent?.getStringExtra("telegram_bot_token")
                 val enabledExtra = intent?.getBooleanExtra("telegram_enabled", false) ?: false
-                if (!tokenExtra.isNullOrEmpty()) {
-                    getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
-                        .edit()
+                if (tokenExtra != null) {
+                    val prefs = getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                    val prevToken = prefs.getString("telegram_bot_token", null)
+                    val prevEnabled = prefs.getBoolean("telegram_enabled", false)
+                    val changed = (tokenExtra != prevToken) || (enabledExtra != prevEnabled)
+                    prefs.edit()
                         .putString("telegram_bot_token", tokenExtra)
                         .putBoolean("telegram_enabled", enabledExtra)
                         .apply()
+                    if (changed) {
+                        stopTelegramPoller()
+                    }
                 }
 
                 startTelegramPoller()
@@ -310,12 +434,13 @@ class MacroForegroundService : Service() {
             ownPrefs.edit().putString("last_poller_token", token).apply()
         }
 
-        if (isPollingTelegram) return
+        if (isPollingTelegram && pollingThread?.isAlive == true) return
+        val generation = ++pollerGeneration
         isPollingTelegram = true
 
         pollingThread = Thread({
-            Log.d(TAG, "Native Telegram background poller thread started")
-            while (isPollingTelegram) {
+            Log.d(TAG, "Native Telegram background poller thread started (gen=$generation)")
+            while (isPollingTelegram && pollerGeneration == generation) {
                 try {
                     val currentPrefs = getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
                     val flPrefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -332,15 +457,19 @@ class MacroForegroundService : Service() {
                         break
                     }
 
-                    pollTelegramUpdates(currentToken)
+                    pollTelegramUpdates(currentToken, generation)
                 } catch (e: Exception) {
-                    Log.e(TAG, "Telegram polling cycle error: ${e.message}")
-                    try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+                    if (isPollingTelegram && pollerGeneration == generation) {
+                        Log.e(TAG, "Telegram polling cycle error: ${e.message}")
+                        try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+                    }
                 }
             }
-            isPollingTelegram = false
-            Log.d(TAG, "Native Telegram background poller thread stopped")
-        }, "TelegramPollerThread").apply {
+            if (pollerGeneration == generation) {
+                isPollingTelegram = false
+            }
+            Log.d(TAG, "Native Telegram background poller thread stopped (gen=$generation)")
+        }, "TelegramPollerThread-$generation").apply {
             isDaemon = true
             start()
         }
@@ -348,12 +477,17 @@ class MacroForegroundService : Service() {
 
     @Synchronized
     private fun stopTelegramPoller() {
+        pollerGeneration++
         isPollingTelegram = false
+        try {
+            activePollConnection?.disconnect()
+        } catch (_: Exception) {}
+        activePollConnection = null
         pollingThread?.interrupt()
         pollingThread = null
     }
 
-    private fun pollTelegramUpdates(token: String) {
+    private fun pollTelegramUpdates(token: String, generation: Long) {
         var connection: HttpURLConnection? = null
         try {
             val url = URL("https://api.telegram.org/bot$token/getUpdates")
@@ -364,18 +498,21 @@ class MacroForegroundService : Service() {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
+            activePollConnection = connection
 
             val body = JSONObject().apply {
                 if (lastUpdateId > 0) {
                     put("offset", lastUpdateId + 1)
                 }
                 put("timeout", 20)
-                put("allowed_updates", JSONArray().put("message"))
+                put("allowed_updates", JSONArray().put("message").put("callback_query"))
             }.toString()
 
             connection.outputStream.use { os ->
                 os.write(body.toByteArray(Charsets.UTF_8))
             }
+
+            if (!isPollingTelegram || pollerGeneration != generation) return
 
             val responseCode = connection.responseCode
             if (responseCode == 200) {
@@ -399,22 +536,40 @@ class MacroForegroundService : Service() {
                                     onIncomingTelegramMessage(chatId, text, token, updateId)
                                 }
                             }
+                            val callbackQuery = update.optJSONObject("callback_query")
+                            if (callbackQuery != null) {
+                                val callbackId = callbackQuery.optString("id", "")
+                                val data = callbackQuery.optString("data", "")
+                                val cbMsg = callbackQuery.optJSONObject("message")
+                                val cbChat = cbMsg?.optJSONObject("chat")
+                                val cbFrom = callbackQuery.optJSONObject("from")
+                                val cbChatId = (cbChat?.optLong("id", 0L)?.takeIf { it != 0L }
+                                    ?: cbFrom?.optLong("id", 0L)
+                                    ?: 0L).toString()
+                                val cbMsgId = cbMsg?.optLong("message_id", 0L)?.toString() ?: ""
+                                if (callbackId.isNotEmpty() && cbChatId != "0" && data.isNotEmpty()) {
+                                    onIncomingTelegramCallback(callbackId, cbChatId, cbMsgId, data, token, updateId)
+                                }
+                            }
                         }
                     }
                 }
             } else if (responseCode == 409) {
                 Log.w(TAG, "Telegram 409 Conflict: waiting before retry...")
-                Thread.sleep(5000)
+                Thread.sleep(3000)
             } else {
                 Log.w(TAG, "Telegram getUpdates HTTP $responseCode")
                 Thread.sleep(2000)
             }
         } catch (e: Exception) {
-            if (isPollingTelegram) {
+            if (isPollingTelegram && pollerGeneration == generation) {
                 Log.w(TAG, "Network issue during Telegram polling: ${e.message}")
                 Thread.sleep(2000)
             }
         } finally {
+            if (activePollConnection === connection) {
+                activePollConnection = null
+            }
             connection?.disconnect()
         }
     }
@@ -444,32 +599,118 @@ class MacroForegroundService : Service() {
             .putString("telegram_last_chat_id", chatId)
             .apply()
 
-        // Handle emergency stop directly
-        if (text.trim() == "/stop") {
-            Log.d(TAG, "Telegram emergency stop requested")
-            MacroWakeReceiver.releaseWakeLock()
-            MacroWakeReceiver.onRoutineStopCallback?.invoke()
-            Handler(Looper.getMainLooper()).post {
-                MainActivity.channelSink?.invokeMethod("onRoutineStopped", null)
+        // Handle emergency stop directly (/stop, /stop all, or natural-language stop commands)
+        val normalizedCmd = text.trim().lowercase()
+        val slashCmd = normalizedCmd.split(Regex("\\s+")).firstOrNull()?.split("@")?.firstOrNull() ?: ""
+        val isStopAllCmd = normalizedCmd == "/stop all" ||
+            normalizedCmd == "stop all" ||
+            normalizedCmd == "clear queue"
+        val isStopCurrentCmd = !isStopAllCmd && (
+            slashCmd == "/stop" ||
+            normalizedCmd == "stop" ||
+            normalizedCmd == "stop task" ||
+            normalizedCmd == "stop current" ||
+            normalizedCmd == "stop current task" ||
+            normalizedCmd == "cancel" ||
+            normalizedCmd == "cancel task" ||
+            normalizedCmd == "abort" ||
+            normalizedCmd == "abort task"
+        )
+
+        if (isStopAllCmd || isStopCurrentCmd) {
+            Log.d(TAG, "Telegram stop requested (clearQueue=$isStopAllCmd): '$text'")
+            if (!(MainActivity.isDartReady && MainActivity.channelSink != null)) {
+                MainActivity.dispatchEmergencyStop(this, clearQueue = isStopAllCmd)
+                AgentAccessibilityService.releaseKeepAwake("fgs_execution")
+                sendTelegramMessageDirectly(
+                    token,
+                    chatId,
+                    if (isStopAllCmd) {
+                        "🛑 Emergency stop & clear-queue signal received."
+                    } else {
+                        "🛑 Emergency stop signal received."
+                    }
+                )
+                return
             }
-            sendTelegramMessageDirectly(token, chatId, "🛑 Emergency stop signal received.")
+            val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
+            MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
             return
         }
 
-        // Immediately transition into high-priority Execution Mode so screen, CPU, and Wi-Fi stay
-        // awake across lockscreen transitions and Android 10-16 honors full-screen wakeups.
+        // Keep CPU & Wi-Fi active and ensure the persistent headless Dart engine is alive
+        // so Persona routing & Telegram responses execute immediately even while locked/closed.
         isRunning = true
-        isExecutingRoutine = true
         acquireLocks()
-        acquireScreenBrightLock()
-        AgentAccessibilityService.acquireKeepAwake("fgs_execution")
-        val preview = if (text.length > 40) "${text.take(40)}..." else text
-        val execNotification = buildExecutionNotification("Telegram: $preview")
-        startForeground(NOTIFICATION_ID, execNotification)
+        AgentEngineManager.ensureEngineRunningAsync(applicationContext)
+
+        // Only surface the edge Stop overlay immediately if the screen is already interactive;
+        // if locked/asleep, avoid waking the screen unnecessarily before Persona Confirmation completes.
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isInteractive == true) {
+            isExecutingRoutine = true
+            AgentAccessibilityService.acquireKeepAwake("fgs_execution")
+            val preview = if (text.length > 40) "${text.take(40)}..." else text
+            val execNotification = buildExecutionNotification("Telegram: $preview")
+            startForeground(NOTIFICATION_ID, execNotification)
+        }
 
         // Dispatch via persistent queue/channel bridge with ACK guarantee
         val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
         MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
+    }
+
+    private fun onIncomingTelegramCallback(
+        callbackId: String,
+        chatId: String,
+        messageId: String,
+        data: String,
+        token: String,
+        updateId: Long
+    ) {
+        if (updateId > 0 && updateId <= lastDispatchedUpdateId) {
+            Log.d(TAG, "Skipping duplicate callback updateId=$updateId")
+            return
+        }
+        if (updateId > lastDispatchedUpdateId) {
+            lastDispatchedUpdateId = updateId
+            getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                .edit()
+                .putLong("last_dispatched_update_id", lastDispatchedUpdateId)
+                .apply()
+        }
+
+        Log.d(TAG, "Incoming Telegram callback (updateId=$updateId): data='$data' from chat $chatId")
+        acquireLocks()
+        AgentEngineManager.ensureEngineRunningAsync(applicationContext)
+        answerCallbackQueryDirectly(token, callbackId)
+        MainActivity.dispatchTelegramCallback(this, callbackId, chatId, messageId, data)
+    }
+
+    private fun answerCallbackQueryDirectly(token: String, callbackId: String) {
+        if (token.isEmpty() || callbackId.isEmpty()) return
+        Thread({
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("https://api.telegram.org/bot$token/answerCallbackQuery")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val body = JSONObject().apply {
+                    put("callback_query_id", callbackId)
+                }.toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct answerCallbackQuery failed: ${e.message}")
+            } finally {
+                conn?.disconnect()
+            }
+        }, "TelegramAnswerCallbackThread").start()
     }
 
     private fun sendTelegramMessageDirectly(token: String, chatId: String, text: String) {
@@ -567,32 +808,6 @@ class MacroForegroundService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val listenerChannel = NotificationChannel(
-                CHANNEL_ID,
-                "PrivateAgent Background Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps PrivateAgent active in the background for Telegram remote control and autonomous routines."
-                setShowBadge(false)
-            }
-
-            // Dedicated HIGH-importance channel required on Android 8-16 for setFullScreenIntent wakeups
-            val executionChannel = NotificationChannel(
-                EXECUTION_CHANNEL_ID,
-                "PrivateAgent Task Wakeup & Execution",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Wakes the screen over the lockscreen when an autonomous routine or remote Telegram task starts."
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(null, null)
-                enableVibration(false)
-                setShowBadge(true)
-            }
-
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            manager?.createNotificationChannel(listenerChannel)
-            manager?.createNotificationChannel(executionChannel)
-        }
+        ensureChannels(this)
     }
 }

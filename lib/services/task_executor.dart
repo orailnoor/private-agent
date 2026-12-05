@@ -14,9 +14,12 @@ import '../models/saved_skill.dart';
 import '../models/custom_skill.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
+import '../models/routine_trigger.dart';
 import 'persona_service.dart';
+import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
+import 'trigger_registry.dart';
 
 /// Executes multi-step UI automation tasks using LLM-guided screen reading.
 ///
@@ -30,6 +33,7 @@ class TaskExecutor {
   final NotificationService _notificationService = NotificationService();
   final SkillMemoryService _skillMemory = SkillMemoryService();
   final RecoveryEngine _recoveryEngine = RecoveryEngine();
+  final PersonaMemoryService _personaMemory;
 
   /// Callback to report progress messages to the UI
   final void Function(String message)? onProgress;
@@ -46,19 +50,53 @@ class TaskExecutor {
     required ScreenAutomationService screenService,
     required AppLauncherService appLauncher,
     required ShizukuService shizukuService,
+    PersonaMemoryService? personaMemoryService,
     this.onProgress,
     this.onConfirmationRequired,
   }) : _aiService = aiService,
        _screenService = screenService,
        _appLauncher = appLauncher,
-       _shizukuService = shizukuService;
+       _shizukuService = shizukuService,
+       _personaMemory = personaMemoryService ?? PersonaMemoryService();
 
   /// Cancel the currently running task — takes effect immediately
   void cancel() {
     _cancelled = true;
-    if (_cancelCompleter != null && !_cancelCompleter!.isCompleted) {
-      _cancelCompleter!.complete();
+    final completer = _cancelCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
     }
+  }
+
+  /// Waits for [duration] unless [cancel] is invoked, returning `false` on cancel.
+  Future<bool> _cancellableDelay(Duration duration) async {
+    if (_cancelled) return false;
+    final completer = _cancelCompleter;
+    if (completer == null) {
+      await Future.delayed(duration);
+      return !_cancelled;
+    }
+    if (completer.isCompleted) return false;
+    await Future.any<void>([
+      Future<void>.delayed(duration),
+      completer.future,
+    ]);
+    return !_cancelled;
+  }
+
+  /// Races an async operation against [cancel], returning `null` if cancelled.
+  Future<T?> _raceWithCancel<T>(Future<T?> operation) async {
+    if (_cancelled) return null;
+    final completer = _cancelCompleter ??= Completer<void>();
+    if (completer.isCompleted) return null;
+    final result = await Future.any<T?>([
+      operation.then<T?>((value) => value).catchError((Object e, StackTrace st) {
+        if (_cancelled) return null;
+        return Future<T?>.error(e, st);
+      }),
+      completer.future.then<T?>((_) => null),
+    ]);
+    return _cancelled ? null : result;
   }
 
   static const String _taskSystemPrompt = '''
@@ -70,7 +108,8 @@ Respond with ONLY a JSON object (no markdown, no code fences):
   "action": "action_name",
   "params": {"key": "value"},
   "reasoning": "why you chose this action",
-  "is_complete": false
+  "is_complete": false,
+  "final_response": "optional full answer or extracted text for the user when completing an informational task"
 }
 
 Available actions:
@@ -95,6 +134,8 @@ Rules:
 - After typing a search query, use `press_enter` once. If the screen does not change, click the exact visible suggestion text. Do not repeat the same submit action more than twice.
 - Never scroll or swipe more than three times in a row. After three scrolls, choose the best visible result or take a different action instead of continuing to browse indefinitely.
 - Set is_complete=true ONLY when the task is fully done.
+- Once a message has been typed and Send is clicked, NEVER click Send or a Voice/Mic button again — immediately return {"action": "done", "is_complete": true}.
+- When finishing an informational/reading task (e.g., summarizing messages, reading emails, checking values on screen), include the complete extracted details in "final_response".
 - If you need to find something by scrolling, scroll and then check the screen again.
 - If you need to open an app (like Wikipedia, Spotify, etc.) and you cannot find it after a couple of scrolls, ASSUME it is not installed. Immediately open Chrome or Google to search for the info on the web instead.
 - If stuck after 3 attempts, set is_complete=true and explain in reasoning.
@@ -108,18 +149,28 @@ Rules:
   /// Optional [sandboxSkill], [sandboxPersona], and [sandboxParameters] allow
   /// isolated on-device evaluation of draft Skills/Personas from the Hub without
   /// touching saved SkillMemory or global active persona settings.
+  /// Optional [overridePersona] applies a per-request persona (e.g. from Auto-Select
+  /// or Telegram confirmation) without changing global active settings.
   Future<String> executeTask(
     String userGoal, {
     CustomSkill? sandboxSkill,
     AgentPersona? sandboxPersona,
+    AgentPersona? overridePersona,
     Map<String, String>? sandboxParameters,
   }) async {
+    _cancelled = false;
+    _cancelCompleter = Completer<void>();
     await _screenService.setTaskKeepAwake(true, owner: 'task_executor');
+    if (_cancelled) {
+      await _screenService.setTaskKeepAwake(false, owner: 'task_executor');
+      return 'Task cancelled.';
+    }
     try {
       return await _executeTaskInternal(
         userGoal,
         sandboxSkill: sandboxSkill,
         sandboxPersona: sandboxPersona,
+        overridePersona: overridePersona,
         sandboxParameters: sandboxParameters,
       );
     } finally {
@@ -131,10 +182,15 @@ Rules:
     String userGoal, {
     CustomSkill? sandboxSkill,
     AgentPersona? sandboxPersona,
+    AgentPersona? overridePersona,
     Map<String, String>? sandboxParameters,
   }) async {
     final isSandboxMode = sandboxSkill != null || sandboxPersona != null;
-    final effectivePersona = sandboxPersona ?? PersonaService().getActivePersona();
+    final effectivePersona = sandboxPersona ??
+        overridePersona ??
+        (PersonaService().isAutoPersonaMode
+            ? PersonaService().getDefaultFallbackPersona()
+            : PersonaService().getActivePersona());
     final personaModifier = effectivePersona.systemPromptModifier.trim().isNotEmpty
         ? '\nPERSONA INSTRUCTIONS (${effectivePersona.name}):\n${effectivePersona.systemPromptModifier.trim()}\n'
         : '';
@@ -142,7 +198,10 @@ Rules:
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] executeTask() CALLED with goal: $userGoal (sandbox=$isSandboxMode, persona=${effectivePersona.id})",
     );
-    _cancelled = false;
+    _cancelCompleter ??= Completer<void>();
+    if (_cancelled) {
+      return 'Task cancelled.';
+    }
 
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] Checking if accessibility service is running...",
@@ -160,6 +219,7 @@ Rules:
 
     final results = <String>[];
     final executionTrace = <dynamic>[];
+    final List<Map<String, dynamic>> memoryObservations = [];
     results.add('Starting task: $userGoal');
     executionTrace.add({
       'info': 'Starting task: $userGoal',
@@ -174,12 +234,18 @@ Rules:
       _report('Device is asleep/locked. Waking and requesting keyguard dismissal...');
       await _screenService.wakeScreen();
       await _screenService.dismissKeyguard();
-      await Future.delayed(const Duration(milliseconds: 400));
+      if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+        return 'Task cancelled.';
+      }
       if (await _screenService.isKeyguardLocked()) {
         await _screenService.setShowWhenLocked(false);
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Task cancelled.';
+        }
         await _screenService.swipe(540, 1800, 540, 400);
-        await Future.delayed(const Duration(milliseconds: 600));
+        if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+          return 'Task cancelled.';
+        }
       }
     }
 
@@ -205,6 +271,24 @@ Rules:
           savedSkill.steps.length,
           executionTrace.isNotEmpty ? executionTrace : results,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: effectivePersona,
+          aiService: _aiService,
+          source: 'task',
+          goalOrQuery: userGoal,
+          outcome: 'success',
+          finalReply: 'Completed via saved skill memory replay.',
+          observations: savedSkill.steps
+              .asMap()
+              .entries
+              .map((e) => {
+                    'step': e.key + 1,
+                    'action': e.value.action,
+                    'params': e.value.params,
+                    'success': true,
+                  })
+              .toList(),
+        ));
         await _screenService.showToast('Task Complete! (Memory)');
         return 'Done.';
       } else {
@@ -226,14 +310,17 @@ Rules:
       } else {
         try {
           final router = SkillRouterService(_aiService);
-          matchedSkillResult = await router
-              .routeTaskWithSkills(
-                userGoal,
-                [sandboxSkill],
-                temperatureOverride: effectivePersona.temperatureOverride,
-              )
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+          matchedSkillResult = await _raceWithCancel(
+            router
+                .routeTaskWithSkills(
+                  userGoal,
+                  [sandboxSkill],
+                  temperatureOverride: effectivePersona.temperatureOverride,
+                )
+                .timeout(const Duration(seconds: 25), onTimeout: () => null),
+          );
         } catch (_) {}
+        if (_cancelled) return 'Task cancelled.';
         matchedSkillResult ??= SkillMatchResult(
           skill: sandboxSkill,
           extractedParameters: const {},
@@ -244,27 +331,24 @@ Rules:
     } else {
       try {
         final router = SkillRouterService(_aiService);
-        if (sandboxPersona != null) {
-          final scoped = CustomSkillService().getSkillsByIds(
-            sandboxPersona.assignedSkillIds,
-            includeDisabled: false,
-            includeDrafts: false,
-          );
-          matchedSkillResult = await router
+        final scoped = CustomSkillService().getSkillsByIds(
+          effectivePersona.assignedSkillIds,
+          includeDisabled: false,
+          includeDrafts: false,
+        );
+        matchedSkillResult = await _raceWithCancel(
+          router
               .routeTaskWithSkills(
                 userGoal,
                 scoped,
-                temperatureOverride: sandboxPersona.temperatureOverride,
+                temperatureOverride: effectivePersona.temperatureOverride,
               )
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
-        } else {
-          matchedSkillResult = await router
-              .routeTask(userGoal)
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
-        }
+              .timeout(const Duration(seconds: 25), onTimeout: () => null),
+        );
       } catch (e) {
         developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
       }
+      if (_cancelled) return 'Task cancelled.';
     }
 
     final CustomSkill? activeRecipe = matchedSkillResult?.skill;
@@ -277,6 +361,8 @@ Rules:
             .steps
         : const [];
     int recipeStepIndex = 0;
+    final Set<int> confirmedRecipeSteps = {};
+    final List<String> executedActionHistory = [];
 
     if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
       results.add('Matched Custom Skill: ${activeRecipe.name}');
@@ -321,11 +407,15 @@ Rules:
           final appName = step.params['app_name'] as String? ?? '';
           final res = await _appLauncher.openApp(appName);
           success = res.startsWith('Opened');
-          await Future.delayed(const Duration(milliseconds: 3000));
+          if (!await _cancellableDelay(const Duration(milliseconds: 3000))) {
+            break;
+          }
         } else if (step.action == 'click_text') {
           final text = step.params['text'] as String? ?? '';
           success = await _screenService.clickByText(text);
-          await Future.delayed(const Duration(milliseconds: 1500));
+          if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+            break;
+          }
         }
 
         if (success) {
@@ -334,6 +424,18 @@ Rules:
         } else {
           break; // Fall back to AI if shortcut step fails
         }
+      }
+      if (_cancelled) {
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          0,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
       }
     }
 
@@ -344,7 +446,18 @@ Rules:
         currentPkgAfterShortcut == 'com.orailnoor.privateagent.beta') {
       _report('Moving to background...');
       await _screenService.pressHome();
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          0,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
+      }
     }
 
     for (int step = 0; step < _aiService.maxSteps; step++) {
@@ -374,10 +487,14 @@ Rules:
         _report('Screen sleep/lock detected mid-execution. Restoring screen...');
         await _screenService.wakeScreen();
         await _screenService.dismissKeyguard();
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Task cancelled.';
+        }
         if (await _screenService.isKeyguardLocked()) {
           await _screenService.swipe(540, 1800, 540, 400);
-          await Future.delayed(const Duration(milliseconds: 600));
+          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+            return 'Task cancelled.';
+          }
         }
       }
 
@@ -393,18 +510,38 @@ Rules:
       } else if (lastAction == 'scroll') {
         delay = 1000; // Scrolling is relatively fast
       }
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        results.add('Task cancelled by user.');
+        _report('Task cancelled.');
+        await TaskHistoryLogger.logTask(
+          userGoal,
+          'Cancelled',
+          totalTokens,
+          step,
+          executionTrace.isNotEmpty ? executionTrace : results,
+        );
+        await _screenService.showToast('Task Cancelled');
+        return 'Task cancelled.';
+      }
 
-      // 1. Read the current screen text
-      final screenContent = _aiService.useScreenCompression
-          ? await _screenService.getCompressedScreenDescription(userGoal)
-          : await _screenService.getScreenDescription();
+      // 1. Read the current screen text (cancellable)
+      final screenContent = await _raceWithCancel(
+        _aiService.useScreenCompression
+            ? _screenService.getCompressedScreenDescription(userGoal)
+            : _screenService.getScreenDescription(),
+      );
+      if (screenContent == null || _cancelled) {
+        return 'Task cancelled.';
+      }
       developer.log(
         '=== SCREEN DUMP (Step ${step + 1}) ===\n$screenContent',
         name: 'PrivateAgent',
       );
 
-      // Determine previous result string
+      // Determine executed history & previous result string
+      final historyBlock = executedActionHistory.isNotEmpty
+          ? '\nEXECUTED ACTIONS SO FAR:\n${executedActionHistory.skip(executedActionHistory.length > 6 ? executedActionHistory.length - 6 : 0).join('\n')}\n'
+          : '';
       final prevResultStr = step > 0 && results.isNotEmpty
           ? '\nPREVIOUS ACTION RESULT: ${results.last}\n'
           : '';
@@ -418,43 +555,59 @@ Rules:
 
       // Check recipe step and confirmation checkpoint
       String recipeDirective = '';
-      if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
-        final resolvedStep = expandedRecipeSteps[recipeStepIndex];
-        final currentRecipeStep = resolvedStep.step;
-        final instruction = resolvedStep.applyParameters(currentRecipeStep.instruction);
+      if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
+        if (recipeStepIndex < expandedRecipeSteps.length) {
+          final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+          final currentRecipeStep = resolvedStep.step;
+          final instruction =
+              resolvedStep.applyParameters(currentRecipeStep.instruction);
 
-        // Check if this step requires confirmation checkpoint
-        if (currentRecipeStep.requiresConfirmation && onConfirmationRequired != null) {
-          final confirmPrompt = currentRecipeStep.confirmationMessage != null
-              ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
-              : 'The agent is ready to execute: "$instruction". Proceed?';
-          _report('Waiting for confirmation: $confirmPrompt');
-          final confirmed = await onConfirmationRequired!(confirmPrompt);
-          if (!confirmed || _cancelled) {
-            results.add('Task cancelled by user at confirmation checkpoint.');
-            _report('Task cancelled by user.');
-            await _screenService.showToast('Task Cancelled');
-            return 'Task cancelled at confirmation checkpoint.';
+          // Prompt confirmation checkpoint at most once per step and race against cancel
+          if (currentRecipeStep.requiresConfirmation &&
+              onConfirmationRequired != null &&
+              confirmedRecipeSteps.add(recipeStepIndex)) {
+            final confirmPrompt = currentRecipeStep.confirmationMessage != null
+                ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
+                : 'The agent is ready to execute: "$instruction". Proceed?';
+            _report('Waiting for confirmation: $confirmPrompt');
+            final confirmed = await _raceWithCancel(
+              onConfirmationRequired!(confirmPrompt),
+            );
+            if (confirmed != true || _cancelled) {
+              results.add('Task cancelled by user at confirmation checkpoint.');
+              _report('Task cancelled by user.');
+              await _screenService.showToast('Task Cancelled');
+              return 'Task cancelled at confirmation checkpoint.';
+            }
           }
         }
 
-        final subSkillNote = resolvedStep.isFromSubSkill
-            ? ' (from referenced skill "${resolvedStep.sourceSkillName}")'
-            : '';
-
-        recipeDirective = '''
-ACTIVE SKILL RECIPE: "${activeRecipe.name}"$subSkillNote
-RECIPE TARGET STEP (${recipeStepIndex + 1}/${expandedRecipeSteps.length}): $instruction
-${currentRecipeStep.expectedElementHint != null ? 'HINT ELEMENT: "${resolvedStep.applyParameters(currentRecipeStep.expectedElementHint!)}"' : ''}
-${currentRecipeStep.actionTypeHint != null ? 'SUGGESTED ACTION TYPE: ${currentRecipeStep.actionTypeHint}' : ''}
-Focus on accomplishing Step ${recipeStepIndex + 1}. Once this step is achieved on the current screen, you will move to the next.
-''';
+        recipeDirective = _buildRecipeDirective(
+          activeRecipe: activeRecipe,
+          expandedRecipeSteps: expandedRecipeSteps,
+          recipeStepIndex: recipeStepIndex,
+        );
       }
 
-      // 2. Build the prompt (system prompt is sent separately via sendTaskMessage)
+      // 2. Build dynamic Persona Memory + prompt (system prompt is sent separately via sendTaskMessage)
+      final memoryLookupPersona = effectivePersona.isDraft &&
+              effectivePersona.draftOfPersonaId != null
+          ? effectivePersona.copyWith(id: effectivePersona.draftOfPersonaId)
+          : effectivePersona;
+      final memoryContext = await _raceWithCancel(
+            _personaMemory.buildPromptContext(
+              memoryLookupPersona,
+              queryText: userGoal,
+              screenContent: screenContent,
+            ),
+          ) ??
+          '';
+      if (_cancelled) return 'Task cancelled.';
+      final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
+
       final prompt =
           '''TASK: $userGoal
-$personaModifier$recipeDirective
+$personaModifier$memoryBlock$recipeDirective$historyBlock
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
@@ -464,7 +617,13 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       // 3. Get AI response — races against cancel signal so Stop works immediately
       String response;
       try {
-        _cancelCompleter = Completer<void>();
+        _cancelCompleter ??= Completer<void>();
+        if (_cancelled) {
+          results.add('Task cancelled by user.');
+          _report('Task cancelled.');
+          await _screenService.showToast('Task Cancelled');
+          return 'Task cancelled.';
+        }
         final aiFuture = _aiService.sendTaskMessage(
           _taskSystemPrompt,
           prompt,
@@ -519,7 +678,6 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.isNotEmpty ? executionTrace : results,
           );
           await _screenService.showToast('Task Cancelled');
-          await Future.delayed(const Duration(seconds: 2));
           return 'Task cancelled.';
         }
         results.add('AI error: $e');
@@ -536,7 +694,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.isNotEmpty ? executionTrace : results,
         );
         await _screenService.showToast('AI Error: $e');
-        await Future.delayed(const Duration(seconds: 3));
+        await _cancellableDelay(const Duration(seconds: 3));
         return 'I could not complete the task because the AI service failed.';
       }
 
@@ -556,7 +714,6 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.isNotEmpty ? executionTrace : results,
         );
         await _screenService.showToast('Task Cancelled');
-        await Future.delayed(const Duration(seconds: 2));
         return 'Task cancelled.';
       }
 
@@ -576,13 +733,20 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         );
         _report('Retrying step ${step + 1}...\n(Failed to parse: $firstError)');
         // Wait 2 seconds before retrying to prevent rate-limit spam
-        await Future.delayed(const Duration(seconds: 2));
+        if (!await _cancellableDelay(const Duration(seconds: 2))) {
+          return 'Task cancelled.';
+        }
         try {
-          final retryResponse = await _aiService.sendTaskMessage(
-            _taskSystemPrompt,
-            prompt,
-            temperatureOverride: effectivePersona.temperatureOverride,
+          final retryResponse = await _raceWithCancel(
+            _aiService.sendTaskMessage(
+              _taskSystemPrompt,
+              prompt,
+              temperatureOverride: effectivePersona.temperatureOverride,
+            ),
           );
+          if (retryResponse == null || _cancelled) {
+            return 'Task cancelled.';
+          }
           totalTokens += retryResponse.totalTokens;
           developer.log(
             '=== RETRY AI RESPONSE ===\n${retryResponse.content}',
@@ -593,6 +757,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
           parsedJsonStr = jsonStr;
         } catch (e) {
+          if (_cancelled) return 'Task cancelled.';
           results.add('Step ${step + 1}: Error after retry: $e');
 
           String debugInfo = 'Error: $e';
@@ -610,22 +775,46 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.isNotEmpty ? executionTrace : results,
           );
           await _screenService.showToast('Agent Error: $e');
-          await Future.delayed(const Duration(seconds: 3));
+          await _cancellableDelay(const Duration(seconds: 3));
           return 'I could not understand the AI response. Please try again.';
         }
       }
 
-      final action = actionJson['action'] as String? ?? 'done';
+      final rawAction = actionJson['action'] as String? ?? 'done';
       final params = actionJson['params'] as Map<String, dynamic>? ?? {};
       final reasoning = actionJson['reasoning'] as String? ?? '';
+      final finalResponse =
+          (actionJson['final_response']?.toString() ??
+                  params['final_response']?.toString() ??
+                  params['summary']?.toString() ??
+                  '')
+              .trim();
+      final resolvedCompletionText = finalResponse.isNotEmpty
+          ? finalResponse
+          : (reasoning.trim().isEmpty ? 'Done.' : reasoning.trim());
       final isComplete = actionJson['is_complete'] == true;
+      final isDuplicatePostRecipeSend = activeRecipe != null &&
+          expandedRecipeSteps.isNotEmpty &&
+          recipeStepIndex >= expandedRecipeSteps.length &&
+          _isDuplicatePostRecipeTerminalClick(
+            activeRecipe: activeRecipe,
+            expandedSteps: expandedRecipeSteps,
+            executedSteps: executedSteps,
+            action: rawAction,
+            params: params,
+          );
+      final action = isDuplicatePostRecipeSend ? 'done' : rawAction;
 
       developer.log(
         '=== PARSED ACTION ===\nAction: $action\nParams: $params\nReasoning: $reasoning\nIs Complete: $isComplete',
         name: 'PrivateAgent',
       );
 
-      _report('Step ${step + 1}: $reasoning');
+      _report(
+        isDuplicatePostRecipeSend
+            ? 'Skill "${activeRecipe.name}" already completed — skipping duplicate terminal tap.'
+            : 'Step ${step + 1}: $reasoning',
+      );
 
       sameActionCount = action == lastAction ? sameActionCount + 1 : 1;
       final repeatLimit = action == 'press_enter'
@@ -737,6 +926,29 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               step + 1,
               executionTrace.isNotEmpty ? executionTrace : results,
             );
+            _recordObservation(
+              memoryObservations,
+              stepNumber: step + 1,
+              action: action,
+              params: params,
+              reasoning: reasoning,
+              result: actionResult,
+              success: true,
+              screenContent: screenContent,
+            );
+            if (!isSandboxMode) {
+              unawaited(_personaMemory.recordExecution(
+                persona: effectivePersona,
+                aiService: _aiService,
+                source: 'task',
+                goalOrQuery: userGoal,
+                outcome: 'success',
+                finalReply: reasoning.trim().isEmpty
+                    ? 'Screen locked.'
+                    : reasoning.trim(),
+                observations: memoryObservations,
+              ));
+            }
             return reasoning.trim().isEmpty
                 ? 'Screen locked.'
                 : reasoning.trim();
@@ -744,20 +956,60 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           break;
 
         case 'wait':
-          await Future.delayed(const Duration(seconds: 1));
+          await _cancellableDelay(const Duration(seconds: 1));
           actionResult = 'Waited';
           success = true;
           break;
 
         case 'done':
-          results.add('Task complete: $reasoning');
-          _report('Task complete: $reasoning');
+          final doneSummary = isDuplicatePostRecipeSend && activeRecipe != null
+              ? 'Completed "${activeRecipe.name}".'
+              : resolvedCompletionText;
+          results.add('Task complete: $doneSummary');
+          _report('Task complete: $doneSummary');
           await _notificationService.showTaskCompleteNotification(
             'Task Completed',
-            reasoning.trim().isEmpty ? 'Agent finished its goal.' : reasoning,
+            doneSummary,
           );
+          executionTrace.add({
+            'step': step + 1,
+            'action': 'done',
+            'params': params,
+            'reasoning': reasoning,
+            'result': doneSummary,
+            'status': 'success',
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          await TaskHistoryLogger.logTask(
+            userGoal,
+            'Success',
+            totalTokens,
+            step + 1,
+            executionTrace.isNotEmpty ? executionTrace : results,
+          );
+          _recordObservation(
+            memoryObservations,
+            stepNumber: step + 1,
+            action: action,
+            params: params,
+            reasoning: reasoning,
+            result: doneSummary,
+            success: true,
+            screenContent: screenContent,
+          );
+          if (!isSandboxMode) {
+            unawaited(_personaMemory.recordExecution(
+              persona: effectivePersona,
+              aiService: _aiService,
+              source: 'task',
+              goalOrQuery: userGoal,
+              outcome: 'success',
+              finalReply: doneSummary,
+              observations: memoryObservations,
+            ));
+          }
           await _screenService.showToast('Task completed');
-          return reasoning.trim().isEmpty ? 'Done.' : reasoning.trim();
+          return doneSummary;
 
         default:
           actionResult = 'Unknown action: $action';
@@ -794,8 +1046,19 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             step,
             executionTrace.isNotEmpty ? executionTrace : results,
           );
+          if (!isSandboxMode && memoryObservations.isNotEmpty) {
+            unawaited(_personaMemory.recordExecution(
+              persona: effectivePersona,
+              aiService: _aiService,
+              source: 'task',
+              goalOrQuery: userGoal,
+              outcome: 'failed',
+              finalReply: 'Stopped after $consecutiveFailures consecutive failures.',
+              observations: memoryObservations,
+            ));
+          }
           await _screenService.showToast('Agent stuck. Task stopped.');
-          await Future.delayed(const Duration(seconds: 4));
+          await _cancellableDelay(const Duration(seconds: 4));
           return 'I could not complete the task. Please try again.';
         }
 
@@ -803,7 +1066,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         _report('Recovering: ${recovery.description}');
 
         if (recovery.action == 'wait') {
-          await Future.delayed(const Duration(seconds: 2));
+          await _cancellableDelay(const Duration(seconds: 2));
         } else if (recovery.action == 'press_back') {
           await _screenService.pressBack();
         } else if (recovery.action == 'scroll') {
@@ -827,6 +1090,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         consecutiveFailures = 0;
         lastFailedAction = '';
         executedSteps.add(ActionStep(action: action, params: params));
+        executedActionHistory.add(
+          'Step ${step + 1}: ${_formatActionDescription(action, params)} -> $actionResult',
+        );
 
         if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
           recipeStepIndex++;
@@ -846,6 +1112,16 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         'status': success ? 'success' : 'failed',
         'timestamp': DateTime.now().toIso8601String(),
       });
+      _recordObservation(
+        memoryObservations,
+        stepNumber: step + 1,
+        action: action,
+        params: params,
+        reasoning: reasoning,
+        result: actionResult,
+        success: success,
+        screenContent: screenContent,
+      );
 
       // Provide progress feedback
       if (!isComplete && (step + 1) % 3 == 0) {
@@ -870,12 +1146,21 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         // Save to skill memory (skip during isolated sandbox evaluation runs)
         if (!isSandboxMode) {
           await _skillMemory.saveSkill(userGoal, executedSteps);
+          unawaited(_personaMemory.recordExecution(
+            persona: effectivePersona,
+            aiService: _aiService,
+            source: 'task',
+            goalOrQuery: userGoal,
+            outcome: 'success',
+            finalReply: resolvedCompletionText,
+            observations: memoryObservations,
+          ));
         }
 
         await _screenService.showToast('Task Complete!');
         // Wait 4 seconds so the user can see the result before jumping back
-        await Future.delayed(const Duration(seconds: 4));
-        return reasoning.trim().isEmpty ? 'Done.' : reasoning.trim();
+        await _cancellableDelay(const Duration(seconds: 4));
+        return resolvedCompletionText;
       }
     }
 
@@ -898,14 +1183,183 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       _aiService.maxSteps,
       executionTrace.isNotEmpty ? executionTrace : results,
     );
+    if (!isSandboxMode && memoryObservations.isNotEmpty) {
+      unawaited(_personaMemory.recordExecution(
+        persona: effectivePersona,
+        aiService: _aiService,
+        source: 'task',
+        goalOrQuery: userGoal,
+        outcome: 'failed',
+        finalReply: 'Reached maximum steps (${_aiService.maxSteps}).',
+        observations: memoryObservations,
+      ));
+    }
     await _screenService.showToast('Reached maximum steps.');
-    await Future.delayed(const Duration(seconds: 4));
+    await _cancellableDelay(const Duration(seconds: 4));
 
     return 'I could not complete the task within the allowed steps.';
   }
 
   void _report(String message) {
     onProgress?.call(message);
+  }
+
+  String _buildRecipeDirective({
+    required CustomSkill activeRecipe,
+    required List<ResolvedRecipeStep> expandedRecipeSteps,
+    required int recipeStepIndex,
+  }) {
+    if (expandedRecipeSteps.isEmpty) return '';
+
+    final checklist = StringBuffer();
+    for (int i = 0; i < expandedRecipeSteps.length; i++) {
+      final s = expandedRecipeSteps[i];
+      final marker = i < recipeStepIndex
+          ? '[DONE]'
+          : (i == recipeStepIndex ? '[CURRENT]' : '[PENDING]');
+      checklist.writeln('  $marker ${i + 1}. ${s.applyParameters(s.step.instruction)}');
+    }
+
+    if (recipeStepIndex >= expandedRecipeSteps.length) {
+      return '''
+ACTIVE SKILL RECIPE "${activeRecipe.name}" COMPLETE:
+All ${expandedRecipeSteps.length} planned steps have already been executed:
+$checklist
+COMPLETION RULES:
+- Inspect EXECUTED ACTIONS SO FAR and CURRENT SCREEN TEXT DUMP.
+- If the requested action (such as sending a message or toggling a setting) has already succeeded on screen, DO NOT click Send, Submit, Voice, or Mic buttons again.
+- Immediately return {"action": "done", "is_complete": true, "reasoning": "All recipe steps completed."} (and include "final_response" if extracting screen information).
+''';
+    }
+
+    final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+    final currentRecipeStep = resolvedStep.step;
+    final instruction = resolvedStep.applyParameters(currentRecipeStep.instruction);
+    final subSkillNote = resolvedStep.isFromSubSkill
+        ? ' (from referenced skill "${resolvedStep.sourceSkillName}")'
+        : '';
+    final isLastStep = recipeStepIndex == expandedRecipeSteps.length - 1;
+    final hintLine = currentRecipeStep.expectedElementHint != null
+        ? 'HINT ELEMENT: "${resolvedStep.applyParameters(currentRecipeStep.expectedElementHint!)}"\n'
+        : '';
+    final actionLine = currentRecipeStep.actionTypeHint != null
+        ? 'SUGGESTED ACTION TYPE: ${currentRecipeStep.actionTypeHint}\n'
+        : '';
+
+    return '''
+ACTIVE SKILL RECIPE: "${activeRecipe.name}"$subSkillNote
+RECIPE CHECKLIST:
+$checklist${isLastStep ? 'FINAL ' : ''}RECIPE TARGET STEP (${recipeStepIndex + 1}/${expandedRecipeSteps.length}): $instruction
+$hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the screen shows the overall task was already completed by an earlier step (e.g. message already sent), return action="done" with is_complete=true instead of repeating clicks.${isLastStep ? ' This is the FINAL step: once accomplished, set is_complete=true or finish immediately without clicking Send/Voice/Mic again.' : ''}
+''';
+  }
+
+  /// Prevents repeating an outgoing Send/Voice/Mic click after all planned steps
+  /// of a non-voice skill recipe have already completed.
+  bool _isDuplicatePostRecipeTerminalClick({
+    required CustomSkill activeRecipe,
+    required List<ResolvedRecipeStep> expandedSteps,
+    required List<ActionStep> executedSteps,
+    required String action,
+    required Map<String, dynamic> params,
+  }) {
+    if (executedSteps.isEmpty) return false;
+    if (action != 'click_text' && action != 'click_at') return false;
+
+    final recipeCorpus = [
+      activeRecipe.name,
+      activeRecipe.description,
+      ...expandedSteps.map((s) => s.step.instruction),
+    ].join(' ').toLowerCase();
+    final allowsVoiceAction = recipeCorpus.contains('voice') ||
+        recipeCorpus.contains('audio') ||
+        recipeCorpus.contains('record');
+    if (allowsVoiceAction) return false;
+
+    final lastStep = expandedSteps.last.step;
+    final lastStepCorpus =
+        '${lastStep.instruction} ${lastStep.expectedElementHint ?? ''}'
+            .toLowerCase();
+    final isTerminalSendRecipe = lastStepCorpus.contains('send') ||
+        lastStepCorpus.contains('submit') ||
+        lastStepCorpus.contains('post') ||
+        lastStepCorpus.contains('pay') ||
+        lastStepCorpus.contains('confirm');
+    if (!isTerminalSendRecipe) return false;
+
+    if (action == 'click_text') {
+      final target = (params['text'] as String? ?? '').trim().toLowerCase();
+      if (target.contains('voice') ||
+          target.contains('mic') ||
+          target.contains('audio') ||
+          target == 'send') {
+        return true;
+      }
+      return false;
+    }
+
+    // For click_at, block tapping near the previously executed terminal click coordinates
+    final x = (params['x'] as num?)?.toDouble();
+    final y = (params['y'] as num?)?.toDouble();
+    if (x == null || y == null) return false;
+
+    final prevClickAt = executedSteps.lastWhere(
+      (s) => s.action == 'click_at',
+      orElse: () => ActionStep(action: '', params: const {}),
+    );
+    if (prevClickAt.action == 'click_at') {
+      final px = (prevClickAt.params['x'] as num?)?.toDouble();
+      final py = (prevClickAt.params['y'] as num?)?.toDouble();
+      if (px != null && py != null) {
+        final dx = (x - px).abs();
+        final dy = (y - py).abs();
+        if (dx <= 60 && dy <= 60) {
+          return true;
+        }
+      }
+    }
+    // Also block post-recipe bottom-right corner click if prior step already clicked "Send" text
+    return executedSteps.any(
+      (s) =>
+          s.action == 'click_text' &&
+          (s.params['text']?.toString().toLowerCase().contains('send') ??
+              false),
+    );
+  }
+
+  String _compactScreenExcerpt(String screenContent) {
+    final lines = screenContent
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .take(10)
+        .join(' | ');
+    if (lines.length <= 320) return lines;
+    return '${lines.substring(0, 319)}…';
+  }
+
+  void _recordObservation(
+    List<Map<String, dynamic>> buffer, {
+    required int stepNumber,
+    required String action,
+    required Map<String, dynamic> params,
+    required String reasoning,
+    required String result,
+    required bool success,
+    required String screenContent,
+  }) {
+    if (buffer.length >= 20) {
+      buffer.removeAt(0);
+    }
+    buffer.add({
+      'step': stepNumber,
+      'action': action,
+      'params': params,
+      'reasoning': reasoning,
+      'result': result,
+      'success': success,
+      'screen_excerpt': _compactScreenExcerpt(screenContent),
+    });
   }
 
   Future<bool> _submitKeyboardAction() async {
@@ -968,7 +1422,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
       else if (step.action == 'scroll')
         delay = 1000;
 
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        return false;
+      }
 
       bool success = false;
       String actionResult = '';
@@ -1028,7 +1484,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           success = actionResult.startsWith('Opened');
           break;
         case 'wait':
-          await Future.delayed(const Duration(seconds: 1));
+          await _cancellableDelay(const Duration(seconds: 1));
           actionResult = 'Waited';
           success = true;
           break;
@@ -1166,7 +1622,10 @@ Has the success criteria been completely met?
 ''';
 
     try {
-      final res = await _aiService.sendTaskMessage(evalSystemPrompt, prompt);
+      final res = await _raceWithCancel(
+        _aiService.sendTaskMessage(evalSystemPrompt, prompt),
+      );
+      if (res == null || _cancelled) return false;
       final jsonStr = _extractJson(res.content);
       final decoded = jsonDecode(jsonStr);
       return decoded['criteria_met'] == true;
@@ -1182,12 +1641,22 @@ Has the success criteria been completely met?
   Future<String> executeAutonomousRoutine(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
+    _cancelled = false;
+    _cancelCompleter = Completer<void>();
     await _screenService.setTaskKeepAwake(true, owner: 'routine_executor');
+    if (_cancelled) {
+      await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
+      return 'Routine cancelled.';
+    }
     try {
       return await _executeAutonomousRoutineInternal(
         routine,
         wasLockedInitially: wasLockedInitially,
+        triggerType: triggerType,
+        triggerPayload: triggerPayload,
       );
     } finally {
       await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
@@ -1197,14 +1666,46 @@ Has the success criteria been completely met?
   Future<String> _executeAutonomousRoutineInternal(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
   }) async {
-    _cancelled = false;
+    _cancelCompleter ??= Completer<void>();
+    if (_cancelled) {
+      return 'Routine cancelled.';
+    }
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
+    final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+
+    final TriggerEvent? triggerEvent =
+        triggerType != null && triggerType.trim().isNotEmpty
+            ? TriggerEvent(
+                triggerType: triggerType.trim(),
+                payload: triggerPayload ?? const {},
+              )
+            : null;
+    final registry = TriggerRegistry();
+    final effectiveGoal = triggerEvent != null
+        ? registry.renderTemplate(routine.goalPrompt, triggerEvent)
+        : routine.goalPrompt;
+    final effectiveCriteria = triggerEvent != null
+        ? registry.renderTemplate(routine.successCriteria, triggerEvent)
+        : routine.successCriteria;
+    final triggerContextBlock = triggerEvent != null
+        ? '\n${registry.buildPromptContextBlock(triggerEvent)}\n'
+        : '';
+    final auditFields = TriggerRegistry.extractAuditFields(
+      triggerType,
+      triggerPayload,
+    );
+
     _report('Starting autonomous routine: "${routine.name}"...');
     executionTrace.add({
-      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun})',
+      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun}${triggerType != null ? ', Trigger: $triggerType' : ''})',
+      if (triggerType != null) 'trigger_type': triggerType,
+      if (auditFields['sender']!.isNotEmpty || auditFields['snippet']!.isNotEmpty)
+        'trigger_summary': '${auditFields['sender']}: ${auditFields['snippet']}'.trim(),
       'timestamp': DateTime.now().toIso8601String(),
     });
 
@@ -1213,13 +1714,19 @@ Has the success criteria been completely met?
       _report('Screen was locked. Waking device and requesting keyguard dismissal...');
       await _screenService.wakeScreen();
       await _screenService.dismissKeyguard();
-      await Future.delayed(const Duration(milliseconds: 500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 500))) {
+        return 'Routine cancelled.';
+      }
       if (await _screenService.isKeyguardLocked()) {
         // Temporarily uncover system lockscreen underneath MainActivity so swipe/PIN reaches OS lockscreen
         await _screenService.setShowWhenLocked(false);
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Routine cancelled.';
+        }
         await _screenService.swipe(540, 1800, 540, 400);
-        await Future.delayed(const Duration(milliseconds: 1000));
+        if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
+          return 'Routine cancelled.';
+        }
       }
 
       if (routine.unlockSkillId != null) {
@@ -1235,11 +1742,15 @@ Has the success criteria been completely met?
             } else if (step.actionTypeHint == 'swipe') {
               await _screenService.swipe(540, 1800, 540, 400);
             }
-            await Future.delayed(const Duration(milliseconds: 1000));
+            if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
+              break;
+            }
           }
         }
       }
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (_cancelled || !await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        return 'Routine cancelled.';
+      }
       final stillLocked = await _screenService.isKeyguardLocked();
       if (stillLocked) {
         await _screenService.setShowWhenLocked(true);
@@ -1287,7 +1798,9 @@ Has the success criteria been completely met?
         currentPkg == 'com.orailnoor.privateagent.beta') {
       _report('Moving to background...');
       await _screenService.pressHome();
-      await Future.delayed(const Duration(milliseconds: 1500));
+      if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+        return 'Routine cancelled.';
+      }
     }
 
     for (int step = 0; step < maxSteps; step++) {
@@ -1299,7 +1812,7 @@ Has the success criteria been completely met?
           'timestamp': DateTime.now().toIso8601String(),
         });
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Cancelled',
           totalTokens,
           step,
@@ -1315,10 +1828,14 @@ Has the success criteria been completely met?
         _report('Screen sleep/lock detected mid-routine. Restoring screen...');
         await _screenService.wakeScreen();
         await _screenService.dismissKeyguard();
-        await Future.delayed(const Duration(milliseconds: 400));
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return 'Routine cancelled.';
+        }
         if (await _screenService.isKeyguardLocked()) {
           await _screenService.swipe(540, 1800, 540, 400);
-          await Future.delayed(const Duration(milliseconds: 600));
+          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
+            return 'Routine cancelled.';
+          }
         }
       }
 
@@ -1332,7 +1849,22 @@ Has the success criteria been completely met?
       } else if (lastAction == 'scroll') {
         delay = 1000;
       }
-      await Future.delayed(Duration(milliseconds: delay));
+      if (!await _cancellableDelay(Duration(milliseconds: delay))) {
+        _report('Routine cancelled by user.');
+        results.add('Routine cancelled by user.');
+        executionTrace.add({
+          'info': 'Routine cancelled by user.',
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        await TaskHistoryLogger.logTask(
+          effectiveGoal,
+          'Cancelled',
+          totalTokens,
+          step,
+          executionTrace,
+        );
+        return 'Routine cancelled.';
+      }
 
       // Read screen
       final screenContent = await _screenService.getScreenDescription();
@@ -1341,11 +1873,14 @@ Has the success criteria been completely met?
       if (step > 0 && lastAction.isNotEmpty) {
         _report('Evaluating screen against success criteria...');
         final criteriaMet = await _evaluateSuccessCriteria(
-          goal: routine.goalPrompt,
-          criteria: routine.successCriteria,
+          goal: effectiveGoal,
+          criteria: effectiveCriteria,
           screenContent: screenContent,
           lastAction: lastAction,
         );
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
 
         if (criteriaMet) {
           _report('Success criteria met! Routine complete.');
@@ -1354,7 +1889,7 @@ Has the success criteria been completely met?
             'step': step + 1,
             'action': 'evaluator_check',
             'intent': 'Evaluate screen against success criteria',
-            'reasoning': 'Evaluator verified success criteria met: "${routine.successCriteria}"',
+            'reasoning': 'Evaluator verified success criteria met: "$effectiveCriteria"',
             'result': 'Success criteria satisfied',
             'status': 'success',
             'timestamp': DateTime.now().toIso8601String(),
@@ -1364,12 +1899,21 @@ Has the success criteria been completely met?
             'Routine "${routine.name}" finished successfully.',
           );
           await TaskHistoryLogger.logTask(
-            routine.goalPrompt,
+            effectiveGoal,
             'Success',
             totalTokens,
             step + 1,
             executionTrace,
           );
+          unawaited(_personaMemory.recordExecution(
+            persona: persona,
+            aiService: _aiService,
+            source: 'routine',
+            goalOrQuery: effectiveGoal,
+            outcome: 'success',
+            finalReply: 'Success criteria verified: $effectiveCriteria',
+            observations: memoryObservations,
+          ));
           return 'Done.';
         }
       }
@@ -1384,10 +1928,17 @@ Has the success criteria been completely met?
             '\n\nWARNING: You have failed $consecutiveFailures times in a row. Try a different approach.';
       }
 
+      final memoryContext = await _personaMemory.buildPromptContext(
+        persona,
+        queryText: effectiveGoal,
+        screenContent: screenContent,
+      );
+      final memoryBlock = memoryContext.isNotEmpty ? '\n$memoryContext\n' : '';
+
       final prompt = '''
-ROUTINE GOAL: ${routine.goalPrompt}
-SUCCESS CRITERIA: ${routine.successCriteria}
-$personaModifier$ledgerContext
+ROUTINE GOAL: $effectiveGoal
+SUCCESS CRITERIA: $effectiveCriteria
+$triggerContextBlock$personaModifier$memoryBlock$ledgerContext
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next action to make progress toward the success criteria?
@@ -1395,7 +1946,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
 
       String response;
       try {
-        _cancelCompleter = Completer<void>();
+        _cancelCompleter ??= Completer<void>();
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
         final aiFuture = _aiService.sendTaskMessage(
           _taskSystemPrompt,
           prompt,
@@ -1447,13 +2001,32 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           'status': 'success',
           'timestamp': DateTime.now().toIso8601String(),
         });
+        _recordObservation(
+          memoryObservations,
+          stepNumber: step + 1,
+          action: 'done',
+          params: params,
+          reasoning: reasoning,
+          result: 'Routine finished',
+          success: true,
+          screenContent: screenContent,
+        );
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
           executionTrace,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: persona,
+          aiService: _aiService,
+          source: 'routine',
+          goalOrQuery: effectiveGoal,
+          outcome: 'success',
+          finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+          observations: memoryObservations,
+        ));
         return 'Done.';
       }
 
@@ -1463,9 +2036,15 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         if (routine.executionMode == RoutineExecutionMode.supervised &&
             onConfirmationRequired != null) {
           _report('Supervised approval requested: "$textToType"');
-          final approved = await onConfirmationRequired!(
-              'Approve sending message: "$textToType"?');
-          if (!approved || _cancelled) {
+          final approved = await _raceWithCancel(
+            onConfirmationRequired!(
+              'Approve sending message: "$textToType"?',
+            ),
+          );
+          if (_cancelled) {
+            return 'Routine cancelled.';
+          }
+          if (approved != true) {
             results.add('Action rejected by user during supervised checkpoint.');
             executionTrace.add({
               'step': step + 1,
@@ -1496,16 +2075,35 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         'status': success ? 'success' : 'failed',
         'timestamp': DateTime.now().toIso8601String(),
       });
+      _recordObservation(
+        memoryObservations,
+        stepNumber: step + 1,
+        action: action,
+        params: params,
+        reasoning: reasoning,
+        result: success ? '$actionDesc succeeded' : '$actionDesc failed',
+        success: success,
+        screenContent: screenContent,
+      );
 
       if (action == 'lock_screen' && success) {
         results.add('Screen locked as requested.');
         await TaskHistoryLogger.logTask(
-          routine.goalPrompt,
+          effectiveGoal,
           'Success',
           totalTokens,
           step + 1,
           executionTrace,
         );
+        unawaited(_personaMemory.recordExecution(
+          persona: persona,
+          aiService: _aiService,
+          source: 'routine',
+          goalOrQuery: effectiveGoal,
+          outcome: 'success',
+          finalReply: 'Screen locked.',
+          observations: memoryObservations,
+        ));
         return 'Screen locked.';
       }
 
@@ -1517,11 +2115,20 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         if (action == 'type_text') {
           final sentText = params['text'] as String? ?? '';
           if (sentText.isNotEmpty) {
+            final ledgerPkg = auditFields['package'] != 'unknown'
+                ? auditFields['package']!
+                : (currentPkg ?? 'unknown');
+            final ledgerSender = auditFields['sender']!.isNotEmpty
+                ? auditFields['sender']!
+                : 'WhatsApp Contact';
+            final ledgerSnippet = auditFields['snippet']!.isNotEmpty
+                ? auditFields['snippet']!
+                : effectiveGoal;
             unawaited(RoutineLedgerService().recordEntry(
               routineId: routine.id,
-              targetAppPackage: currentPkg ?? 'unknown',
-              senderIdentifier: 'WhatsApp Contact',
-              messageSnippet: routine.goalPrompt,
+              targetAppPackage: ledgerPkg,
+              senderIdentifier: ledgerSender,
+              messageSnippet: ledgerSnippet,
               agentReply: sentText,
               status: 'sent',
             ));
@@ -1556,12 +2163,23 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       'timestamp': DateTime.now().toIso8601String(),
     });
     await TaskHistoryLogger.logTask(
-      routine.goalPrompt,
+      effectiveGoal,
       'Timeout',
       totalTokens,
       maxSteps,
       executionTrace,
     );
+    if (memoryObservations.isNotEmpty) {
+      unawaited(_personaMemory.recordExecution(
+        persona: persona,
+        aiService: _aiService,
+        source: 'routine',
+        goalOrQuery: effectiveGoal,
+        outcome: 'failed',
+        finalReply: 'Reached maximum step limit ($maxSteps).',
+        observations: memoryObservations,
+      ));
+    }
     return 'Max steps reached.';
   }
 
@@ -1617,7 +2235,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         return await _screenService.lockScreen();
 
       case 'wait':
-        await Future.delayed(const Duration(seconds: 1));
+        await _cancellableDelay(const Duration(seconds: 1));
         return true;
 
       default:

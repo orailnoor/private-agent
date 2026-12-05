@@ -9,6 +9,7 @@ import android.util.Log
 
 object MacroAlarmScheduler {
     private const val TAG = "MacroAlarmScheduler"
+    private const val PREFS_NAME = "PrivateAgentPrefs"
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -18,14 +19,75 @@ object MacroAlarmScheduler {
         return true
     }
 
-    fun scheduleRoutineAlarm(context: Context, routineId: String, delaySeconds: Long) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    private fun alarmKey(routineId: String, triggerId: String?): String {
+        return if (!triggerId.isNullOrEmpty()) "${routineId}__$triggerId" else routineId
+    }
+
+    private fun recordAlarmKey(context: Context, routineId: String, key: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefKey = "alarm_keys_$routineId"
+        val existing = prefs.getStringSet(prefKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(key)
+        prefs.edit().putStringSet(prefKey, existing).apply()
+    }
+
+    fun scheduleRoutineAlarm(
+        context: Context,
+        routineId: String,
+        delaySeconds: Long,
+        triggerId: String? = null,
+        triggerType: String? = null,
+        triggerPayloadJson: String? = null
+    ) {
+        val key = alarmKey(routineId, triggerId)
+        recordAlarmKey(context, routineId, key)
+
         val intent = Intent(context, MacroWakeReceiver::class.java).apply {
             action = "${context.packageName}.TRIGGER_ROUTINE"
             putExtra("routine_id", routineId)
+            if (!triggerId.isNullOrEmpty()) putExtra("trigger_id", triggerId)
+            if (!triggerType.isNullOrEmpty()) putExtra("trigger_type", triggerType)
+            if (!triggerPayloadJson.isNullOrEmpty()) putExtra("trigger_payload_json", triggerPayloadJson)
         }
 
-        val requestCode = routineId.hashCode()
+        scheduleBroadcastAlarm(
+            context = context,
+            requestCode = key.hashCode(),
+            intent = intent,
+            delaySeconds = delaySeconds,
+            label = "routine $key"
+        )
+    }
+
+    fun scheduleTriggerEventAlarm(
+        context: Context,
+        eventKey: String,
+        triggerType: String,
+        payloadJson: String,
+        delaySeconds: Long
+    ) {
+        val intent = Intent(context, MacroWakeReceiver::class.java).apply {
+            action = "${context.packageName}.TRIGGER_EVENT"
+            putExtra("trigger_type", triggerType)
+            putExtra("trigger_payload_json", payloadJson)
+        }
+        scheduleBroadcastAlarm(
+            context = context,
+            requestCode = eventKey.hashCode(),
+            intent = intent,
+            delaySeconds = delaySeconds,
+            label = "event $triggerType ($eventKey)"
+        )
+    }
+
+    private fun scheduleBroadcastAlarm(
+        context: Context,
+        requestCode: Int,
+        intent: Intent,
+        delaySeconds: Long,
+        label: String
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
@@ -33,7 +95,10 @@ object MacroAlarmScheduler {
         }
 
         val pendingIntent = PendingIntent.getBroadcast(context, requestCode, intent, flags)
-        val triggerAtMillis = System.currentTimeMillis() + (delaySeconds * 1000L)
+        // Add 0-3000ms bounded random jitter for scheduled alarms so routines sharing
+        // the same minute boundary do not contend for shared execution locks simultaneously.
+        val jitterMs = if (delaySeconds > 0) kotlin.random.Random.nextLong(0L, 3001L) else 0L
+        val triggerAtMillis = System.currentTimeMillis() + (delaySeconds * 1000L) + jitterMs
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -43,14 +108,14 @@ object MacroAlarmScheduler {
                         triggerAtMillis,
                         pendingIntent
                     )
-                    Log.d(TAG, "Scheduled exact alarm for routine $routineId in ${delaySeconds}s ($triggerAtMillis)")
+                    Log.d(TAG, "Scheduled exact alarm for $label in ${delaySeconds}s ($triggerAtMillis)")
                 } else {
                     alarmManager.setAndAllowWhileIdle(
                         AlarmManager.RTC_WAKEUP,
                         triggerAtMillis,
                         pendingIntent
                     )
-                    Log.d(TAG, "Scheduled inexact-while-idle alarm for routine $routineId in ${delaySeconds}s (exact permission not granted)")
+                    Log.d(TAG, "Scheduled inexact-while-idle alarm for $label in ${delaySeconds}s (exact permission not granted)")
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 alarmManager.setExactAndAllowWhileIdle(
@@ -58,14 +123,14 @@ object MacroAlarmScheduler {
                     triggerAtMillis,
                     pendingIntent
                 )
-                Log.d(TAG, "Scheduled alarm for routine $routineId in ${delaySeconds}s")
+                Log.d(TAG, "Scheduled alarm for $label in ${delaySeconds}s")
             } else {
                 alarmManager.setExact(
                     AlarmManager.RTC_WAKEUP,
                     triggerAtMillis,
                     pendingIntent
                 )
-                Log.d(TAG, "Scheduled exact alarm for routine $routineId in ${delaySeconds}s")
+                Log.d(TAG, "Scheduled exact alarm for $label in ${delaySeconds}s")
             }
         } catch (se: SecurityException) {
             Log.w(TAG, "SecurityException scheduling exact alarm. Falling back to setAndAllowWhileIdle: ${se.message}")
@@ -83,7 +148,7 @@ object MacroAlarmScheduler {
                         pendingIntent
                     )
                 }
-                Log.d(TAG, "Fallback alarm scheduled for routine $routineId in ${delaySeconds}s")
+                Log.d(TAG, "Fallback alarm scheduled for $label in ${delaySeconds}s")
             } catch (fallbackEx: Exception) {
                 Log.e(TAG, "Failed fallback alarm schedule: ${fallbackEx.message}", fallbackEx)
             }
@@ -92,25 +157,45 @@ object MacroAlarmScheduler {
         }
     }
 
-    fun cancelRoutineAlarm(context: Context, routineId: String) {
+    fun cancelRoutineAlarm(context: Context, routineId: String, triggerId: String? = null) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, MacroWakeReceiver::class.java).apply {
-            action = "${context.packageName}.TRIGGER_ROUTINE"
-            putExtra("routine_id", routineId)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefKey = "alarm_keys_$routineId"
+
+        val keysToCancel = if (!triggerId.isNullOrEmpty()) {
+            listOf(alarmKey(routineId, triggerId))
+        } else {
+            val tracked = prefs.getStringSet(prefKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+            tracked.add(routineId)
+            tracked.toList()
         }
 
-        val requestCode = routineId.hashCode()
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         } else {
             PendingIntent.FLAG_NO_CREATE
         }
 
-        val pendingIntent = PendingIntent.getBroadcast(context, requestCode, intent, flags)
-        if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent)
-            pendingIntent.cancel()
-            Log.d(TAG, "Cancelled alarm for routine $routineId")
+        for (key in keysToCancel) {
+            val intent = Intent(context, MacroWakeReceiver::class.java).apply {
+                action = "${context.packageName}.TRIGGER_ROUTINE"
+                putExtra("routine_id", routineId)
+            }
+            val pendingIntent = PendingIntent.getBroadcast(context, key.hashCode(), intent, flags)
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+                Log.d(TAG, "Cancelled alarm for $key")
+            }
+        }
+
+        if (triggerId.isNullOrEmpty()) {
+            prefs.edit().remove(prefKey).apply()
+        } else {
+            val tracked = prefs.getStringSet(prefKey, emptySet())?.toMutableSet()
+            if (tracked != null && tracked.remove(alarmKey(routineId, triggerId))) {
+                prefs.edit().putStringSet(prefKey, tracked).apply()
+            }
         }
     }
 }

@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import '../models/custom_skill.dart';
+import '../models/persona_memory.dart';
 import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
+import '../services/persona_memory_service.dart';
 import '../services/persona_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/routine_service.dart';
+import '../services/trigger_registry.dart';
 import '../widgets/ai_composer_sheet.dart';
 import 'evaluation_workbench_screen.dart';
 import 'persona_editor_screen.dart';
+import 'persona_memory_screen.dart';
 import 'routine_editor_screen.dart';
 import 'skill_editor_screen.dart';
 import 'transfer_hub_screen.dart';
@@ -33,16 +37,19 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   late TabController _tabController;
   final CustomSkillService _skillService = CustomSkillService();
   final PersonaService _personaService = PersonaService();
+  final PersonaMemoryService _memoryService = PersonaMemoryService();
   final RoutineService _routineService = RoutineService();
   final RoutineSchedulerService _schedulerService = RoutineSchedulerService();
   late final AiService _aiService;
 
   List<AgentPersona> _personas = [];
   List<AgentPersona> _draftPersonas = [];
+  Map<String, PersonaMemoryState> _personaMemories = {};
   List<CustomSkill> _skills = [];
   List<CustomSkill> _draftSkills = [];
   List<AutonomousRoutine> _routines = [];
   String _activePersonaId = '';
+  bool _isAutoPersonaMode = true;
   String _selectedCategory = 'All';
   String _personaFilter = 'All';
   String? _triggeringRoutineId;
@@ -60,11 +67,26 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
       initialIndex: widget.initialTabIndex,
     );
     _tabController.addListener(_handleTabChange);
+    _memoryService.memoryChangedNotifier.addListener(_handleMemoryChanged);
+    _personaService.autoPersonaModeNotifier.addListener(_handleAutoModeChanged);
     _loadData();
   }
 
   void _handleTabChange() {
     if (mounted) setState(() {});
+  }
+
+  void _handleMemoryChanged() {
+    if (mounted) _loadData();
+  }
+
+  void _handleAutoModeChanged() {
+    if (mounted) {
+      setState(() {
+        _isAutoPersonaMode = _personaService.isAutoPersonaMode;
+        _activePersonaId = _personaService.getActivePersona().id;
+      });
+    }
   }
 
   Future<void> _loadData() async {
@@ -74,14 +96,21 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     await _skillService.init();
     await _personaService.init();
     await _routineService.init();
+    final personas = _personaService.getAllPersonas();
+    final memories = <String, PersonaMemoryState>{};
+    for (final p in personas) {
+      memories[p.id] = await _memoryService.loadMemory(p.id);
+    }
     if (!mounted) return;
     setState(() {
-      _personas = _personaService.getAllPersonas();
+      _personas = personas;
       _draftPersonas = _personaService.getDraftPersonas();
+      _personaMemories = memories;
       _skills = _skillService.getAllSkills(includeDisabled: true);
       _draftSkills = _skillService.getDraftSkills();
       _routines = _routineService.getAllRoutines();
       _activePersonaId = _personaService.getActivePersona().id;
+      _isAutoPersonaMode = _personaService.isAutoPersonaMode;
     });
   }
 
@@ -89,6 +118,8 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   void dispose() {
     _tabController.removeListener(_handleTabChange);
     _tabController.dispose();
+    _memoryService.memoryChangedNotifier.removeListener(_handleMemoryChanged);
+    _personaService.autoPersonaModeNotifier.removeListener(_handleAutoModeChanged);
     _personaSearchCtrl.dispose();
     _skillSearchCtrl.dispose();
     super.dispose();
@@ -123,6 +154,18 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
       default:
         return Icons.star_rounded;
     }
+  }
+
+  void _openPersonaMemory(AgentPersona persona) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PersonaMemoryScreen(
+          persona: persona,
+          aiService: _aiService,
+        ),
+      ),
+    ).then((_) => _loadData());
   }
 
   void _openPersonaEditor([AgentPersona? personaToEdit]) {
@@ -626,10 +669,30 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _statusPill(
-                    icon: Icons.smart_toy_rounded,
-                    label: activePersona?.name ?? 'General Assistant',
-                    color: theme.colorScheme.primary,
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () async {
+                      await _personaService.setAutoPersonaMode(
+                        !_isAutoPersonaMode,
+                      );
+                      if (mounted) {
+                        setState(() {
+                          _isAutoPersonaMode =
+                              _personaService.isAutoPersonaMode;
+                          _activePersonaId =
+                              _personaService.getActivePersona().id;
+                        });
+                      }
+                    },
+                    child: _statusPill(
+                      icon: _isAutoPersonaMode
+                          ? Icons.auto_awesome_rounded
+                          : Icons.push_pin_rounded,
+                      label: _isAutoPersonaMode
+                          ? 'Auto (${activePersona?.name ?? 'Default'})'
+                          : 'Pinned: ${activePersona?.name ?? 'General Assistant'}',
+                      color: theme.colorScheme.primary,
+                    ),
                   ),
                   const SizedBox(width: 8),
                   _statusPill(
@@ -698,6 +761,10 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   Widget _buildPersonasTab() {
     final skillNames = {for (final s in _skills) s.id: s.name};
     final query = _personaSearchCtrl.text.trim().toLowerCase();
+    final activePersona = _personas.cast<AgentPersona?>().firstWhere(
+          (p) => p?.id == _activePersonaId,
+          orElse: () => _personas.isNotEmpty ? _personas.first : null,
+        );
 
     final filtered = _personas.where((p) {
       final matchesQuery = query.isEmpty ||
@@ -713,7 +780,45 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Card(
+            margin: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: SwitchListTile(
+              dense: true,
+              secondary: Icon(
+                Icons.auto_awesome_rounded,
+                color: _isAutoPersonaMode
+                    ? Theme.of(context).colorScheme.primary
+                    : Colors.grey,
+              ),
+              title: const Text(
+                'Auto-Select Best Persona',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+              ),
+              subtitle: Text(
+                _isAutoPersonaMode
+                    ? 'Automatically routes each request to the best specialist (falls back to Default)'
+                    : 'Pinned to ${activePersona?.name ?? 'selected persona'} across chat and Telegram',
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              value: _isAutoPersonaMode,
+              onChanged: (val) async {
+                await _personaService.setAutoPersonaMode(val);
+                if (mounted) {
+                  setState(() {
+                    _isAutoPersonaMode = val;
+                    _activePersonaId = _personaService.getActivePersona().id;
+                  });
+                }
+              },
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
           child: TextField(
             controller: _personaSearchCtrl,
             onChanged: (_) => setState(() {}),
@@ -764,12 +869,13 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               final extraCount =
                   persona.assignedSkillIds.length - previewSkillNames.length;
 
+              final isPinned = !_isAutoPersonaMode && isActive;
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
                   side: BorderSide(
-                    color: isActive
+                    color: isPinned
                         ? Theme.of(context).colorScheme.primary
                         : Colors.transparent,
                     width: 1.8,
@@ -817,9 +923,9 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                               ],
                             ),
                           ),
-                          if (isActive)
+                          if (!_isAutoPersonaMode && isActive)
                             Chip(
-                              label: const Text('ACTIVE',
+                              label: const Text('PINNED',
                                   style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.bold,
@@ -831,16 +937,18 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                           else
                             OutlinedButton(
                               onPressed: () async {
-                                await _personaService
-                                    .setActivePersona(persona.id);
-                                setState(() => _activePersonaId = persona.id);
+                                await _personaService.pinPersona(persona.id);
+                                setState(() {
+                                  _isAutoPersonaMode = false;
+                                  _activePersonaId = persona.id;
+                                });
                               },
                               style: OutlinedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12)),
                               ),
-                              child: const Text('Activate'),
+                              child: Text(_isAutoPersonaMode ? 'Pin' : 'Activate'),
                             ),
                         ],
                       ),
@@ -877,6 +985,29 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                                   style: TextStyle(fontSize: 11)),
                               visualDensity: VisualDensity.compact,
                             ),
+                          Builder(builder: (ctx) {
+                            final mem = _personaMemories[persona.id];
+                            final memLabel = !persona.memoryConfig.enabled
+                                ? 'Memory Off'
+                                : (mem != null && !mem.isEmpty
+                                    ? '${mem.coreFacts.length}F • ${mem.entityProfiles.length}C • ${mem.episodes.length}E'
+                                    : 'Memory Ready');
+                            return ActionChip(
+                              avatar: Icon(
+                                Icons.memory_rounded,
+                                size: 13,
+                                color: persona.memoryConfig.enabled
+                                    ? Theme.of(ctx).colorScheme.primary
+                                    : Colors.grey,
+                              ),
+                              label: Text(
+                                memLabel,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _openPersonaMemory(persona),
+                            );
+                          }),
                         ],
                       ),
                       if (draftPersona != null) ...[
@@ -920,6 +1051,11 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                         alignment: WrapAlignment.end,
                         spacing: 4,
                         children: [
+                          TextButton.icon(
+                            onPressed: () => _openPersonaMemory(persona),
+                            icon: const Icon(Icons.memory_rounded, size: 16),
+                            label: const Text('Memory'),
+                          ),
                           TextButton.icon(
                             onPressed: () => _openAiComposer(
                               entityType: AiComposerEntityType.persona,
@@ -1399,16 +1535,31 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       ),
                       visualDensity: VisualDensity.compact,
                     ),
-                    Chip(
-                      avatar: const Icon(Icons.timer_outlined, size: 14),
-                      label: Text(
-                        routine.schedule.type == ScheduleType.interval
-                            ? 'Every ${routine.schedule.intervalMinutes}m'
-                            : 'Daily ${routine.schedule.dailyHour}:${routine.schedule.dailyMinute}',
-                        style: const TextStyle(fontSize: 11),
+                    if (routine.enabledTriggers.isEmpty)
+                      const Chip(
+                        avatar: Icon(Icons.touch_app_outlined, size: 14),
+                        label: Text('Manual only', style: TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                      )
+                    else
+                      ...routine.enabledTriggers.take(3).map(
+                        (trigger) => Chip(
+                          avatar: const Icon(Icons.bolt_rounded, size: 14),
+                          label: Text(
+                            TriggerRegistry().summarizeTrigger(trigger),
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ),
-                      visualDensity: VisualDensity.compact,
-                    ),
+                    if (routine.enabledTriggers.length > 3)
+                      Chip(
+                        label: Text(
+                          '+${routine.enabledTriggers.length - 3} more',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
                     if (routine.lastRunStatus != null)
                       Chip(
                         avatar: Icon(
