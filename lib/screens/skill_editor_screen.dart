@@ -7,6 +7,7 @@ import '../services/custom_skill_service.dart';
 import '../services/persona_service.dart';
 import '../services/teach_mode_service.dart';
 import '../widgets/ai_composer_sheet.dart';
+import '../widgets/compact_hub_ui.dart';
 
 class SkillEditorScreen extends StatefulWidget {
   final CustomSkill? skillToEdit;
@@ -30,7 +31,6 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
   late final AiService _aiService;
   List<CustomSkill> _otherSkills = [];
 
-  // Visual Form Controllers
   late TextEditingController _nameController;
   late TextEditingController _descController;
   late TextEditingController _categoryController;
@@ -92,8 +92,7 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     _keywordsController = TextEditingController(
       text: s?.triggerKeywords.join(', ') ?? '',
     );
-    _selectedIcon =
-        _iconOptions.contains(s?.icon) ? s!.icon : 'star';
+    _selectedIcon = _iconOptions.contains(s?.icon) ? s!.icon : 'star';
     _parameters = s != null ? List.from(s.parameters) : [];
     _steps = s != null ? List.from(s.steps) : [];
     _isEnabled = s?.isEnabled ?? true;
@@ -120,8 +119,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
 
   Future<void> _openAiAssist() async {
     final current = _buildSkillFromForm();
-    final hasMeaningfulDraft = current.steps.isNotEmpty ||
-        _nameController.text.trim().isNotEmpty;
+    final hasMeaningfulDraft =
+        current.steps.isNotEmpty || _nameController.text.trim().isNotEmpty;
 
     final outcome = await AiComposerSheet.show(
       context,
@@ -140,7 +139,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       _descController.text = generated.description;
       _categoryController.text = generated.category;
       _keywordsController.text = generated.triggerKeywords.join(', ');
-      _selectedIcon = generated.icon;
+      _selectedIcon =
+          _iconOptions.contains(generated.icon) ? generated.icon : 'star';
       _parameters = List.from(generated.parameters);
       _steps = List.from(generated.steps);
       _isEnabled = generated.isEnabled;
@@ -179,9 +179,13 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     return CustomSkill(
       id: widget.skillToEdit?.id ??
           'skill_${DateTime.now().millisecondsSinceEpoch}',
-      name: _nameController.text.trim().isEmpty ? 'Untitled Skill' : _nameController.text.trim(),
+      name: _nameController.text.trim().isEmpty
+          ? 'Untitled Skill'
+          : _nameController.text.trim(),
       description: _descController.text.trim(),
-      category: _categoryController.text.trim().isEmpty ? 'General' : _categoryController.text.trim(),
+      category: _categoryController.text.trim().isEmpty
+          ? 'General'
+          : _categoryController.text.trim(),
       icon: _selectedIcon,
       triggerKeywords: keywords,
       parameters: _parameters,
@@ -218,7 +222,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
         _descController.text = parsed.description;
         _categoryController.text = parsed.category;
         _keywordsController.text = parsed.triggerKeywords.join(', ');
-        _selectedIcon = parsed.icon;
+        _selectedIcon =
+            _iconOptions.contains(parsed.icon) ? parsed.icon : 'star';
         _parameters = List.from(parsed.parameters);
         _steps = List.from(parsed.steps);
         _isEnabled = parsed.isEnabled;
@@ -239,7 +244,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       if (!success) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_jsonError ?? 'Please fix JSON errors before saving.'),
+            content:
+                Text(_jsonError ?? 'Please fix JSON errors before saving.'),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -312,29 +318,33 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     }
   }
 
-  Color _getActionColor(String? actionType) {
+  Color _getActionColor(String? actionType, HubPalette palette) {
     switch (SkillActionTypes.normalize(actionType)) {
       case SkillActionTypes.openApp:
-        return Colors.purpleAccent;
+        return palette.isDark
+            ? const Color(0xFFD8B4FE)
+            : const Color(0xFF7E22CE);
       case SkillActionTypes.clickText:
-        return Colors.blueAccent;
+        return palette.infoFg;
       case SkillActionTypes.clickAt:
-        return Colors.cyan;
+        return palette.tealFg;
       case SkillActionTypes.typeText:
-        return Colors.green;
+        return palette.successFg;
       case SkillActionTypes.wait:
-        return Colors.orange;
+        return palette.warningFg;
       case SkillActionTypes.scroll:
       case SkillActionTypes.swipe:
-        return Colors.teal;
+        return palette.tealFg;
       case SkillActionTypes.pressEnter:
       case SkillActionTypes.pressBack:
       case SkillActionTypes.pressHome:
-        return Colors.deepOrange;
+        return palette.isDark
+            ? const Color(0xFFFDBA74)
+            : const Color(0xFFC2410C);
       case SkillActionTypes.useSkill:
-        return Colors.amber.shade700;
+        return palette.warningFg;
       default:
-        return Colors.indigoAccent;
+        return palette.accentFg;
     }
   }
 
@@ -364,59 +374,126 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     }
   }
 
-  // --- PARAMETER DIALOG ---
+  Future<void> _showIconPickerDialog() async {
+    final palette = HubPalette.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Choose Skill Icon', style: TextStyle(fontSize: 16)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 320),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _iconOptions.map((key) {
+              final isSelected = _selectedIcon == key;
+              return InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  setState(() => _selectedIcon = key);
+                  Navigator.pop(ctx);
+                },
+                child: Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: isSelected ? palette.accentBg : palette.surfaceInset,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isSelected
+                          ? palette.borderActive
+                          : palette.borderSubtle,
+                      width: isSelected ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Icon(
+                    _getIconData(key),
+                    size: 22,
+                    color: isSelected
+                        ? palette.accentFg
+                        : palette.textSecondary,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _addParameterDialog([SkillParameter? paramToEdit, int? editIndex]) {
+    final palette = HubPalette.of(context);
     final nameCtrl = TextEditingController(text: paramToEdit?.name ?? '');
     final descCtrl = TextEditingController(text: paramToEdit?.description ?? '');
-    final defaultCtrl = TextEditingController(text: paramToEdit?.defaultValue ?? '');
+    final defaultCtrl =
+        TextEditingController(text: paramToEdit?.defaultValue ?? '');
     String type = paramToEdit?.type ?? 'string';
     bool isReq = paramToEdit?.isRequired ?? true;
 
-    showDialog(
-      context: context,
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 500,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(paramToEdit == null ? 'Add Variable Parameter' : 'Edit Parameter'),
-          content: SingleChildScrollView(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  paramToEdit == null
+                      ? 'Add Variable Parameter'
+                      : 'Edit Parameter',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: nameCtrl,
-                  decoration: const InputDecoration(
+                  style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
                     labelText: 'Variable Name *',
                     hintText: 'e.g. recipient, amount, query',
                     helperText: 'Referenced in steps as {variable_name}',
-                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextField(
                   controller: descCtrl,
-                  decoration: const InputDecoration(
+                  style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
                     labelText: 'Extraction Guidance / Description *',
                     hintText: 'e.g. Contact name or phone number to message',
-                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         value: type,
-                        decoration: const InputDecoration(
-                          labelText: 'Type',
-                          border: OutlineInputBorder(),
-                        ),
+                        isExpanded: true,
+                        decoration: palette.inputDecoration(labelText: 'Type'),
                         items: const [
-                          DropdownMenuItem(value: 'string', child: Text('Text (String)')),
-                          DropdownMenuItem(value: 'number', child: Text('Number')),
-                          DropdownMenuItem(value: 'boolean', child: Text('Boolean')),
+                          DropdownMenuItem(
+                              value: 'string', child: Text('Text (String)')),
+                          DropdownMenuItem(
+                              value: 'number', child: Text('Number')),
+                          DropdownMenuItem(
+                              value: 'boolean', child: Text('Boolean')),
                         ],
                         onChanged: (val) {
-                          if (val != null) setDialogState(() => type = val);
+                          if (val != null) setSheetState(() => type = val);
                         },
                       ),
                     ),
@@ -424,60 +501,88 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                     Expanded(
                       child: TextField(
                         controller: defaultCtrl,
-                        decoration: const InputDecoration(
+                        style:
+                            TextStyle(fontSize: 13, color: palette.textPrimary),
+                        decoration: palette.inputDecoration(
                           labelText: 'Default Value',
                           hintText: 'Optional',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 SwitchListTile(
-                  title: const Text('Mandatory Parameter', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Must be provided in user request'),
-                  value: isReq,
+                  dense: true,
                   contentPadding: EdgeInsets.zero,
-                  onChanged: (val) => setDialogState(() => isReq = val),
+                  title: Text(
+                    'Mandatory Parameter',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Must be provided in user request',
+                    style:
+                        TextStyle(fontSize: 11.5, color: palette.textSecondary),
+                  ),
+                  value: isReq,
+                  onChanged: (val) => setSheetState(() => isReq = val),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.filledPrimaryBg,
+                        foregroundColor: palette.filledPrimaryFg,
+                      ),
+                      onPressed: () {
+                        if (nameCtrl.text.trim().isEmpty) return;
+                        final newParam = SkillParameter(
+                          name: nameCtrl.text.trim().replaceAll(' ', '_'),
+                          description: descCtrl.text.trim(),
+                          type: type,
+                          isRequired: isReq,
+                          defaultValue: defaultCtrl.text.trim().isNotEmpty
+                              ? defaultCtrl.text.trim()
+                              : null,
+                        );
+                        setState(() {
+                          if (editIndex != null) {
+                            _parameters[editIndex] = newParam;
+                          } else {
+                            _parameters.add(newParam);
+                          }
+                        });
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('Save Parameter'),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (nameCtrl.text.trim().isEmpty) return;
-                final newParam = SkillParameter(
-                  name: nameCtrl.text.trim().replaceAll(' ', '_'),
-                  description: descCtrl.text.trim(),
-                  type: type,
-                  isRequired: isReq,
-                  defaultValue: defaultCtrl.text.trim().isNotEmpty ? defaultCtrl.text.trim() : null,
-                );
-                setState(() {
-                  if (editIndex != null) {
-                    _parameters[editIndex] = newParam;
-                  } else {
-                    _parameters.add(newParam);
-                  }
-                });
-                Navigator.pop(ctx);
-              },
-              child: const Text('Save Parameter'),
-            ),
-          ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      descCtrl.dispose();
+      defaultCtrl.dispose();
+    });
   }
 
-  // --- VISUAL STEP COMPOSER MODAL ---
   void _openStepComposerDialog([RecipeStep? stepToEdit, int? editIndex]) {
+    final palette = HubPalette.of(context);
     String actionType =
         SkillActionTypes.normalize(stepToEdit?.actionTypeHint) ??
             SkillActionTypes.clickText;
@@ -549,8 +654,9 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
           break;
         case SkillActionTypes.clickAt:
           final hint = targetHintCtrl.text.trim();
-          instructCtrl.text =
-              hint.isNotEmpty ? 'Click at coordinates ($hint)' : 'Click at coordinates';
+          instructCtrl.text = hint.isNotEmpty
+              ? 'Click at coordinates ($hint)'
+              : 'Click at coordinates';
           break;
         case SkillActionTypes.typeText:
           final val = textInputCtrl.text.trim();
@@ -589,252 +695,266 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       }
     }
 
-    showDialog(
-      context: context,
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 540,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
+        builder: (ctx, setSheetState) {
           final selectedSub = currentSubSkill();
-          return AlertDialog(
-            title: Row(
-              children: [
-                Icon(_getActionIcon(actionType),
-                    color: _getActionColor(actionType)),
-                const SizedBox(width: 8),
-                Text(stepToEdit == null
-                    ? 'Compose Action Step'
-                    : 'Edit Action Step'),
-              ],
+          final actionColor = _getActionColor(actionType, palette);
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 14,
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
             ),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Select Action Type:',
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(_getActionIcon(actionType),
+                          color: actionColor, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        stepToEdit == null
+                            ? 'Compose Action Step'
+                            : 'Edit Action Step',
                         style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      value: actionType,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textPrimary,
+                        ),
                       ),
-                      items: SkillActionTypes.canonicalValues.map((val) {
-                        return DropdownMenuItem(
-                          value: val,
-                          child: Row(
-                            children: [
-                              Icon(_getActionIcon(val),
-                                  color: _getActionColor(val), size: 18),
-                              const SizedBox(width: 8),
-                              Text(SkillActionTypes.label(val)),
-                            ],
-                          ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: actionType,
+                    isExpanded: true,
+                    decoration:
+                        palette.inputDecoration(labelText: 'Action Type'),
+                    items: SkillActionTypes.canonicalValues.map((val) {
+                      final col = _getActionColor(val, palette);
+                      return DropdownMenuItem(
+                        value: val,
+                        child: Row(
+                          children: [
+                            Icon(_getActionIcon(val), color: col, size: 17),
+                            const SizedBox(width: 8),
+                            Text(SkillActionTypes.label(val)),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setSheetState(() {
+                          actionType = val;
+                          if (val == SkillActionTypes.useSkill) {
+                            syncMappingControllers();
+                          }
+                          updateGeneratedInstruction();
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  if (actionType == SkillActionTypes.openApp) ...[
+                    TextField(
+                      controller: pkgCtrl,
+                      onChanged: (_) =>
+                          setSheetState(updateGeneratedInstruction),
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: 'App Package Name *',
+                        hintText: 'e.g. com.whatsapp',
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: _popularApps.map((app) {
+                        return MicroMetaPill(
+                          label: app['name']!,
+                          fg: palette.accentFg,
+                          bg: palette.accentBg,
+                          onTap: () {
+                            setSheetState(() {
+                              pkgCtrl.text = app['pkg']!;
+                              updateGeneratedInstruction();
+                            });
+                          },
                         );
                       }).toList(),
+                    ),
+                  ] else if (actionType == SkillActionTypes.clickText ||
+                      actionType == SkillActionTypes.clickAt) ...[
+                    TextField(
+                      controller: targetHintCtrl,
+                      onChanged: (_) =>
+                          setSheetState(updateGeneratedInstruction),
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: actionType == SkillActionTypes.clickAt
+                            ? 'Coordinates Hint (e.g. 540, 960)'
+                            : 'Element Text / Button Label *',
+                        hintText: actionType == SkillActionTypes.clickAt
+                            ? '540, 960'
+                            : 'e.g. Search, Send, Confirm, or {contact}',
+                      ),
+                    ),
+                  ] else if (actionType == SkillActionTypes.typeText) ...[
+                    TextField(
+                      controller: textInputCtrl,
+                      onChanged: (_) =>
+                          setSheetState(updateGeneratedInstruction),
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: 'Text to Type *',
+                        hintText: 'e.g. Hello {recipient}',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: targetHintCtrl,
+                      onChanged: (_) =>
+                          setSheetState(updateGeneratedInstruction),
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: 'Target Input Field Hint (Optional)',
+                        hintText: 'e.g. Search bar, Message box',
+                      ),
+                    ),
+                  ] else if (actionType == SkillActionTypes.wait) ...[
+                    TextField(
+                      controller: delayCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) =>
+                          setSheetState(updateGeneratedInstruction),
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: 'Duration in Seconds',
+                        hintText: '2',
+                      ),
+                    ),
+                  ] else if (actionType == SkillActionTypes.scroll) ...[
+                    DropdownButtonFormField<String>(
+                      value: scrollDirection,
+                      decoration: palette.inputDecoration(
+                        labelText: 'Scroll Direction',
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'Down', child: Text('Down')),
+                        DropdownMenuItem(value: 'Up', child: Text('Up')),
+                        DropdownMenuItem(value: 'Left', child: Text('Left')),
+                        DropdownMenuItem(value: 'Right', child: Text('Right')),
+                      ],
                       onChanged: (val) {
                         if (val != null) {
-                          setDialogState(() {
-                            actionType = val;
-                            if (val == SkillActionTypes.useSkill) {
-                              syncMappingControllers();
-                            }
+                          setSheetState(() {
+                            scrollDirection = val;
                             updateGeneratedInstruction();
                           });
                         }
                       },
                     ),
-                    const SizedBox(height: 16),
-
-                    if (actionType == SkillActionTypes.openApp) ...[
-                      TextField(
-                        controller: pkgCtrl,
-                        onChanged: (_) =>
-                            setDialogState(updateGeneratedInstruction),
-                        decoration: const InputDecoration(
-                          labelText: 'App Package Name *',
-                          hintText: 'e.g. com.whatsapp',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      const Text('Popular App Presets:',
-                          style: TextStyle(
-                              fontSize: 11, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: _popularApps.map((app) {
-                          return ActionChip(
-                            label: Text(app['name']!,
-                                style: const TextStyle(fontSize: 11)),
-                            onPressed: () {
-                              setDialogState(() {
-                                pkgCtrl.text = app['pkg']!;
-                                updateGeneratedInstruction();
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
-                    ] else if (actionType == SkillActionTypes.clickText ||
-                        actionType == SkillActionTypes.clickAt) ...[
-                      TextField(
-                        controller: targetHintCtrl,
-                        onChanged: (_) =>
-                            setDialogState(updateGeneratedInstruction),
-                        decoration: InputDecoration(
-                          labelText: actionType == SkillActionTypes.clickAt
-                              ? 'Coordinates Hint (e.g. 540, 960)'
-                              : 'Element Text / Button Label *',
-                          hintText: actionType == SkillActionTypes.clickAt
-                              ? '540, 960'
-                              : 'e.g. Search, Send, Confirm, or {contact}',
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
-                    ] else if (actionType == SkillActionTypes.typeText) ...[
-                      TextField(
-                        controller: textInputCtrl,
-                        onChanged: (_) =>
-                            setDialogState(updateGeneratedInstruction),
-                        decoration: const InputDecoration(
-                          labelText: 'Text to Type *',
-                          hintText:
-                              'e.g. Hello {recipient}, your order is ready',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: targetHintCtrl,
-                        onChanged: (_) =>
-                            setDialogState(updateGeneratedInstruction),
-                        decoration: const InputDecoration(
-                          labelText: 'Target Input Field Hint (Optional)',
-                          hintText: 'e.g. Search bar, Message box',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ] else if (actionType == SkillActionTypes.wait) ...[
-                      TextField(
-                        controller: delayCtrl,
-                        keyboardType: TextInputType.number,
-                        onChanged: (_) =>
-                            setDialogState(updateGeneratedInstruction),
-                        decoration: const InputDecoration(
-                          labelText: 'Duration in Seconds',
-                          hintText: '2',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ] else if (actionType == SkillActionTypes.scroll) ...[
+                  ] else if (actionType == SkillActionTypes.useSkill) ...[
+                    if (_otherSkills.isEmpty)
+                      Text(
+                        'No other skills available in library to reuse.',
+                        style: TextStyle(
+                            color: palette.textSecondary, fontSize: 12),
+                      )
+                    else ...[
                       DropdownButtonFormField<String>(
-                        value: scrollDirection,
-                        decoration: const InputDecoration(
-                            labelText: 'Scroll Direction',
-                            border: OutlineInputBorder()),
-                        items: const [
-                          DropdownMenuItem(value: 'Down', child: Text('Down')),
-                          DropdownMenuItem(value: 'Up', child: Text('Up')),
-                          DropdownMenuItem(value: 'Left', child: Text('Left')),
-                          DropdownMenuItem(
-                              value: 'Right', child: Text('Right')),
-                        ],
+                        value: selectedSubSkillId,
+                        isExpanded: true,
+                        decoration: palette.inputDecoration(
+                          labelText: 'Referenced Skill *',
+                        ),
+                        items: _otherSkills
+                            .map((s) => DropdownMenuItem(
+                                  value: s.id,
+                                  child: Text(s.name,
+                                      overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
                         onChanged: (val) {
-                          if (val != null) {
-                            setDialogState(() {
-                              scrollDirection = val;
-                              updateGeneratedInstruction();
-                            });
-                          }
+                          setSheetState(() {
+                            selectedSubSkillId = val;
+                            syncMappingControllers();
+                            updateGeneratedInstruction();
+                          });
                         },
                       ),
-                    ] else if (actionType == SkillActionTypes.useSkill) ...[
-                      if (_otherSkills.isEmpty)
-                        const Text(
-                          'No other skills available in library to reuse.',
-                          style: TextStyle(color: Colors.grey, fontSize: 12),
-                        )
-                      else ...[
-                        DropdownButtonFormField<String>(
-                          value: selectedSubSkillId,
-                          decoration: const InputDecoration(
-                            labelText: 'Referenced Skill *',
-                            border: OutlineInputBorder(),
+                      if (selectedSub != null &&
+                          selectedSub.parameters.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Parameter Mapping (child ← value or {parent_var}):',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.textSecondary,
                           ),
-                          items: _otherSkills
-                              .map((s) => DropdownMenuItem(
-                                    value: s.id,
-                                    child: Text(s.name,
-                                        overflow: TextOverflow.ellipsis),
-                                  ))
-                              .toList(),
-                          onChanged: (val) {
-                            setDialogState(() {
-                              selectedSubSkillId = val;
-                              syncMappingControllers();
-                              updateGeneratedInstruction();
-                            });
-                          },
                         ),
-                        if (selectedSub != null &&
-                            selectedSub.parameters.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Parameter Mapping (child ← value or {parent_var}):',
-                            style: TextStyle(
-                                fontSize: 11.5, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 6),
-                          ...selectedSub.parameters.map((p) {
-                            final ctrl = mappingCtrls.putIfAbsent(
-                              p.name,
-                              () => TextEditingController(text: '{${p.name}}'),
-                            );
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: TextField(
-                                controller: ctrl,
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  labelText: p.name,
-                                  hintText: '{${p.name}} or literal',
-                                  border: const OutlineInputBorder(),
-                                ),
+                        const SizedBox(height: 6),
+                        ...selectedSub.parameters.map((p) {
+                          final ctrl = mappingCtrls.putIfAbsent(
+                            p.name,
+                            () => TextEditingController(text: '{${p.name}}'),
+                          );
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: TextField(
+                              controller: ctrl,
+                              style: TextStyle(
+                                  fontSize: 12.5, color: palette.textPrimary),
+                              decoration: palette.inputDecoration(
+                                labelText: p.name,
+                                hintText: '{${p.name}} or literal',
                               ),
-                            );
-                          }),
-                        ],
+                            ),
+                          );
+                        }),
                       ],
                     ],
-
-                    if (_parameters.isNotEmpty &&
-                        (actionType == SkillActionTypes.typeText ||
-                            actionType == SkillActionTypes.clickText ||
-                            actionType == SkillActionTypes.custom)) ...[
-                      const SizedBox(height: 10),
-                      const Text('Insert Variable:',
+                  ],
+                  if (_parameters.isNotEmpty &&
+                      (actionType == SkillActionTypes.typeText ||
+                          actionType == SkillActionTypes.clickText ||
+                          actionType == SkillActionTypes.custom)) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Insert var:',
                           style: TextStyle(
-                              fontSize: 11, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: _parameters.map((p) {
-                          return ActionChip(
-                            avatar:
-                                const Icon(Icons.data_array_rounded, size: 12),
-                            label: Text('{${p.name}}',
-                                style: const TextStyle(
-                                    fontSize: 10, fontWeight: FontWeight.bold)),
-                            onPressed: () {
-                              setDialogState(() {
+                            fontSize: 11,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        ..._parameters.map((p) {
+                          return MicroMetaPill(
+                            label: '{${p.name}}',
+                            fg: palette.accentFg,
+                            bg: palette.accentBg,
+                            monospace: true,
+                            onTap: () {
+                              setSheetState(() {
                                 if (actionType == SkillActionTypes.typeText) {
                                   textInputCtrl.text += '{${p.name}}';
                                 } else if (actionType ==
@@ -847,119 +967,163 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                               });
                             },
                           );
-                        }).toList(),
-                      ),
-                    ],
-
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: instructCtrl,
-                      maxLines: 2,
-                      decoration: const InputDecoration(
-                        labelText: 'Standard Operating Procedure (Instruction)',
-                        hintText: 'Step instruction executed by the agent',
-                        border: OutlineInputBorder(),
-                      ),
+                        }),
+                      ],
                     ),
-
-                    const SizedBox(height: 12),
-                    Container(
-                      decoration: BoxDecoration(
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: instructCtrl,
+                    maxLines: 2,
+                    style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                    decoration: palette.inputDecoration(
+                      labelText: 'Standard Operating Procedure (Instruction)',
+                      hintText: 'Step instruction executed by the agent',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Material(
+                    color: reqConfirm
+                        ? palette.warningBg
+                        : palette.surfaceInset,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
                         color: reqConfirm
-                            ? Colors.amber.withOpacity(0.12)
-                            : null,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: SwitchListTile(
-                        title: const Text('Confirmation Checkpoint',
-                            style: TextStyle(fontWeight: FontWeight.w600)),
-                        subtitle: const Text(
-                            'Agent halts and prompts user before executing'),
-                        secondary: Icon(Icons.shield_rounded,
-                            color: reqConfirm ? Colors.amber : Colors.grey),
-                        value: reqConfirm,
-                        contentPadding:
-                            const EdgeInsets.symmetric(horizontal: 8),
-                        onChanged: (val) =>
-                            setDialogState(() => reqConfirm = val),
+                            ? palette.warningFg.withValues(alpha: 0.45)
+                            : palette.borderSubtle,
                       ),
                     ),
-
-                    if (reqConfirm) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: confirmMsgCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Confirmation Prompt Message',
-                          hintText:
-                              'e.g. Confirm sending message to {recipient}?',
-                          border: OutlineInputBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: SwitchListTile(
+                      dense: true,
+                      title: Text(
+                        'Confirmation Checkpoint',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                          color: palette.textPrimary,
                         ),
                       ),
-                    ],
+                      subtitle: Text(
+                        'Pause and ask user before executing',
+                        style: TextStyle(
+                            fontSize: 11, color: palette.textSecondary),
+                      ),
+                      secondary: Icon(
+                        Icons.shield_rounded,
+                        size: 18,
+                        color: reqConfirm
+                            ? palette.warningFg
+                            : palette.textSecondary,
+                      ),
+                      value: reqConfirm,
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 10),
+                      onChanged: (val) =>
+                          setSheetState(() => reqConfirm = val),
+                    ),
+                  ),
+                  if (reqConfirm) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: confirmMsgCtrl,
+                      style:
+                          TextStyle(fontSize: 13, color: palette.textPrimary),
+                      decoration: palette.inputDecoration(
+                        labelText: 'Confirmation Prompt Message',
+                        hintText:
+                            'e.g. Confirm sending message to {recipient}?',
+                      ),
+                    ),
                   ],
-                ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: palette.filledPrimaryBg,
+                          foregroundColor: palette.filledPrimaryFg,
+                        ),
+                        onPressed: () {
+                          if (instructCtrl.text.trim().isEmpty) return;
+                          final mappings = <String, String>{};
+                          if (actionType == SkillActionTypes.useSkill &&
+                              selectedSub != null) {
+                            for (final p in selectedSub.parameters) {
+                              final val =
+                                  mappingCtrls[p.name]?.text.trim() ?? '';
+                              if (val.isNotEmpty) {
+                                mappings[p.name] = val;
+                              }
+                            }
+                          }
+
+                          final newStep = RecipeStep(
+                            stepNumber: editIndex != null
+                                ? editIndex + 1
+                                : _steps.length + 1,
+                            instruction: instructCtrl.text.trim(),
+                            targetAppPackage: pkgCtrl.text.trim().isNotEmpty
+                                ? pkgCtrl.text.trim()
+                                : null,
+                            expectedElementHint:
+                                targetHintCtrl.text.trim().isNotEmpty
+                                    ? targetHintCtrl.text.trim()
+                                    : null,
+                            actionTypeHint: actionType,
+                            requiresConfirmation: reqConfirm,
+                            confirmationMessage:
+                                confirmMsgCtrl.text.trim().isNotEmpty
+                                    ? confirmMsgCtrl.text.trim()
+                                    : null,
+                            referencedSkillId:
+                                actionType == SkillActionTypes.useSkill
+                                    ? selectedSubSkillId
+                                    : null,
+                            parameterMappings: mappings,
+                          );
+
+                          setState(() {
+                            if (editIndex != null) {
+                              _steps[editIndex] = newStep;
+                            } else {
+                              _steps.add(newStep);
+                            }
+                            for (int i = 0; i < _steps.length; i++) {
+                              _steps[i] =
+                                  _steps[i].copyWith(stepNumber: i + 1);
+                            }
+                          });
+                          Navigator.pop(ctx);
+                        },
+                        child: const Text('Save Step'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () {
-                  if (instructCtrl.text.trim().isEmpty) return;
-                  final mappings = <String, String>{};
-                  if (actionType == SkillActionTypes.useSkill &&
-                      selectedSub != null) {
-                    for (final p in selectedSub.parameters) {
-                      final val = mappingCtrls[p.name]?.text.trim() ?? '';
-                      if (val.isNotEmpty) {
-                        mappings[p.name] = val;
-                      }
-                    }
-                  }
-
-                  final newStep = RecipeStep(
-                    stepNumber:
-                        editIndex != null ? editIndex + 1 : _steps.length + 1,
-                    instruction: instructCtrl.text.trim(),
-                    targetAppPackage: pkgCtrl.text.trim().isNotEmpty
-                        ? pkgCtrl.text.trim()
-                        : null,
-                    expectedElementHint: targetHintCtrl.text.trim().isNotEmpty
-                        ? targetHintCtrl.text.trim()
-                        : null,
-                    actionTypeHint: actionType,
-                    requiresConfirmation: reqConfirm,
-                    confirmationMessage: confirmMsgCtrl.text.trim().isNotEmpty
-                        ? confirmMsgCtrl.text.trim()
-                        : null,
-                    referencedSkillId: actionType == SkillActionTypes.useSkill
-                        ? selectedSubSkillId
-                        : null,
-                    parameterMappings: mappings,
-                  );
-
-                  setState(() {
-                    if (editIndex != null) {
-                      _steps[editIndex] = newStep;
-                    } else {
-                      _steps.add(newStep);
-                    }
-                    for (int i = 0; i < _steps.length; i++) {
-                      _steps[i] = _steps[i].copyWith(stepNumber: i + 1);
-                    }
-                  });
-                  Navigator.pop(ctx);
-                },
-                child: const Text('Save Step'),
-              ),
-            ],
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      instructCtrl.dispose();
+      pkgCtrl.dispose();
+      targetHintCtrl.dispose();
+      textInputCtrl.dispose();
+      delayCtrl.dispose();
+      confirmMsgCtrl.dispose();
+      for (final c in mappingCtrls.values) {
+        c.dispose();
+      }
+    });
   }
 
   void _duplicateStep(int index) {
@@ -987,6 +1151,15 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     });
   }
 
+  void _deleteStep(int idx) {
+    setState(() {
+      _steps.removeAt(idx);
+      for (int i = 0; i < _steps.length; i++) {
+        _steps[i] = _steps[i].copyWith(stepNumber: i + 1);
+      }
+    });
+  }
+
   void _toggleTeachMode() {
     final teach = TeachModeService();
     if (teach.isRecording) {
@@ -998,7 +1171,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Imported ${recorded.length} steps from your demonstration!'),
+          content:
+              Text('Imported ${recorded.length} steps from your demonstration!'),
           backgroundColor: Colors.indigoAccent,
         ),
       );
@@ -1007,7 +1181,8 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
       setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Teach Mode active! Tap/navigate on your screen, then return and tap "Stop & Insert".'),
+          content: Text(
+              'Teach Mode active! Tap/navigate on your screen, then return and tap "Stop".'),
           duration: Duration(seconds: 4),
           backgroundColor: Colors.deepOrangeAccent,
         ),
@@ -1017,603 +1192,649 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = HubPalette.of(context);
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 50,
+        centerTitle: false,
         title: Text(
-          widget.skillToEdit == null ? 'Create Custom Skill' : 'Edit Skill Recipe',
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(icon: Icon(Icons.auto_fix_high_rounded), text: 'Visual Composer'),
-            Tab(icon: Icon(Icons.data_object_rounded), text: 'JSON Editor'),
-          ],
+          widget.skillToEdit == null ? 'Create Skill' : 'Edit Skill Recipe',
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 16.5,
+            color: palette.textPrimary,
+          ),
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.auto_awesome_rounded),
+            icon: Icon(Icons.auto_awesome_rounded, color: palette.accentFg),
             tooltip: 'AI Assist',
             onPressed: _openAiAssist,
           ),
-          IconButton(
-            icon: const Icon(Icons.check_rounded),
+          AppBarActionPill(
+            icon: Icons.check_rounded,
+            label: 'Save',
             tooltip: 'Save Skill',
             onPressed: _saveSkill,
           ),
+          const SizedBox(width: 8),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(40),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: palette.borderSubtle, width: 1),
+              ),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              indicatorWeight: 2.5,
+              labelColor: palette.accentFg,
+              unselectedLabelColor: palette.textSecondary,
+              labelStyle:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              tabs: const [
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.auto_fix_high_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text('Visual', overflow: TextOverflow.ellipsis),
+                      ),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.data_object_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text('JSON', overflow: TextOverflow.ellipsis),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
       body: TabBarView(
         controller: _tabController,
         children: [
-          _buildVisualComposerTab(isDark),
-          _buildJsonEditorTab(isDark),
+          _buildVisualComposerTab(),
+          _buildJsonEditorTab(),
         ],
       ),
     );
   }
 
-  // --- TAB 1: VISUAL COMPOSER ---
-  Widget _buildVisualComposerTab(bool isDark) {
-    return Form(
-      key: _formKey,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
+  Widget _buildVisualComposerTab() {
+    final palette = HubPalette.of(context);
+    final isTeaching = TeachModeService().isRecording;
+
+    final definitionCard = CompactSectionCard(
+      title: 'Skill Definition',
+      icon: Icons.tune_rounded,
+      collapsible: false,
+      trailing: SizedBox(
+        height: 28,
+        child: Switch(
+          value: _isEnabled,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          onChanged: (val) => setState(() => _isEnabled = val),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Skill Metadata Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor: Theme.of(context).primaryColor.withOpacity(0.15),
-                        child: Icon(_getIconData(_selectedIcon), color: Theme.of(context).primaryColor),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                onTap: _showIconPickerDialog,
+                borderRadius: BorderRadius.circular(12),
+                child: Tooltip(
+                  message: 'Choose Icon',
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: palette.accentBg,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: palette.borderActive.withValues(alpha: 0.45),
                       ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Skill Definition', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                            Text('Metadata for LLM intent routing', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                          ],
-                        ),
-                      ),
-                      Switch(
-                        value: _isEnabled,
-                        onChanged: (val) => setState(() => _isEnabled = val),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-                  TextFormField(
-                    controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Skill Name *',
-                      hintText: 'e.g. Send WhatsApp Message',
-                      border: OutlineInputBorder(),
                     ),
-                    validator: (val) => val == null || val.trim().isEmpty ? 'Name is required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _descController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Goal & Capabilities Description *',
-                      hintText: 'Describe what this skill accomplishes for intent matching',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (val) => val == null || val.trim().isEmpty ? 'Description is required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _categoryController,
-                          decoration: const InputDecoration(
-                            labelText: 'Category',
-                            hintText: 'e.g. Messaging, Media, System',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      DropdownButton<String>(
-                        value: _selectedIcon,
-                        items: _iconOptions.map((icon) {
-                          return DropdownMenuItem(
-                            value: icon,
-                            child: Icon(_getIconData(icon)),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedIcon = val);
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    children: _categoryPresets.map((cat) {
-                      return ActionChip(
-                        label: Text(cat, style: const TextStyle(fontSize: 10)),
-                        onPressed: () => setState(() => _categoryController.text = cat),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _keywordsController,
-                    decoration: const InputDecoration(
-                      labelText: 'Trigger Phrases / Keywords (comma-separated)',
-                      hintText: 'e.g. send message, text whatsapp, chat',
-                      border: OutlineInputBorder(),
+                    child: Icon(
+                      _getIconData(_selectedIcon),
+                      color: palette.accentFg,
+                      size: 21,
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  controller: _nameController,
+                  style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
+                    labelText: 'Skill Name *',
+                    hintText: 'e.g. Send WhatsApp Message',
+                  ),
+                  validator: (val) => val == null || val.trim().isEmpty
+                      ? 'Name is required'
+                      : null,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
-
-          // 2. Parameters Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.data_array_rounded, color: Theme.of(context).primaryColor),
-                          const SizedBox(width: 8),
-                          const Text('Dynamic Variables', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _addParameterDialog(),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('Add Variable'),
-                      ),
-                    ],
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _descController,
+            maxLines: 2,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Goal & Capabilities Description *',
+              hintText: 'What this skill accomplishes for intent matching',
+            ),
+            validator: (val) => val == null || val.trim().isEmpty
+                ? 'Description is required'
+                : null,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _categoryController,
+                  style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
+                    labelText: 'Category',
+                    hintText: 'e.g. Messaging, Media, System',
                   ),
-                  const Text(
-                    'Variables extracted from user commands and injected into recipe steps (e.g. {recipient}).',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 10),
-
-                  if (_parameters.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Text('No variables defined. (This skill runs fixed parameters)', style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                tooltip: 'Category Presets',
+                onSelected: (cat) =>
+                    setState(() => _categoryController.text = cat),
+                itemBuilder: (ctx) => _categoryPresets
+                    .map(
+                      (cat) => PopupMenuItem<String>(
+                        value: cat,
+                        child: Text(cat, style: const TextStyle(fontSize: 13)),
+                      ),
                     )
-                  else
-                    ..._parameters.asMap().entries.map((entry) {
-                      final idx = entry.key;
-                      final param = entry.value;
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.grey.withOpacity(0.2)),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              constraints: const BoxConstraints(maxWidth: 120),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).primaryColor.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                '{${param.name}}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: Theme.of(context).primaryColor,
-                                  fontFamily: 'monospace',
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(param.description, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                                  Text(
-                                    'Type: ${param.type} • ${param.isRequired ? "Required" : "Optional"}${param.defaultValue != null ? " • Default: ${param.defaultValue}" : ""}',
-                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            SizedBox(
-                              width: 28,
-                              height: 28,
-                              child: IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                iconSize: 18,
-                                icon: const Icon(Icons.edit_outlined),
-                                tooltip: 'Edit Variable',
-                                onPressed: () => _addParameterDialog(param, idx),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            SizedBox(
-                              width: 28,
-                              height: 28,
-                              child: IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                iconSize: 18,
-                                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                                tooltip: 'Delete Variable',
-                                onPressed: () => setState(() => _parameters.removeAt(idx)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                ],
+                    .toList(),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: palette.accentBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: palette.borderActive.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Text(
+                    'Presets ▾',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: palette.accentFg,
+                    ),
+                  ),
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _keywordsController,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Trigger Phrases / Keywords (comma-separated)',
+              hintText: 'e.g. send message, text whatsapp, chat',
             ),
           ),
-          const SizedBox(height: 16),
+        ],
+      ),
+    );
 
-          // 3. Action Sequence Builder Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Icon(Icons.format_list_numbered_rounded, color: Theme.of(context).primaryColor),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Action Sequence',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Wrap(
-                        spacing: 4,
-                        children: [
-                          TextButton.icon(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            ),
-                            onPressed: _toggleTeachMode,
-                            icon: Icon(
-                              TeachModeService().isRecording ? Icons.stop_circle_rounded : Icons.fiber_manual_record_rounded,
-                              size: 16,
-                              color: TeachModeService().isRecording ? Colors.red : Colors.orange,
-                            ),
-                            label: Text(
-                              TeachModeService().isRecording ? 'Stop & Insert' : 'Demonstrate',
-                              style: TextStyle(
-                                color: TeachModeService().isRecording ? Colors.red : Colors.orange,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          TextButton.icon(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            ),
-                            onPressed: () => _openStepComposerDialog(),
-                            icon: const Icon(Icons.add_task_rounded, size: 16),
-                            label: const Text('Add Step', style: TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const Text(
-                    'Step-by-step action sequence that guides the automation agent deterministically.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-
-                  if (_steps.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(24),
+    final variablesCard = CompactSectionCard(
+      title: 'Dynamic Variables',
+      icon: Icons.data_array_rounded,
+      collapsible: true,
+      initiallyExpanded: _parameters.isNotEmpty,
+      expandOnWideTablet: true,
+      summary: _parameters.isEmpty
+          ? 'None (fixed steps)'
+          : '${_parameters.length} variable${_parameters.length == 1 ? '' : 's'}',
+      trailing: TextButton.icon(
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          foregroundColor: palette.accentFg,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: const Size(0, 28),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: () => _addParameterDialog(),
+        icon: const Icon(Icons.add_rounded, size: 16),
+        label: const Text('Add', style: TextStyle(fontSize: 12)),
+      ),
+      child: _parameters.isEmpty
+          ? Text(
+              'No variables defined. Tap "+ Add" to extract placeholders like {recipient}.',
+              style: TextStyle(
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                color: palette.textSecondary,
+              ),
+            )
+          : Column(
+              children: _parameters.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final param = entry.value;
+                return Padding(
+                  padding: EdgeInsets.only(
+                      bottom: idx < _parameters.length - 1 ? 6 : 0),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _addParameterDialog(param, idx),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.grey.withOpacity(0.2), style: BorderStyle.solid),
+                        color: palette.surfaceInset,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.borderSubtle),
                       ),
-                      child: Column(
+                      child: Row(
                         children: [
-                          Icon(Icons.touch_app_outlined, size: 36, color: Colors.grey.shade400),
-                          const SizedBox(height: 8),
-                          const Text('No action steps defined yet.', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
-                          const SizedBox(height: 4),
-                          const Text('Tap "Add Step" to compose actions visually, or "Demonstrate" to record live touches.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.grey)),
-                        ],
-                      ),
-                    )
-                  else
-                    ..._steps.asMap().entries.map((entry) {
-                      final idx = entry.key;
-                      final step = entry.value;
-                      final actionColor = _getActionColor(step.actionTypeHint);
-                      final actionIcon = _getActionIcon(step.actionTypeHint);
-
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(12),
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: step.requiresConfirmation
-                                ? Colors.amber.withOpacity(0.6)
-                                : Colors.grey.withOpacity(0.2),
-                            width: step.requiresConfirmation ? 1.5 : 1.0,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 130),
+                            child: MicroMetaPill(
+                              label: '{${param.name}}',
+                              fg: palette.accentFg,
+                              bg: palette.accentBg,
+                              monospace: true,
+                            ),
                           ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Expanded(
-                                  child: Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      CircleAvatar(
-                                        radius: 11,
-                                        backgroundColor: actionColor,
-                                        child: Text(
-                                          '${idx + 1}',
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                                        decoration: BoxDecoration(
-                                          color: actionColor.withOpacity(0.15),
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(actionIcon, size: 12, color: actionColor),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              step.actionTypeHint?.toUpperCase() ?? 'ACTION',
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.bold,
-                                                color: actionColor,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      if (step.targetAppPackage != null && step.targetAppPackage!.trim().isNotEmpty)
-                                        Container(
-                                          constraints: const BoxConstraints(maxWidth: 130),
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
-                                          decoration: BoxDecoration(
-                                            color: Colors.grey.withOpacity(0.15),
-                                            borderRadius: BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            step.targetAppPackage!,
-                                            style: const TextStyle(
-                                              fontSize: 9.5,
-                                              color: Colors.grey,
-                                              fontFamily: 'monospace',
-                                            ),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
+                                Text(
+                                  param.description.isNotEmpty
+                                      ? param.description
+                                      : 'No description',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.textPrimary,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        iconSize: 16,
-                                        icon: const Icon(Icons.arrow_upward_rounded),
-                                        tooltip: 'Move Up',
-                                        onPressed: idx > 0 ? () => _moveStep(idx, idx - 1) : null,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        iconSize: 16,
-                                        icon: const Icon(Icons.arrow_downward_rounded),
-                                        tooltip: 'Move Down',
-                                        onPressed: idx < _steps.length - 1 ? () => _moveStep(idx, idx + 1) : null,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        iconSize: 16,
-                                        icon: const Icon(Icons.copy_rounded),
-                                        tooltip: 'Duplicate',
-                                        onPressed: () => _duplicateStep(idx),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        iconSize: 16,
-                                        icon: const Icon(Icons.edit_outlined),
-                                        tooltip: 'Edit Step',
-                                        onPressed: () => _openStepComposerDialog(step, idx),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        iconSize: 16,
-                                        icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                                        tooltip: 'Delete',
-                                        onPressed: () {
-                                          setState(() {
-                                            _steps.removeAt(idx);
-                                            for (int i = 0; i < _steps.length; i++) {
-                                              _steps[i] = _steps[i].copyWith(stepNumber: i + 1);
-                                            }
-                                          });
-                                        },
-                                      ),
-                                    ),
-                                  ],
+                                Text(
+                                  '${param.type} · ${param.isRequired ? "Required" : "Optional"}${param.defaultValue != null ? " · Default: ${param.defaultValue}" : ""}',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: palette.textSecondary,
+                                  ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              step.instruction,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                            ),
-                            if (step.isComposableReference) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'Reuses skill: ${step.referencedSkillId}${step.parameterMappings.isNotEmpty ? " (${step.parameterMappings.entries.map((e) => '${e.key}=${e.value}').join(', ')})" : ""}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Theme.of(context).colorScheme.primary,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                            if (step.requiresConfirmation) ...[
-                              const SizedBox(height: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withOpacity(0.15),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.shield_rounded, size: 14, color: Colors.amber),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        step.confirmationMessage != null && step.confirmationMessage!.isNotEmpty
-                                            ? 'Prompt: "${step.confirmationMessage}"'
-                                            : 'Confirmation Checkpoint: Pauses and asks user before clicking/typing.',
-                                        style: const TextStyle(fontSize: 11, color: Colors.amber, fontWeight: FontWeight.bold),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      );
-                    }),
-                ],
-              ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.delete_outline_rounded,
+                                size: 17, color: palette.dangerFg),
+                            tooltip: 'Delete Variable',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 28, minHeight: 28),
+                            onPressed: () =>
+                                setState(() => _parameters.removeAt(idx)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+    );
+
+    final actionSequenceCard = CompactSectionCard(
+      title: 'Action Sequence',
+      icon: Icons.format_list_numbered_rounded,
+      collapsible: false,
+      summary:
+          '${_steps.length} step${_steps.length == 1 ? '' : 's'} executed deterministically',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              foregroundColor:
+                  isTeaching ? palette.dangerFg : palette.warningFg,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(0, 28),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: _toggleTeachMode,
+            icon: Icon(
+              isTeaching
+                  ? Icons.stop_circle_rounded
+                  : Icons.fiber_manual_record_rounded,
+              size: 14,
+            ),
+            label: Text(
+              isTeaching ? 'Stop' : 'Demo',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
             ),
           ),
-          const SizedBox(height: 24),
-
-          FilledButton.icon(
-            onPressed: _saveSkill,
-            icon: const Icon(Icons.save_rounded),
-            label: Text(
-              'Save Skill Recipe (${_steps.length} steps)',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
+          const SizedBox(width: 4),
+          FilledButton.tonalIcon(
             style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              minimumSize: const Size(0, 28),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
+            onPressed: () => _openStepComposerDialog(),
+            icon: const Icon(Icons.add_rounded, size: 15),
+            label: const Text('Step', style: TextStyle(fontSize: 11.5)),
           ),
         ],
+      ),
+      child: _steps.isEmpty
+          ? Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+              decoration: BoxDecoration(
+                color: palette.surfaceInset,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.borderSubtle),
+              ),
+              child: Column(
+                children: [
+                  Icon(Icons.touch_app_outlined,
+                      size: 28, color: palette.textSecondary),
+                  const SizedBox(height: 6),
+                  Text(
+                    'No action steps yet',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Tap "+ Step" to add an action or "Demo" to record touches.',
+                    textAlign: TextAlign.center,
+                    style:
+                        TextStyle(fontSize: 11.5, color: palette.textSecondary),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: _steps.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final step = entry.value;
+                final actionColor =
+                    _getActionColor(step.actionTypeHint, palette);
+                final actionIcon = _getActionIcon(step.actionTypeHint);
+
+                return Padding(
+                  padding:
+                      EdgeInsets.only(bottom: idx < _steps.length - 1 ? 8 : 0),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _openStepComposerDialog(step, idx),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceInset,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: step.requiresConfirmation
+                              ? palette.warningFg.withValues(alpha: 0.65)
+                              : palette.borderSubtle,
+                          width: step.requiresConfirmation ? 1.3 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 20,
+                                height: 20,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: actionColor.withValues(alpha: 0.2),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Text(
+                                  '${idx + 1}',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: actionColor,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              MicroMetaPill(
+                                icon: actionIcon,
+                                label:
+                                    step.actionTypeHint?.toUpperCase() ?? 'ACTION',
+                                fg: actionColor,
+                                bg: actionColor.withValues(alpha: 0.14),
+                              ),
+                              if (step.targetAppPackage != null &&
+                                  step.targetAppPackage!.trim().isNotEmpty) ...[
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: MicroMetaPill(
+                                      label: step.targetAppPackage!,
+                                      fg: palette.textSecondary,
+                                      bg: palette.neutralChipBg,
+                                      borderColor: palette.borderSubtle,
+                                      monospace: true,
+                                    ),
+                                  ),
+                                ),
+                              ] else
+                                const Spacer(),
+                              if (step.requiresConfirmation)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Icon(
+                                    Icons.shield_rounded,
+                                    size: 14,
+                                    color: palette.warningFg,
+                                  ),
+                                ),
+                              PopupMenuButton<String>(
+                                icon: Icon(
+                                  Icons.more_vert_rounded,
+                                  size: 17,
+                                  color: palette.textSecondary,
+                                ),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                    minWidth: 28, minHeight: 28),
+                                tooltip: 'Step Actions',
+                                onSelected: (action) {
+                                  switch (action) {
+                                    case 'up':
+                                      _moveStep(idx, idx - 1);
+                                      break;
+                                    case 'down':
+                                      _moveStep(idx, idx + 1);
+                                      break;
+                                    case 'duplicate':
+                                      _duplicateStep(idx);
+                                      break;
+                                    case 'edit':
+                                      _openStepComposerDialog(step, idx);
+                                      break;
+                                    case 'delete':
+                                      _deleteStep(idx);
+                                      break;
+                                  }
+                                },
+                                itemBuilder: (ctx) => [
+                                  if (idx > 0)
+                                    const PopupMenuItem(
+                                      value: 'up',
+                                      child: Row(children: [
+                                        Icon(Icons.arrow_upward_rounded,
+                                            size: 16),
+                                        SizedBox(width: 8),
+                                        Text('Move Up'),
+                                      ]),
+                                    ),
+                                  if (idx < _steps.length - 1)
+                                    const PopupMenuItem(
+                                      value: 'down',
+                                      child: Row(children: [
+                                        Icon(Icons.arrow_downward_rounded,
+                                            size: 16),
+                                        SizedBox(width: 8),
+                                        Text('Move Down'),
+                                      ]),
+                                    ),
+                                  const PopupMenuItem(
+                                    value: 'duplicate',
+                                    child: Row(children: [
+                                      Icon(Icons.copy_rounded, size: 16),
+                                      SizedBox(width: 8),
+                                      Text('Duplicate'),
+                                    ]),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'edit',
+                                    child: Row(children: [
+                                      Icon(Icons.edit_outlined, size: 16),
+                                      SizedBox(width: 8),
+                                      Text('Edit Step'),
+                                    ]),
+                                  ),
+                                  const PopupMenuDivider(),
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: Row(children: [
+                                      Icon(Icons.delete_outline_rounded,
+                                          size: 16, color: palette.dangerFg),
+                                      const SizedBox(width: 8),
+                                      Text('Delete',
+                                          style: TextStyle(
+                                              color: palette.dangerFg)),
+                                    ]),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            step.instruction,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          if (step.isComposableReference) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Reuses: ${step.referencedSkillId}${step.parameterMappings.isNotEmpty ? " (${step.parameterMappings.entries.map((e) => '${e.key}=${e.value}').join(', ')})" : ""}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: palette.accentFg,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                          if (step.requiresConfirmation) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              step.confirmationMessage != null &&
+                                      step.confirmationMessage!.isNotEmpty
+                                  ? 'Confirm: "${step.confirmationMessage}"'
+                                  : 'Confirmation checkpoint enabled',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: palette.warningFg,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+    );
+
+    return Form(
+      key: _formKey,
+      child: ResponsiveTwoColumnEditor(
+        leftChildren: [definitionCard, variablesCard],
+        rightChildren: [actionSequenceCard],
       ),
     );
   }
 
-  // --- TAB 2: RAW JSON CODE EDITOR ---
-  Widget _buildJsonEditorTab(bool isDark) {
+  Widget _buildJsonEditorTab() {
+    final palette = HubPalette.of(context);
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: palette.surfaceHeader,
+            border: Border(bottom: BorderSide(color: palette.borderSubtle)),
+          ),
           child: Row(
             children: [
-              const Icon(Icons.code_rounded, size: 18),
+              Icon(Icons.code_rounded, size: 17, color: palette.accentFg),
               const SizedBox(width: 8),
-              const Text('Skill JSON Schema', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              Text(
+                'Skill JSON Schema',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                  color: palette.textPrimary,
+                ),
+              ),
               const Spacer(),
               TextButton.icon(
-                icon: const Icon(Icons.format_align_left_rounded, size: 16),
+                icon: const Icon(Icons.format_align_left_rounded, size: 15),
                 label: const Text('Format', style: TextStyle(fontSize: 12)),
                 onPressed: () {
                   try {
@@ -1627,37 +1848,42 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
                 },
               ),
               IconButton(
-                icon: const Icon(Icons.copy_rounded, size: 18),
+                icon: Icon(Icons.copy_rounded,
+                    size: 17, color: palette.textSecondary),
                 tooltip: 'Copy JSON',
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: _jsonController.text));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Skill JSON copied to clipboard!')),
+                    const SnackBar(
+                        content: Text('Skill JSON copied to clipboard!')),
                   );
                 },
               ),
             ],
           ),
         ),
-
         if (_jsonError != null)
           Container(
-            padding: const EdgeInsets.all(12),
-            color: Colors.redAccent.withOpacity(0.15),
+            padding: const EdgeInsets.all(10),
+            color: palette.dangerBg,
             child: Row(
               children: [
-                const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 20),
+                Icon(Icons.error_outline_rounded,
+                    color: palette.dangerFg, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _jsonError!,
-                    style: const TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      color: palette.dangerFg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -1665,13 +1891,14 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
               controller: _jsonController,
               maxLines: null,
               expands: true,
-              style: const TextStyle(
+              textAlignVertical: TextAlignVertical.top,
+              style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12.5,
                 height: 1.4,
+                color: palette.textPrimary,
               ),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
+              decoration: palette.inputDecoration(
                 hintText: '{\n  "id": "...",\n  "name": "..."\n}',
               ),
             ),

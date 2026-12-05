@@ -11,6 +11,7 @@ import '../services/routine_scheduler_service.dart';
 import '../services/routine_service.dart';
 import '../services/trigger_registry.dart';
 import '../widgets/ai_composer_sheet.dart';
+import '../widgets/compact_hub_ui.dart';
 import 'evaluation_workbench_screen.dart';
 import 'persona_editor_screen.dart';
 import 'persona_memory_screen.dart';
@@ -52,10 +53,12 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   bool _isAutoPersonaMode = true;
   String _selectedCategory = 'All';
   String _personaFilter = 'All';
+  String _routineFilter = 'All';
   String? _triggeringRoutineId;
 
   final TextEditingController _personaSearchCtrl = TextEditingController();
   final TextEditingController _skillSearchCtrl = TextEditingController();
+  final TextEditingController _routineSearchCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -119,9 +122,11 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     _tabController.removeListener(_handleTabChange);
     _tabController.dispose();
     _memoryService.memoryChangedNotifier.removeListener(_handleMemoryChanged);
-    _personaService.autoPersonaModeNotifier.removeListener(_handleAutoModeChanged);
+    _personaService.autoPersonaModeNotifier
+        .removeListener(_handleAutoModeChanged);
     _personaSearchCtrl.dispose();
     _skillSearchCtrl.dispose();
+    _routineSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -188,6 +193,15 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
           skillToEdit: skillToEdit,
           aiService: _aiService,
         ),
+      ),
+    ).then((_) => _loadData());
+  }
+
+  void _openRoutineEditor([AutonomousRoutine? routineToEdit]) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RoutineEditorScreen(routineToEdit: routineToEdit),
       ),
     ).then((_) => _loadData());
   }
@@ -293,6 +307,241 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     await _loadData();
   }
 
+  Future<void> _handleNewAction() async {
+    final currentIdx =
+        (_tabController.animation?.value ?? _tabController.index).round();
+    if (currentIdx == 2) {
+      _openRoutineEditor();
+      return;
+    }
+
+    final isSkillsTab = currentIdx == 1;
+    final entityLabel = isSkillsTab ? 'Skill' : 'Persona';
+    final palette = HubPalette.of(context);
+
+    await HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 460,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'New $entityLabel',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Choose how you would like to create this ${entityLabel.toLowerCase()}.',
+                style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              CompactCard(
+                borderColor: palette.borderActive.withValues(alpha: 0.45),
+                backgroundColor: palette.accentBg,
+                padding: const EdgeInsets.all(12),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openAiComposer(
+                    entityType: isSkillsTab
+                        ? AiComposerEntityType.skill
+                        : AiComposerEntityType.persona,
+                    mode: AiComposerMode.create,
+                  );
+                },
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: palette.filledPrimaryBg,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        color: palette.filledPrimaryFg,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$entityLabel with AI',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            'Describe your goal and let AI draft the full configuration',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: palette.accentFg,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              CompactCard(
+                backgroundColor: palette.surfaceInset,
+                padding: const EdgeInsets.all(12),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  if (isSkillsTab) {
+                    _openSkillEditor();
+                  } else {
+                    _openPersonaEditor();
+                  }
+                },
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: palette.borderSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        isSkillsTab
+                            ? Icons.edit_note_rounded
+                            : Icons.person_add_outlined,
+                        color: palette.textPrimary,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Create Manually',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            'Start from a blank visual form or JSON schema',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: palette.textSecondary,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showPersonaSkillsPreview(
+    AgentPersona persona,
+    Map<String, String> skillNames,
+  ) {
+    final palette = HubPalette.of(context);
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 460,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.bolt_rounded, size: 18, color: palette.accentFg),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${persona.name} — Scoped Skills (${persona.assignedSkillIds.length})',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (persona.assignedSkillIds.isEmpty)
+                Text(
+                  'No skills assigned.',
+                  style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: SingleChildScrollView(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: persona.assignedSkillIds
+                          .map(
+                            (id) => MicroMetaPill(
+                              icon: Icons.bolt_rounded,
+                              label: skillNames[id] ?? id,
+                              fg: palette.accentFg,
+                              bg: palette.accentBg,
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _openPersonaEditor(persona);
+                  },
+                  icon: const Icon(Icons.edit_rounded, size: 16),
+                  label: const Text('Manage in Editor'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _evaluateDraftSkill(CustomSkill draft) async {
     final original = draft.draftOfSkillId != null
         ? _skillService.getSkillById(draft.draftOfSkillId!)
@@ -386,6 +635,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   }
 
   Future<void> _confirmDeleteSkill(CustomSkill skill) async {
+    final palette = HubPalette.of(context);
     final refs = _skillService.findReferences(
       skill.id,
       personas: _personas,
@@ -420,12 +670,12 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.14),
+                  color: palette.warningBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
                   'Referenced by:\n${refWarnings.join('\n')}',
-                  style: const TextStyle(fontSize: 12),
+                  style: TextStyle(fontSize: 12, color: palette.warningFg),
                 ),
               ),
             ],
@@ -437,7 +687,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+            child: Text('Delete', style: TextStyle(color: palette.dangerFg)),
           ),
         ],
       ),
@@ -450,6 +700,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
   }
 
   Future<void> _confirmDeletePersona(AgentPersona persona) async {
+    final palette = HubPalette.of(context);
     final referencingRoutines =
         _routineService.findReferencingPersona(persona.id);
     final confirm = await showDialog<bool>(
@@ -465,7 +716,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               const SizedBox(height: 10),
               Text(
                 'Warning: Used by ${referencingRoutines.length} routine(s): ${referencingRoutines.map((r) => r.name).join(', ')}.',
-                style: const TextStyle(fontSize: 12, color: Colors.orange),
+                style: TextStyle(fontSize: 12, color: palette.warningFg),
               ),
             ],
           ],
@@ -476,13 +727,38 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+            child: Text('Delete', style: TextStyle(color: palette.dangerFg)),
           ),
         ],
       ),
     );
     if (confirm == true) {
       await _personaService.deletePersona(persona.id);
+      await _loadData();
+    }
+  }
+
+  Future<void> _confirmDeleteRoutine(AutonomousRoutine routine) async {
+    final palette = HubPalette.of(context);
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Routine?'),
+        content: Text('Are you sure you want to delete "${routine.name}"?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Delete', style: TextStyle(color: palette.dangerFg)),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await _schedulerService.cancelRoutine(routine.id);
+      await _routineService.deleteRoutine(routine.id);
       await _loadData();
     }
   }
@@ -521,26 +797,38 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
 
   @override
   Widget build(BuildContext context) {
+    final palette = HubPalette.of(context);
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Personas & Skills Hub',
-            style: TextStyle(fontWeight: FontWeight.bold)),
+        toolbarHeight: 50,
+        centerTitle: false,
+        title: Text(
+          'Personas & Skills Hub',
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 16.5,
+            color: palette.textPrimary,
+          ),
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.import_export_rounded),
-            tooltip: 'Import / Export Bundle',
-            onPressed: () => _openTransferHub(tabIndex: 0),
+          AppBarActionPill(
+            icon: Icons.add_rounded,
+            label: 'New',
+            tooltip: 'Create new item',
+            onPressed: _handleNewAction,
           ),
           PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert_rounded),
+            icon: Icon(Icons.more_vert_rounded, color: palette.textPrimary),
             tooltip: 'Hub Actions',
             onSelected: (val) {
               if (val == 'export_all') _openTransferHub(tabIndex: 0);
               if (val == 'import_bundle') _openTransferHub(tabIndex: 1);
               if (val == 'reset_defaults') _confirmResetDefaults();
             },
-            itemBuilder: (ctx) => const [
-              PopupMenuItem(
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
                 value: 'export_all',
                 child: Row(children: [
                   Icon(Icons.upload_file_rounded, size: 18),
@@ -548,7 +836,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                   Text('Export Bundle...'),
                 ]),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'import_bundle',
                 child: Row(children: [
                   Icon(Icons.download_for_offline_rounded, size: 18),
@@ -556,25 +844,83 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                   Text('Import Bundle...'),
                 ]),
               ),
-              PopupMenuDivider(),
+              const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'reset_defaults',
                 child: Row(children: [
-                  Icon(Icons.restore_rounded, size: 18, color: Colors.orange),
-                  SizedBox(width: 8),
-                  Text('Reset All Defaults'),
+                  Icon(Icons.restore_rounded,
+                      size: 18, color: palette.warningFg),
+                  const SizedBox(width: 8),
+                  const Text('Reset All Defaults'),
                 ]),
               ),
             ],
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(icon: Icon(Icons.psychology_rounded), text: 'Agent Personas'),
-            Tab(icon: Icon(Icons.auto_stories_rounded), text: 'Skills Library'),
-            Tab(icon: Icon(Icons.repeat_rounded), text: 'Routines'),
-          ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(42),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: palette.borderSubtle, width: 1),
+              ),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              indicatorWeight: 2.5,
+              labelColor: palette.accentFg,
+              unselectedLabelColor: palette.textSecondary,
+              labelStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+              unselectedLabelStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+              tabs: const [
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.psychology_rounded, size: 16),
+                      SizedBox(width: 5),
+                      Flexible(
+                        child: Text('Personas', overflow: TextOverflow.ellipsis),
+                      ),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.auto_stories_rounded, size: 16),
+                      SizedBox(width: 5),
+                      Flexible(
+                        child: Text('Skills', overflow: TextOverflow.ellipsis),
+                      ),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.repeat_rounded, size: 16),
+                      SizedBox(width: 5),
+                      Flexible(
+                        child: Text('Routines', overflow: TextOverflow.ellipsis),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
       body: Column(
@@ -592,522 +938,607 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
           ),
         ],
       ),
-      floatingActionButton: AnimatedBuilder(
-        animation: _tabController,
-        builder: (context, _) {
-          final currentIdx =
-              (_tabController.animation?.value ?? _tabController.index).round();
-          if (currentIdx == 2) {
-            return FloatingActionButton.extended(
-              heroTag: 'hub_routine_fab',
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const RoutineEditorScreen()),
-                ).then((_) => _loadData());
-              },
-              icon: const Icon(Icons.add_alarm_rounded),
-              label: const Text('New Routine'),
-            );
-          }
-
-          final isSkillsTab = currentIdx == 1;
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              FloatingActionButton.small(
-                heroTag: 'hub_manual_fab',
-                tooltip: isSkillsTab ? 'Compose Manually' : 'Create Manually',
-                onPressed: () =>
-                    isSkillsTab ? _openSkillEditor() : _openPersonaEditor(),
-                child: Icon(isSkillsTab
-                    ? Icons.edit_note_rounded
-                    : Icons.person_add_outlined),
-              ),
-              const SizedBox(height: 10),
-              FloatingActionButton.extended(
-                heroTag: 'hub_ai_fab',
-                onPressed: () => _openAiComposer(
-                  entityType: isSkillsTab
-                      ? AiComposerEntityType.skill
-                      : AiComposerEntityType.persona,
-                  mode: AiComposerMode.create,
-                ),
-                icon: const Icon(Icons.auto_awesome_rounded),
-                label: Text(isSkillsTab ? 'Skill with AI' : 'Persona with AI'),
-              ),
-            ],
-          );
-        },
-      ),
     );
   }
 
   Widget _buildStatusHeader() {
-    final theme = Theme.of(context);
+    final palette = HubPalette.of(context);
     final activePersona = _personas.cast<AgentPersona?>().firstWhere(
           (p) => p?.id == _activePersonaId,
           orElse: () => _personas.isNotEmpty ? _personas.first : null,
         );
     final enabledSkills = _skills.where((s) => s.isEnabled).length;
+    final activeRoutines = _routines.where((r) => r.isEnabled).length;
     final totalDrafts = _draftSkills.length + _draftPersonas.length;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.45),
+        color: palette.surfaceHeader,
         border: Border(
-          bottom: BorderSide(color: Colors.grey.withOpacity(0.15)),
+          bottom: BorderSide(color: palette.borderSubtle, width: 1),
         ),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  InkWell(
-                    borderRadius: BorderRadius.circular(20),
-                    onTap: () async {
-                      await _personaService.setAutoPersonaMode(
-                        !_isAutoPersonaMode,
-                      );
-                      if (mounted) {
-                        setState(() {
-                          _isAutoPersonaMode =
-                              _personaService.isAutoPersonaMode;
-                          _activePersonaId =
-                              _personaService.getActivePersona().id;
-                        });
-                      }
-                    },
-                    child: _statusPill(
-                      icon: _isAutoPersonaMode
-                          ? Icons.auto_awesome_rounded
-                          : Icons.push_pin_rounded,
-                      label: _isAutoPersonaMode
-                          ? 'Auto (${activePersona?.name ?? 'Default'})'
-                          : 'Pinned: ${activePersona?.name ?? 'General Assistant'}',
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _statusPill(
-                    icon: Icons.bolt_rounded,
-                    label: '$enabledSkills/${_skills.length} Skills Active',
-                    color: Colors.teal,
-                  ),
-                  if (totalDrafts > 0) ...[
-                    const SizedBox(width: 8),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () {
-                        if (_draftSkills.isNotEmpty) {
-                          _evaluateDraftSkill(_draftSkills.first);
-                        } else if (_draftPersonas.isNotEmpty) {
-                          _evaluateDraftPersona(_draftPersonas.first);
-                        }
-                      },
-                      child: _statusPill(
-                        icon: Icons.science_rounded,
-                        label: '$totalDrafts AI Draft${totalDrafts > 1 ? "s" : ""} Ready',
-                        color: Colors.amber.shade800,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statusPill({
-    required IconData icon,
-    required String label,
-    required Color color,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // --- TAB 1: PERSONAS ---
-  Widget _buildPersonasTab() {
-    final skillNames = {for (final s in _skills) s.id: s.name};
-    final query = _personaSearchCtrl.text.trim().toLowerCase();
-    final activePersona = _personas.cast<AgentPersona?>().firstWhere(
-          (p) => p?.id == _activePersonaId,
-          orElse: () => _personas.isNotEmpty ? _personas.first : null,
-        );
-
-    final filtered = _personas.where((p) {
-      final matchesQuery = query.isEmpty ||
-          p.name.toLowerCase().contains(query) ||
-          p.description.toLowerCase().contains(query);
-      final hasDraft =
-          _draftPersonas.any((d) => d.draftOfPersonaId == p.id);
-      if (_personaFilter == 'Active' && p.id != _activePersonaId) return false;
-      if (_personaFilter == 'Has Draft' && !hasDraft) return false;
-      return matchesQuery;
-    }).toList();
-
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: Card(
-            margin: EdgeInsets.zero,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: SwitchListTile(
-              dense: true,
-              secondary: Icon(
-                Icons.auto_awesome_rounded,
-                color: _isAutoPersonaMode
-                    ? Theme.of(context).colorScheme.primary
-                    : Colors.grey,
-              ),
-              title: const Text(
-                'Auto-Select Best Persona',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-              ),
-              subtitle: Text(
-                _isAutoPersonaMode
-                    ? 'Automatically routes each request to the best specialist (falls back to Default)'
-                    : 'Pinned to ${activePersona?.name ?? 'selected persona'} across chat and Telegram',
-                style: const TextStyle(fontSize: 11.5),
-              ),
-              value: _isAutoPersonaMode,
-              onChanged: (val) async {
-                await _personaService.setAutoPersonaMode(val);
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            MicroMetaPill(
+              icon: _isAutoPersonaMode
+                  ? Icons.auto_awesome_rounded
+                  : Icons.push_pin_rounded,
+              label: _isAutoPersonaMode
+                  ? 'Auto (${activePersona?.name ?? 'Default'})'
+                  : 'Pinned: ${activePersona?.name ?? 'Default'}',
+              fg: palette.accentFg,
+              bg: palette.accentBg,
+              onTap: () async {
+                await _personaService.setAutoPersonaMode(!_isAutoPersonaMode);
                 if (mounted) {
                   setState(() {
-                    _isAutoPersonaMode = val;
+                    _isAutoPersonaMode = _personaService.isAutoPersonaMode;
                     _activePersonaId = _personaService.getActivePersona().id;
                   });
                 }
               },
             ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-          child: TextField(
-            controller: _personaSearchCtrl,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              isDense: true,
-              prefixIcon: const Icon(Icons.search_rounded, size: 20),
-              hintText: 'Search personas...',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
+            const SizedBox(width: 6),
+            MicroMetaPill(
+              icon: Icons.bolt_rounded,
+              label: '$enabledSkills/${_skills.length} Skills',
+              fg: palette.tealFg,
+              bg: palette.tealBg,
             ),
-          ),
+            const SizedBox(width: 6),
+            MicroMetaPill(
+              icon: Icons.repeat_rounded,
+              label: '$activeRoutines/${_routines.length} Routines',
+              fg: palette.infoFg,
+              bg: palette.infoBg,
+            ),
+            if (totalDrafts > 0) ...[
+              const SizedBox(width: 6),
+              MicroMetaPill(
+                icon: Icons.science_rounded,
+                label:
+                    '$totalDrafts AI Draft${totalDrafts > 1 ? "s" : ""} Ready',
+                fg: palette.warningFg,
+                bg: palette.warningBg,
+                onTap: () {
+                  if (_draftSkills.isNotEmpty) {
+                    _evaluateDraftSkill(_draftSkills.first);
+                  } else if (_draftPersonas.isNotEmpty) {
+                    _evaluateDraftPersona(_draftPersonas.first);
+                  }
+                },
+              ),
+            ],
+          ],
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Row(
-            children: ['All', 'Active', 'Has Draft']
-                .map((f) => Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: FilterChip(
-                        label: Text(f, style: const TextStyle(fontSize: 12)),
-                        selected: _personaFilter == f,
-                        onSelected: (selected) {
-                          if (selected) setState(() => _personaFilter = f);
-                        },
-                      ),
-                    ))
-                .toList(),
-          ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 140),
-            itemCount: filtered.length,
-            itemBuilder: (context, index) {
-              final persona = filtered[index];
-              final isActive = persona.id == _activePersonaId;
-              final draftPersona = _draftPersonas
-                  .cast<AgentPersona?>()
-                  .firstWhere((d) => d?.draftOfPersonaId == persona.id,
-                      orElse: () => null);
-
-              final previewSkillNames = persona.assignedSkillIds
-                  .take(3)
-                  .map((id) => skillNames[id] ?? id)
-                  .toList();
-              final extraCount =
-                  persona.assignedSkillIds.length - previewSkillNames.length;
-
-              final isPinned = !_isAutoPersonaMode && isActive;
-              return Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: isPinned
-                        ? Theme.of(context).colorScheme.primary
-                        : Colors.transparent,
-                    width: 1.8,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withOpacity(0.12),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              _getIconData(persona.avatarIcon),
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 24,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  persona.name,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16),
-                                ),
-                                Text(
-                                  persona.description,
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.grey.shade600),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (!_isAutoPersonaMode && isActive)
-                            Chip(
-                              label: const Text('PINNED',
-                                  style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.white)),
-                              backgroundColor:
-                                  Theme.of(context).colorScheme.primary,
-                              padding: EdgeInsets.zero,
-                            )
-                          else
-                            OutlinedButton(
-                              onPressed: () async {
-                                await _personaService.pinPersona(persona.id);
-                                setState(() {
-                                  _isAutoPersonaMode = false;
-                                  _activePersonaId = persona.id;
-                                });
-                              },
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                              ),
-                              child: Text(_isAutoPersonaMode ? 'Pin' : 'Activate'),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          ...previewSkillNames.map((n) => Chip(
-                                avatar: const Icon(Icons.bolt_rounded, size: 13),
-                                label: Text(n,
-                                    style: const TextStyle(fontSize: 11)),
-                                visualDensity: VisualDensity.compact,
-                              )),
-                          if (extraCount > 0)
-                            Chip(
-                              label: Text('+$extraCount more',
-                                  style: const TextStyle(fontSize: 11)),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          if (persona.temperatureOverride != null)
-                            Chip(
-                              avatar:
-                                  const Icon(Icons.thermostat_rounded, size: 13),
-                              label: Text(
-                                'Temp ${persona.temperatureOverride!.toStringAsFixed(1)}',
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          if (persona.isDefault)
-                            const Chip(
-                              label: Text('Default',
-                                  style: TextStyle(fontSize: 11)),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          Builder(builder: (ctx) {
-                            final mem = _personaMemories[persona.id];
-                            final memLabel = !persona.memoryConfig.enabled
-                                ? 'Memory Off'
-                                : (mem != null && !mem.isEmpty
-                                    ? '${mem.coreFacts.length}F • ${mem.entityProfiles.length}C • ${mem.episodes.length}E'
-                                    : 'Memory Ready');
-                            return ActionChip(
-                              avatar: Icon(
-                                Icons.memory_rounded,
-                                size: 13,
-                                color: persona.memoryConfig.enabled
-                                    ? Theme.of(ctx).colorScheme.primary
-                                    : Colors.grey,
-                              ),
-                              label: Text(
-                                memLabel,
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _openPersonaMemory(persona),
-                            );
-                          }),
-                        ],
-                      ),
-                      if (draftPersona != null) ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.withOpacity(0.14),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                                color: Colors.amber.withOpacity(0.4)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.science_rounded,
-                                  size: 16, color: Colors.amber),
-                              const SizedBox(width: 8),
-                              const Expanded(
-                                child: Text(
-                                  'AI Enhanced draft waiting for review',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                              FilledButton.tonal(
-                                style: FilledButton.styleFrom(
-                                    visualDensity: VisualDensity.compact),
-                                onPressed: () =>
-                                    _evaluateDraftPersona(draftPersona),
-                                child: const Text('Evaluate & Switch',
-                                    style: TextStyle(fontSize: 11.5)),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const Divider(height: 22),
-                      Wrap(
-                        alignment: WrapAlignment.end,
-                        spacing: 4,
-                        children: [
-                          TextButton.icon(
-                            onPressed: () => _openPersonaMemory(persona),
-                            icon: const Icon(Icons.memory_rounded, size: 16),
-                            label: const Text('Memory'),
-                          ),
-                          TextButton.icon(
-                            onPressed: () => _openAiComposer(
-                              entityType: AiComposerEntityType.persona,
-                              mode: AiComposerMode.enhance,
-                              targetPersona: persona,
-                            ),
-                            icon:
-                                const Icon(Icons.auto_awesome_rounded, size: 16),
-                            label: const Text('Enhance with AI'),
-                          ),
-                          TextButton.icon(
-                            onPressed: () => _openTransferHub(
-                              tabIndex: 0,
-                              personaIds: {persona.id},
-                            ),
-                            icon: const Icon(Icons.ios_share_rounded, size: 16),
-                            label: const Text('Export'),
-                          ),
-                          if (persona.hasRollback)
-                            TextButton.icon(
-                              onPressed: () => _confirmRollbackPersona(persona),
-                              icon: const Icon(Icons.history_rounded, size: 16),
-                              label: const Text('Rollback'),
-                            ),
-                          TextButton.icon(
-                            onPressed: () => _openPersonaEditor(persona),
-                            icon: const Icon(Icons.edit_rounded, size: 16),
-                            label: const Text('Edit'),
-                          ),
-                          if (!persona.isDefault && _personas.length > 1)
-                            TextButton.icon(
-                              onPressed: () => _confirmDeletePersona(persona),
-                              icon: const Icon(Icons.delete_outline_rounded,
-                                  size: 16, color: Colors.redAccent),
-                              label: const Text('Delete',
-                                  style: TextStyle(color: Colors.redAccent)),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  // --- TAB 2: SKILLS ---
+  Widget _buildFilterChipBar({
+    required List<String> options,
+    required String selected,
+    required ValueChanged<String> onSelected,
+  }) {
+    final palette = HubPalette.of(context);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: options.map((opt) {
+          final isSelected = selected == opt;
+          return Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: InkWell(
+              onTap: () => onSelected(opt),
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? palette.filledPrimaryBg
+                      : palette.surfaceInset,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isSelected
+                        ? palette.filledPrimaryBg
+                        : palette.borderSubtle,
+                  ),
+                ),
+                child: Text(
+                  opt,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected
+                        ? palette.filledPrimaryFg
+                        : palette.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildSearchField({
+    required TextEditingController controller,
+    required String hintText,
+  }) {
+    final palette = HubPalette.of(context);
+    return TextField(
+      controller: controller,
+      onChanged: (_) => setState(() {}),
+      style: TextStyle(fontSize: 13, color: palette.textPrimary),
+      decoration: palette.inputDecoration(
+        hintText: hintText,
+        prefixIcon: Icon(
+          Icons.search_rounded,
+          size: 18,
+          color: palette.textSecondary,
+        ),
+        suffixIcon: controller.text.isNotEmpty
+            ? IconButton(
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 16,
+                  color: palette.textSecondary,
+                ),
+                onPressed: () {
+                  controller.clear();
+                  setState(() {});
+                },
+              )
+            : null,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      ),
+    );
+  }
+
+  // --- TAB 1: AGENT PERSONAS ---
+  Widget _buildPersonasTab() {
+    final palette = HubPalette.of(context);
+    final skillNames = {for (final s in _skills) s.id: s.name};
+    final query = _personaSearchCtrl.text.trim().toLowerCase();
+
+    final filtered = _personas.where((p) {
+      final matchesQuery = query.isEmpty ||
+          p.name.toLowerCase().contains(query) ||
+          p.description.toLowerCase().contains(query);
+      final hasDraft = _draftPersonas.any((d) => d.draftOfPersonaId == p.id);
+      if (_personaFilter == 'Active' && p.id != _activePersonaId) return false;
+      if (_personaFilter == 'Has Draft' && !hasDraft) return false;
+      return matchesQuery;
+    }).toList();
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final isTablet = width >= HubLayout.tabletBreakpoint;
+        final columns = HubLayout.hubColumnsForWidth(width);
+        final hPad = isTablet ? 16.0 : 12.0;
+
+        final autoSelectStrip = CompactCard(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          borderRadius: 10,
+          child: Row(
+            children: [
+              Icon(
+                Icons.auto_awesome_rounded,
+                size: 16,
+                color: _isAutoPersonaMode
+                    ? palette.accentFg
+                    : palette.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Auto-Select Best Persona',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textPrimary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              SizedBox(
+                height: 30,
+                child: Switch(
+                  value: _isAutoPersonaMode,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onChanged: (val) async {
+                    await _personaService.setAutoPersonaMode(val);
+                    if (mounted) {
+                      setState(() {
+                        _isAutoPersonaMode = val;
+                        _activePersonaId =
+                            _personaService.getActivePersona().id;
+                      });
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+
+        final searchField = _buildSearchField(
+          controller: _personaSearchCtrl,
+          hintText: 'Search personas...',
+        );
+        final filterBar = _buildFilterChipBar(
+          options: const ['All', 'Active', 'Has Draft'],
+          selected: _personaFilter,
+          onSelected: (f) => setState(() => _personaFilter = f),
+        );
+
+        final controlsSliver = SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 6),
+            child: isTablet
+                ? Row(
+                    children: [
+                      SizedBox(width: 240, child: autoSelectStrip),
+                      const SizedBox(width: 10),
+                      Expanded(child: searchField),
+                      const SizedBox(width: 10),
+                      filterBar,
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      autoSelectStrip,
+                      const SizedBox(height: 8),
+                      searchField,
+                      const SizedBox(height: 8),
+                      filterBar,
+                    ],
+                  ),
+          ),
+        );
+
+        if (filtered.isEmpty) {
+          return CustomScrollView(
+            slivers: [
+              controlsSliver,
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No personas match your search or filter.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        final cards = filtered
+            .map((p) => _buildPersonaCard(p, skillNames))
+            .toList();
+
+        return CustomScrollView(
+          slivers: [
+            controlsSliver,
+            HubLayout.buildResponsiveGridSliver(
+              children: cards,
+              columns: columns,
+              horizontalPadding: hPad,
+              equalizeRowHeight: columns > 1,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPersonaCard(
+    AgentPersona persona,
+    Map<String, String> skillNames,
+  ) {
+    final palette = HubPalette.of(context);
+    final isActive = persona.id == _activePersonaId;
+    final isPinned = !_isAutoPersonaMode && isActive;
+    final draftPersona = _draftPersonas
+        .cast<AgentPersona?>()
+        .firstWhere((d) => d?.draftOfPersonaId == persona.id, orElse: () => null);
+    final mem = _personaMemories[persona.id];
+    final memLabel = !persona.memoryConfig.enabled
+        ? 'Mem Off'
+        : (mem != null && !mem.isEmpty
+            ? '${mem.coreFacts.length}F · ${mem.entityProfiles.length}C · ${mem.episodes.length}E'
+            : 'Mem Ready');
+
+    return CompactCard(
+      isHighlighted: isPinned,
+      onTap: () => _openPersonaEditor(persona),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: palette.accentBg,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _getIconData(persona.avatarIcon),
+                        color: palette.accentFg,
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  persona.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14.5,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              if (persona.isDefault) ...[
+                                const SizedBox(width: 6),
+                                MicroMetaPill(
+                                  label: 'Default',
+                                  fg: palette.textSecondary,
+                                  bg: palette.neutralChipBg,
+                                  borderColor: palette.borderSubtle,
+                                ),
+                              ],
+                              if (draftPersona != null) ...[
+                                const SizedBox(width: 6),
+                                MicroMetaPill(
+                                  label: 'DRAFT',
+                                  fg: palette.warningFg,
+                                  bg: palette.warningBg,
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (persona.description.trim().isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              persona.description,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.textSecondary,
+                                height: 1.3,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (isPinned)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: palette.filledPrimaryBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          'PINNED',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.filledPrimaryFg,
+                          ),
+                        ),
+                      )
+                    else
+                      OutlinedButton(
+                        onPressed: () async {
+                          await _personaService.pinPersona(persona.id);
+                          if (mounted) {
+                            setState(() {
+                              _isAutoPersonaMode = false;
+                              _activePersonaId = persona.id;
+                            });
+                          }
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: palette.accentFg,
+                          side: BorderSide(color: palette.borderSubtle),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 0),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(
+                          _isAutoPersonaMode ? 'Pin' : 'Activate',
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 5,
+                  children: [
+                    MicroMetaPill(
+                      icon: Icons.bolt_rounded,
+                      label:
+                          '${persona.assignedSkillIds.length} skill${persona.assignedSkillIds.length == 1 ? '' : 's'}',
+                      fg: palette.accentFg,
+                      bg: palette.accentBg,
+                      onTap: () =>
+                          _showPersonaSkillsPreview(persona, skillNames),
+                    ),
+                    MicroMetaPill(
+                      icon: Icons.memory_rounded,
+                      label: memLabel,
+                      fg: persona.memoryConfig.enabled
+                          ? palette.tealFg
+                          : palette.textSecondary,
+                      bg: persona.memoryConfig.enabled
+                          ? palette.tealBg
+                          : palette.neutralChipBg,
+                      onTap: () => _openPersonaMemory(persona),
+                    ),
+                    if (persona.temperatureOverride != null)
+                      MicroMetaPill(
+                        icon: Icons.thermostat_rounded,
+                        label:
+                            'Temp ${persona.temperatureOverride!.toStringAsFixed(1)}',
+                        fg: palette.infoFg,
+                        bg: palette.infoBg,
+                      ),
+                  ],
+                ),
+                if (draftPersona != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: palette.warningBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: palette.warningFg.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.science_rounded,
+                            size: 15, color: palette.warningFg),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'AI draft ready for review',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: palette.warningFg,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 28),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => _evaluateDraftPersona(draftPersona),
+                          child: const Text(
+                            'Evaluate',
+                            style: TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          CompactActionFooter(
+            actions: [
+              HubRowAction(
+                icon: Icons.memory_rounded,
+                label: 'Memory',
+                onPressed: () => _openPersonaMemory(persona),
+              ),
+              HubRowAction(
+                icon: Icons.auto_awesome_rounded,
+                label: 'Enhance',
+                isHighlighted: true,
+                onPressed: () => _openAiComposer(
+                  entityType: AiComposerEntityType.persona,
+                  mode: AiComposerMode.enhance,
+                  targetPersona: persona,
+                ),
+              ),
+              HubRowAction(
+                icon: Icons.edit_rounded,
+                label: 'Edit',
+                onPressed: () => _openPersonaEditor(persona),
+              ),
+            ],
+            overflowActions: [
+              HubOverflowAction(
+                value: 'export',
+                icon: Icons.ios_share_rounded,
+                label: 'Export Bundle',
+                onSelected: () => _openTransferHub(
+                  tabIndex: 0,
+                  personaIds: {persona.id},
+                ),
+              ),
+              if (persona.hasRollback)
+                HubOverflowAction(
+                  value: 'rollback',
+                  icon: Icons.history_rounded,
+                  label: 'Rollback Previous',
+                  onSelected: () => _confirmRollbackPersona(persona),
+                ),
+              if (!persona.isDefault && _personas.length > 1)
+                HubOverflowAction(
+                  value: 'delete',
+                  icon: Icons.delete_outline_rounded,
+                  label: 'Delete Persona',
+                  isDestructive: true,
+                  onSelected: () => _confirmDeletePersona(persona),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- TAB 2: SKILLS LIBRARY ---
   Widget _buildSkillsTab() {
+    final palette = HubPalette.of(context);
     final categories = [
       'All',
       ...{..._skills.map((s) => s.category)},
@@ -1129,319 +1560,518 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
           s.triggerKeywords.any((k) => k.toLowerCase().contains(query));
     }).toList();
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: TextField(
-            controller: _skillSearchCtrl,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              isDense: true,
-              prefixIcon: const Icon(Icons.search_rounded, size: 20),
-              hintText: 'Search skills, descriptions, or triggers...',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Row(
-            children: categories
-                .map((cat) => Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: FilterChip(
-                        label: Text(cat, style: const TextStyle(fontSize: 12)),
-                        selected: _selectedCategory == cat,
-                        onSelected: (selected) {
-                          if (selected) setState(() => _selectedCategory = cat);
-                        },
-                      ),
-                    ))
-                .toList(),
-          ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 140),
-            itemCount: filteredSkills.length,
-            itemBuilder: (context, index) {
-              final skill = filteredSkills[index];
-              final draftSkill = _draftSkills.cast<CustomSkill?>().firstWhere(
-                    (d) => d?.draftOfSkillId == skill.id,
-                    orElse: () => null,
-                  );
-              final hasConfirmation =
-                  skill.steps.any((st) => st.requiresConfirmation);
-              final subSkillCount = skill.referencedSkillIds.length;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final isTablet = width >= HubLayout.tabletBreakpoint;
+        final columns = HubLayout.hubColumnsForWidth(width);
+        final hPad = isTablet ? 16.0 : 12.0;
 
-              return Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: draftSkill != null
-                        ? Colors.amber.withOpacity(0.6)
-                        : Colors.transparent,
-                    width: 1.4,
-                  ),
-                ),
-                child: ExpansionTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(_getIconData(skill.icon),
-                        color: Theme.of(context).colorScheme.primary, size: 20),
-                  ),
-                  title: Row(
+        final searchField = _buildSearchField(
+          controller: _skillSearchCtrl,
+          hintText: 'Search skills, descriptions, or triggers...',
+        );
+        final filterBar = _buildFilterChipBar(
+          options: categories,
+          selected: categories.contains(_selectedCategory)
+              ? _selectedCategory
+              : 'All',
+          onSelected: (cat) => setState(() => _selectedCategory = cat),
+        );
+
+        final controlsSliver = SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 6),
+            child: isTablet
+                ? Row(
                     children: [
-                      Expanded(
-                        child: Text(skill.name,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 14.5)),
-                      ),
-                      if (hasConfirmation)
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4),
-                          child: Icon(Icons.shield_rounded,
-                              size: 15, color: Colors.amber),
-                        ),
-                      if (draftSkill != null)
-                        Container(
-                          margin: const EdgeInsets.only(left: 6),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text('DRAFT',
-                              style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.amber)),
-                        ),
+                      Expanded(flex: 2, child: searchField),
+                      const SizedBox(width: 10),
+                      Expanded(flex: 3, child: filterBar),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      searchField,
+                      const SizedBox(height: 8),
+                      filterBar,
                     ],
                   ),
-                  subtitle: Text(
-                    '${skill.category} • ${skill.steps.length} Steps • ${skill.parameters.length} Vars${subSkillCount > 0 ? ' • Reuses $subSkillCount' : ''}',
-                    style: const TextStyle(fontSize: 11.5),
+          ),
+        );
+
+        if (filteredSkills.isEmpty) {
+          return CustomScrollView(
+            slivers: [
+              controlsSliver,
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No skills match your search or category.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.textSecondary,
+                      ),
+                    ),
                   ),
-                  trailing: Switch(
-                    value: skill.isEnabled,
-                    onChanged: (val) async {
-                      await _skillService.toggleSkill(skill.id, val);
-                      await _loadData();
-                    },
+                ),
+              ),
+            ],
+          );
+        }
+
+        final cards = filteredSkills.map(_buildSkillCard).toList();
+
+        return CustomScrollView(
+          slivers: [
+            controlsSliver,
+            HubLayout.buildResponsiveGridSliver(
+              children: cards,
+              columns: columns,
+              horizontalPadding: hPad,
+              equalizeRowHeight: false,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSkillCard(CustomSkill skill) {
+    final palette = HubPalette.of(context);
+    final draftSkill = _draftSkills.cast<CustomSkill?>().firstWhere(
+          (d) => d?.draftOfSkillId == skill.id,
+          orElse: () => null,
+        );
+    final hasConfirmation = skill.steps.any((st) => st.requiresConfirmation);
+    final subSkillCount = skill.referencedSkillIds.length;
+
+    return CompactCard(
+      borderColor: draftSkill != null
+          ? palette.warningFg.withValues(alpha: 0.65)
+          : null,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+          childrenPadding: EdgeInsets.zero,
+          leading: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color:
+                  skill.isEnabled ? palette.accentBg : palette.neutralChipBg,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              _getIconData(skill.icon),
+              color:
+                  skill.isEnabled ? palette.accentFg : palette.textSecondary,
+              size: 18,
+            ),
+          ),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  skill.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: palette.textPrimary,
                   ),
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+              ),
+              if (hasConfirmation)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Icon(
+                    Icons.shield_rounded,
+                    size: 14,
+                    color: palette.warningFg,
+                  ),
+                ),
+              if (draftSkill != null) ...[
+                const SizedBox(width: 6),
+                MicroMetaPill(
+                  label: 'DRAFT',
+                  fg: palette.warningFg,
+                  bg: palette.warningBg,
+                ),
+              ],
+            ],
+          ),
+          subtitle: Text(
+            '${skill.category} · ${skill.steps.length} steps · ${skill.parameters.length} vars${subSkillCount > 0 ? ' · +$subSkillCount sub' : ''}',
+            style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: SizedBox(
+            height: 30,
+            child: Switch(
+              value: skill.isEnabled,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (val) async {
+                await _skillService.toggleSkill(skill.id, val);
+                await _loadData();
+              },
+            ),
+          ),
+          children: [
+            Divider(height: 1, thickness: 1, color: palette.borderSubtle),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (skill.description.trim().isNotEmpty)
+                    Text(
+                      skill.description,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  if (skill.parameters.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: skill.parameters
+                          .map(
+                            (p) => MicroMetaPill(
+                              label: '{${p.name}}',
+                              fg: palette.accentFg,
+                              bg: palette.accentBg,
+                              monospace: true,
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  if (draftSkill != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: palette.warningBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: palette.warningFg.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Row(
                         children: [
-                          Text(skill.description,
-                              style: const TextStyle(
-                                  fontSize: 12.5, color: Colors.grey)),
-                          if (skill.parameters.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: skill.parameters
-                                  .map((p) => Chip(
-                                        label: Text('{${p.name}}',
-                                            style: const TextStyle(
-                                                fontFamily: 'monospace',
-                                                fontSize: 10.5)),
-                                        visualDensity: VisualDensity.compact,
-                                      ))
-                                  .toList(),
-                            ),
-                          ],
-                          if (draftSkill != null) ...[
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 8),
-                              decoration: BoxDecoration(
-                                color: Colors.amber.withOpacity(0.14),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.science_rounded,
-                                      size: 16, color: Colors.amber),
-                                  const SizedBox(width: 8),
-                                  const Expanded(
-                                    child: Text(
-                                      'AI Enhanced copy ready to evaluate',
-                                      style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600),
-                                    ),
-                                  ),
-                                  FilledButton.tonal(
-                                    style: FilledButton.styleFrom(
-                                        visualDensity: VisualDensity.compact),
-                                    onPressed: () =>
-                                        _evaluateDraftSkill(draftSkill),
-                                    child: const Text('Evaluate & Switch',
-                                        style: TextStyle(fontSize: 11.5)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 12),
-                          const Text('Recipe SOP Steps:',
+                          Icon(Icons.science_rounded,
+                              size: 15, color: palette.warningFg),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'AI Enhanced copy ready to evaluate',
                               style: TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12)),
-                          const SizedBox(height: 6),
-                          ...skill.steps.asMap().entries.map((entry) => Padding(
-                                padding: const EdgeInsets.only(bottom: 4),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('${entry.key + 1}. ',
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12)),
-                                    Expanded(
-                                      child: Text(
-                                        entry.value.isComposableReference
-                                            ? '${entry.value.instruction} [Reuses: ${entry.value.referencedSkillId}]'
-                                            : entry.value.instruction,
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                    ),
-                                    if (entry.value.requiresConfirmation)
-                                      const Icon(Icons.shield_rounded,
-                                          size: 14, color: Colors.amber),
-                                  ],
-                                ),
-                              )),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            alignment: WrapAlignment.end,
-                            spacing: 4,
-                            children: [
-                              TextButton.icon(
-                                onPressed: () => _openAiComposer(
-                                  entityType: AiComposerEntityType.skill,
-                                  mode: AiComposerMode.enhance,
-                                  targetSkill: skill,
-                                ),
-                                icon: const Icon(Icons.auto_awesome_rounded,
-                                    size: 16),
-                                label: const Text('Enhance with AI'),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: palette.textPrimary,
                               ),
-                              TextButton.icon(
-                                onPressed: () => _openTransferHub(
-                                  tabIndex: 0,
-                                  skillIds: {skill.id},
-                                ),
-                                icon: const Icon(Icons.ios_share_rounded,
-                                    size: 16),
-                                label: const Text('Export'),
-                              ),
-                              if (skill.hasRollback)
-                                TextButton.icon(
-                                  onPressed: () =>
-                                      _confirmRollbackSkill(skill),
-                                  icon: const Icon(Icons.history_rounded,
-                                      size: 16),
-                                  label: const Text('Rollback'),
-                                ),
-                              TextButton.icon(
-                                onPressed: () => _openSkillEditor(skill),
-                                icon: const Icon(Icons.edit_rounded, size: 16),
-                                label: const Text('Edit Recipe'),
-                              ),
-                              if (!skill.isSystemTemplate)
-                                TextButton.icon(
-                                  onPressed: () => _confirmDeleteSkill(skill),
-                                  icon: const Icon(Icons.delete_outline_rounded,
-                                      size: 16, color: Colors.redAccent),
-                                  label: const Text('Delete',
-                                      style:
-                                          TextStyle(color: Colors.redAccent)),
-                                ),
-                            ],
+                            ),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: palette.warningFg,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(0, 28),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _evaluateDraftSkill(draftSkill),
+                            child: const Text(
+                              'Evaluate',
+                              style: TextStyle(
+                                  fontSize: 11.5, fontWeight: FontWeight.w700),
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  Text(
+                    'Recipe SOP Steps',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ...skill.steps.asMap().entries.map(
+                        (entry) => Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${entry.key + 1}. ',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 11.5,
+                                  color: palette.accentFg,
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  entry.value.isComposableReference
+                                      ? '${entry.value.instruction} [Reuses: ${entry.value.referencedSkillId}]'
+                                      : entry.value.instruction,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              if (entry.value.requiresConfirmation)
+                                Icon(
+                                  Icons.shield_rounded,
+                                  size: 13,
+                                  color: palette.warningFg,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+            CompactActionFooter(
+              actions: [
+                HubRowAction(
+                  icon: Icons.auto_awesome_rounded,
+                  label: 'Enhance',
+                  isHighlighted: true,
+                  onPressed: () => _openAiComposer(
+                    entityType: AiComposerEntityType.skill,
+                    mode: AiComposerMode.enhance,
+                    targetSkill: skill,
+                  ),
                 ),
-              );
-            },
-          ),
+                HubRowAction(
+                  icon: Icons.edit_rounded,
+                  label: 'Edit Recipe',
+                  onPressed: () => _openSkillEditor(skill),
+                ),
+              ],
+              overflowActions: [
+                HubOverflowAction(
+                  value: 'export',
+                  icon: Icons.ios_share_rounded,
+                  label: 'Export Bundle',
+                  onSelected: () => _openTransferHub(
+                    tabIndex: 0,
+                    skillIds: {skill.id},
+                  ),
+                ),
+                if (skill.hasRollback)
+                  HubOverflowAction(
+                    value: 'rollback',
+                    icon: Icons.history_rounded,
+                    label: 'Rollback Previous',
+                    onSelected: () => _confirmRollbackSkill(skill),
+                  ),
+                if (!skill.isSystemTemplate)
+                  HubOverflowAction(
+                    value: 'delete',
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Delete Skill',
+                    isDestructive: true,
+                    onSelected: () => _confirmDeleteSkill(skill),
+                  ),
+              ],
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
-  // --- TAB 3: ROUTINES (Visually Aligned) ---
+  // --- TAB 3: ROUTINES ---
   Widget _buildRoutinesTab() {
+    final palette = HubPalette.of(context);
     if (_routines.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.repeat_rounded,
-                  size: 64, color: Colors.grey.withOpacity(0.5)),
-              const SizedBox(height: 16),
-              const Text('No Autonomous Routines Yet',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              const SizedBox(height: 8),
-              const Text(
-                'Create a routine to periodically automate WhatsApp replies, notifications, or custom device loops.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey, fontSize: 13),
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const RoutineEditorScreen()),
-                  ).then((_) => _loadData());
-                },
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Create Starter Routine'),
-              ),
-            ],
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.repeat_rounded,
+                  size: 56,
+                  color: palette.textSecondary.withValues(alpha: 0.5),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'No Autonomous Routines Yet',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 16,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Create a routine to periodically automate WhatsApp replies, notifications, or custom device loops.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: palette.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: palette.filledPrimaryBg,
+                    foregroundColor: palette.filledPrimaryFg,
+                  ),
+                  onPressed: () => _openRoutineEditor(),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Create Starter Routine'),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-      itemCount: _routines.length,
-      itemBuilder: (context, index) {
-        final routine = _routines[index];
-        final isTriggering = _triggeringRoutineId == routine.id;
+    final personaNames = {for (final p in _personas) p.id: p.name};
+    final query = _routineSearchCtrl.text.trim().toLowerCase();
+    final filteredRoutines = _routines.where((r) {
+      if (_routineFilter == 'Enabled' && !r.isEnabled) return false;
+      if (_routineFilter == 'Paused' && r.isEnabled) return false;
+      if (query.isEmpty) return true;
+      final personaLabel = (personaNames[r.personaId] ?? r.personaId).toLowerCase();
+      return r.name.toLowerCase().contains(query) ||
+          r.description.toLowerCase().contains(query) ||
+          r.goalPrompt.toLowerCase().contains(query) ||
+          personaLabel.contains(query);
+    }).toList();
 
-        return Card(
-          margin: const EdgeInsets.only(bottom: 14),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final isTablet = width >= HubLayout.tabletBreakpoint;
+        final columns = HubLayout.hubColumnsForWidth(width);
+        final hPad = isTablet ? 16.0 : 12.0;
+
+        final searchField = _buildSearchField(
+          controller: _routineSearchCtrl,
+          hintText: 'Search routines, goals, or persona...',
+        );
+        final filterBar = _buildFilterChipBar(
+          options: const ['All', 'Enabled', 'Paused'],
+          selected: _routineFilter,
+          onSelected: (f) => setState(() => _routineFilter = f),
+        );
+
+        final controlsSliver = SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 6),
+            child: isTablet
+                ? Row(
+                    children: [
+                      Expanded(child: searchField),
+                      const SizedBox(width: 10),
+                      filterBar,
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      searchField,
+                      const SizedBox(height: 8),
+                      filterBar,
+                    ],
+                  ),
+          ),
+        );
+
+        if (filteredRoutines.isEmpty) {
+          return CustomScrollView(
+            slivers: [
+              controlsSliver,
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No routines match your search or filter.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        final cards = filteredRoutines
+            .map((r) => _buildRoutineCard(r, personaNames))
+            .toList();
+
+        return CustomScrollView(
+          slivers: [
+            controlsSliver,
+            HubLayout.buildResponsiveGridSliver(
+              children: cards,
+              columns: columns,
+              horizontalPadding: hPad,
+              equalizeRowHeight: columns > 1,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildRoutineCard(
+    AutonomousRoutine routine,
+    Map<String, String> personaNames,
+  ) {
+    final palette = HubPalette.of(context);
+    final isTriggering = _triggeringRoutineId == routine.id;
+    final personaLabel = personaNames[routine.personaId] ?? routine.personaId;
+    final triggers = routine.enabledTriggers;
+    final triggerSummary = triggers.isEmpty
+        ? 'Manual only'
+        : (triggers.length == 1
+            ? TriggerRegistry().summarizeTrigger(triggers.first)
+            : '${TriggerRegistry().summarizeTrigger(triggers.first)} +${triggers.length - 1}');
+    final isAutoMode =
+        routine.executionMode == RoutineExecutionMode.autonomous;
+
+    return CompactCard(
+      isHighlighted: routine.isEnabled,
+      onTap: () => _openRoutineEditor(routine),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1449,239 +2079,177 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      width: 34,
+                      height: 34,
                       decoration: BoxDecoration(
                         color: routine.isEnabled
-                            ? Theme.of(context)
-                                .colorScheme
-                                .primary
-                                .withOpacity(0.12)
-                            : Colors.grey.withOpacity(0.12),
+                            ? palette.accentBg
+                            : palette.neutralChipBg,
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
                         Icons.repeat_rounded,
                         color: routine.isEnabled
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.grey,
-                        size: 22,
+                            ? palette.accentFg
+                            : palette.textSecondary,
+                        size: 18,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             routine.name,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 15),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14.5,
+                              color: palette.textPrimary,
+                            ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 2),
                           Text(
                             routine.description.isNotEmpty
                                 ? routine.description
                                 : routine.goalPrompt,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.grey),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.textSecondary,
+                              height: 1.3,
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    Switch(
-                      value: routine.isEnabled,
-                      onChanged: (val) async {
-                        await _routineService.toggleRoutine(routine.id, val);
-                        if (val) {
-                          await _schedulerService.scheduleRoutine(
-                              routine.copyWith(isEnabled: true));
-                        } else {
-                          await _schedulerService.cancelRoutine(routine.id);
-                        }
-                        await _loadData();
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    Chip(
-                      avatar: const Icon(Icons.person_pin_rounded, size: 14),
-                      label: Text(routine.personaId,
-                          style: const TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    Chip(
-                      avatar: Icon(
-                        routine.executionMode == RoutineExecutionMode.autonomous
-                            ? Icons.bolt_rounded
-                            : Icons.verified_user_rounded,
-                        size: 14,
-                        color: routine.executionMode ==
-                                RoutineExecutionMode.autonomous
-                            ? Colors.amber
-                            : Colors.blue,
-                      ),
-                      label: Text(
-                        routine.executionMode == RoutineExecutionMode.autonomous
-                            ? 'Auto-Reply'
-                            : 'Supervised',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    if (routine.enabledTriggers.isEmpty)
-                      const Chip(
-                        avatar: Icon(Icons.touch_app_outlined, size: 14),
-                        label: Text('Manual only', style: TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                      )
-                    else
-                      ...routine.enabledTriggers.take(3).map(
-                        (trigger) => Chip(
-                          avatar: const Icon(Icons.bolt_rounded, size: 14),
-                          label: Text(
-                            TriggerRegistry().summarizeTrigger(trigger),
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ),
-                    if (routine.enabledTriggers.length > 3)
-                      Chip(
-                        label: Text(
-                          '+${routine.enabledTriggers.length - 3} more',
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    if (routine.lastRunStatus != null)
-                      Chip(
-                        avatar: Icon(
-                          routine.lastRunStatus == 'success'
-                              ? Icons.check_circle_outline_rounded
-                              : Icons.error_outline_rounded,
-                          size: 14,
-                          color: routine.lastRunStatus == 'success'
-                              ? Colors.green
-                              : Colors.redAccent,
-                        ),
-                        label: Text(
-                          'Last: ${routine.lastRunStatus}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: routine.lastRunStatus == 'success'
-                                ? Colors.green
-                                : Colors.redAccent,
-                          ),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                  ],
-                ),
-                const Divider(height: 24),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 6,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: isTriggering
-                          ? null
-                          : () async {
-                              setState(
-                                  () => _triggeringRoutineId = routine.id);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                    content: Text(
-                                        'Triggering routine: "${routine.name}"...')),
-                              );
-                              final res =
-                                  await _schedulerService.triggerRoutine(
-                                routine.id,
-                                isManual: true,
-                              );
-                              if (mounted) {
-                                setState(() => _triggeringRoutineId = null);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                      content: Text('Routine completed: $res')),
-                                );
-                                await _loadData();
-                              }
-                            },
-                      icon: isTriggering
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child:
-                                  CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.play_arrow_rounded, size: 16),
-                      label: Text(isTriggering ? 'Running...' : 'Run Now'),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => _openTransferHub(
-                        tabIndex: 0,
-                        routineIds: {routine.id},
-                      ),
-                      icon: const Icon(Icons.ios_share_rounded, size: 16),
-                      label: const Text('Export'),
-                    ),
-                    TextButton.icon(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                RoutineEditorScreen(routineToEdit: routine),
-                          ),
-                        ).then((_) => _loadData());
-                      },
-                      icon: const Icon(Icons.edit_rounded, size: 16),
-                      label: const Text('Edit'),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline_rounded,
-                          size: 18, color: Colors.redAccent),
-                      tooltip: 'Delete Routine',
-                      onPressed: () async {
-                        final confirm = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: const Text('Delete Routine?'),
-                            content: Text(
-                                'Are you sure you want to delete "${routine.name}"?'),
-                            actions: [
-                              TextButton(
-                                  onPressed: () => Navigator.pop(ctx, false),
-                                  child: const Text('Cancel')),
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Delete',
-                                    style: TextStyle(color: Colors.red)),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirm == true) {
-                          await _schedulerService.cancelRoutine(routine.id);
-                          await _routineService.deleteRoutine(routine.id);
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      height: 30,
+                      child: Switch(
+                        value: routine.isEnabled,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onChanged: (val) async {
+                          await _routineService.toggleRoutine(routine.id, val);
+                          if (val) {
+                            await _schedulerService.scheduleRoutine(
+                              routine.copyWith(isEnabled: true),
+                            );
+                          } else {
+                            await _schedulerService.cancelRoutine(routine.id);
+                          }
                           await _loadData();
-                        }
-                      },
+                        },
+                      ),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 5,
+                  children: [
+                    MicroMetaPill(
+                      icon: Icons.person_outline_rounded,
+                      label: personaLabel,
+                      fg: palette.textSecondary,
+                      bg: palette.neutralChipBg,
+                      borderColor: palette.borderSubtle,
+                    ),
+                    MicroMetaPill(
+                      icon: isAutoMode
+                          ? Icons.bolt_rounded
+                          : Icons.verified_user_rounded,
+                      label: isAutoMode ? 'Auto-Reply' : 'Supervised',
+                      fg: isAutoMode ? palette.warningFg : palette.infoFg,
+                      bg: isAutoMode ? palette.warningBg : palette.infoBg,
+                    ),
+                    MicroMetaPill(
+                      icon: triggers.isEmpty
+                          ? Icons.touch_app_outlined
+                          : Icons.schedule_rounded,
+                      label: triggerSummary,
+                      fg: palette.accentFg,
+                      bg: palette.accentBg,
+                    ),
+                    if (routine.lastRunStatus != null)
+                      MicroMetaPill(
+                        icon: routine.lastRunStatus == 'success'
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.error_outline_rounded,
+                        label: 'Last: ${routine.lastRunStatus}',
+                        fg: routine.lastRunStatus == 'success'
+                            ? palette.successFg
+                            : palette.dangerFg,
+                        bg: routine.lastRunStatus == 'success'
+                            ? palette.successBg
+                            : palette.dangerBg,
+                      ),
                   ],
                 ),
               ],
             ),
           ),
-        );
-      },
+          CompactActionFooter(
+            actions: [
+              HubRowAction(
+                icon: Icons.play_arrow_rounded,
+                label: isTriggering ? 'Running...' : 'Run Now',
+                isHighlighted: true,
+                isLoading: isTriggering,
+                onPressed: isTriggering
+                    ? null
+                    : () async {
+                        setState(() => _triggeringRoutineId = routine.id);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                                'Triggering routine: "${routine.name}"...'),
+                          ),
+                        );
+                        final res = await _schedulerService.triggerRoutine(
+                          routine.id,
+                          isManual: true,
+                        );
+                        if (mounted) {
+                          setState(() => _triggeringRoutineId = null);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Routine completed: $res')),
+                          );
+                          await _loadData();
+                        }
+                      },
+              ),
+              HubRowAction(
+                icon: Icons.edit_rounded,
+                label: 'Edit',
+                onPressed: () => _openRoutineEditor(routine),
+              ),
+            ],
+            overflowActions: [
+              HubOverflowAction(
+                value: 'export',
+                icon: Icons.ios_share_rounded,
+                label: 'Export Bundle',
+                onSelected: () => _openTransferHub(
+                  tabIndex: 0,
+                  routineIds: {routine.id},
+                ),
+              ),
+              HubOverflowAction(
+                value: 'delete',
+                icon: Icons.delete_outline_rounded,
+                label: 'Delete Routine',
+                isDestructive: true,
+                onSelected: () => _confirmDeleteRoutine(routine),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
