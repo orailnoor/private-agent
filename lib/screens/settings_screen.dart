@@ -64,6 +64,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _isNotificationAccessGranted = false;
   bool _isReceiveSmsGranted = false;
   bool _isCallLogGranted = false;
+  bool _isAccessibilityEnabled = false;
+  final ScrollController _scrollController = ScrollController();
 
   final PersonaService _personaService = PersonaService();
   final CustomSkillService _customSkillService = CustomSkillService();
@@ -171,6 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _modelController.dispose();
     _telegramTokenController.dispose();
     _maxTokensController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -215,13 +218,20 @@ class _SettingsScreenState extends State<SettingsScreen>
     };
 
     for (final entry in perms.entries) {
-      _permissions[entry.key] = await entry.value.status;
+      try {
+        _permissions[entry.key] = await entry.value.status;
+      } catch (_) {}
     }
-    final overlayGranted = FeatureFlags.floatingOverlayEnabled
-        ? await FlutterOverlayWindow.isPermissionGranted()
-        : false;
+    var overlayGranted = false;
+    if (FeatureFlags.floatingOverlayEnabled) {
+      try {
+        overlayGranted = await FlutterOverlayWindow.isPermissionGranted();
+      } catch (_) {}
+    }
     final notifAccess =
         await widget.screenAutomationService.isNotificationAccessEnabled();
+    final accessibilityEnabled =
+        await widget.screenAutomationService.isServiceRunning();
     final nativePerms =
         await widget.screenAutomationService.checkNativePermissions(const [
       'android.permission.RECEIVE_SMS',
@@ -231,6 +241,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() {
         _isOverlayPermissionGranted = overlayGranted;
         _isNotificationAccessGranted = notifAccess;
+        _isAccessibilityEnabled = accessibilityEnabled;
         _isReceiveSmsGranted =
             nativePerms['android.permission.RECEIVE_SMS'] ?? false;
         _isCallLogGranted =
@@ -469,9 +480,23 @@ class _SettingsScreenState extends State<SettingsScreen>
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
-        children: [
+      body: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+        child: SingleChildScrollView(
+          controller: _scrollController,
+          primary: false,
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: ClampingScrollPhysics(),
+          ),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            40 + MediaQuery.paddingOf(context).bottom,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
           // 1. Appearance Card
           _buildSettingsCard(
             icon: Icons.palette_outlined,
@@ -1223,7 +1248,9 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1477,61 +1504,56 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Widget _buildAccessibilityCard() {
-    return FutureBuilder<bool>(
-      future: widget.screenAutomationService.isServiceRunning(),
-      builder: (context, snapshot) {
-        final isRunning = snapshot.data ?? false;
+    final isRunning = _isAccessibilityEnabled;
 
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      isRunning ? Icons.visibility : Icons.visibility_off,
-                      color: isRunning ? Colors.green : Colors.grey,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      isRunning
-                          ? 'Screen Control is active'
-                          : 'Screen Control is disabled',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: isRunning ? Colors.green : Colors.grey,
-                      ),
-                    ),
-                  ],
+                Icon(
+                  isRunning ? Icons.visibility : Icons.visibility_off,
+                  color: isRunning ? Colors.green : Colors.grey,
                 ),
-                const SizedBox(height: 12),
-                if (!isRunning) ...[
-                  const Text(
-                    'Tap below to open Accessibility Settings, then find "PrivateAgent Screen Control" and enable it.',
-                    style: TextStyle(fontSize: 13),
+                const SizedBox(width: 8),
+                Text(
+                  isRunning
+                      ? 'Screen Control is active'
+                      : 'Screen Control is disabled',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: isRunning ? Colors.green : Colors.grey,
                   ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      await widget.screenAutomationService
-                          .openAccessibilitySettings();
-                    },
-                    icon: const Icon(Icons.settings),
-                    label: const Text('Open Accessibility Settings'),
-                  ),
-                ] else ...[
-                  Text(
-                    'Can read screen, tap, scroll, and type in other apps',
-                    style: TextStyle(color: Colors.green[700], fontSize: 13),
-                  ),
-                ],
+                ),
               ],
             ),
-          ),
-        );
-      },
+            const SizedBox(height: 12),
+            if (!isRunning) ...[
+              const Text(
+                'Tap below to open Accessibility Settings, then find "PrivateAgent Screen Control" and enable it.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await widget.screenAutomationService
+                      .openAccessibilitySettings();
+                },
+                icon: const Icon(Icons.settings),
+                label: const Text('Open Accessibility Settings'),
+              ),
+            ] else ...[
+              Text(
+                'Can read screen, tap, scroll, and type in other apps',
+                style: TextStyle(color: Colors.green[700], fontSize: 13),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
