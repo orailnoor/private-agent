@@ -1,133 +1,420 @@
 # PrivateAgent
 
-PrivateAgent is an open-source Android automation agent built with Flutter. It utilizes the DeepSeek API and native Android Accessibility Services to interpret screen layouts and execute multi-step tasks across any installed application via natural language commands.
+**PrivateAgent** is an open-source, privacy-first autonomous Android automation agent built with Flutter and native Android Kotlin. It connects any OpenAI-compatible LLM (DeepSeek, NVIDIA NIM free tier, Groq, Ollama, LM Studio, OpenRouter, or local servers) with Android's Accessibility framework, background services, and native event listeners so your phone can perceive screen layouts, execute multi-step workflows, remember persona-specific context, and react to schedules or live device events 24/7 — locally or remotely via Telegram.
 
-## Architecture
+---
 
-The system operates on a continuous feedback loop:
-1. The user issues a command (via voice, text, or Telegram remote access).
-2. The agent captures the current screen hierarchy, calculating the exact spatial coordinates of all interactive elements.
-3. The layout data is transmitted to the AI provider alongside the current task context and the result of the previous action.
-4. The AI determines the next optimal action (e.g., clicking specific coordinates, inputting text, scrolling).
-5. The native Android layer executes the action.
-6. The loop repeats until the task is marked as complete.
+## Table of Contents
 
-## Capabilities
+- [Architecture & Persistent Headless Runtime](#architecture--persistent-headless-runtime)
+- [Core Capabilities](#core-capabilities)
+- [Feature Deep-Dives & Examples](#feature-deep-dives--examples)
+  - [1. Unified Auto-Select Persona Routing](#1-unified-auto-select-persona-routing)
+  - [2. 3-Tier Persona Memory & Guardrails](#2-3-tier-persona-memory--guardrails)
+  - [3. Custom Skills, Composable Recipes, Teach Mode & AI Composer](#3-custom-skills-composable-recipes-teach-mode--ai-composer)
+  - [4. Evaluation Workbench (Diff, Dry-Run & Live Sandbox)](#4-evaluation-workbench-diff-dry-run--live-sandbox)
+  - [5. Autonomous Routines & Scalable Multi-Trigger System](#5-autonomous-routines--scalable-multi-trigger-system)
+  - [6. Unified FIFO Queue & Multi-Surface Emergency Stop](#6-unified-fifo-queue--multi-surface-emergency-stop)
+  - [7. Telegram Remote Ecosystem & Media Sharing](#7-telegram-remote-ecosystem--media-sharing)
+  - [8. Unified Transfer Hub (Import / Export Bundles)](#8-unified-transfer-hub-import--export-bundles)
+- [Installation & Release Channels](#installation--release-channels)
+- [Setup Instructions (Including 100% Free Tier)](#setup-instructions-including-100-free-tier)
+- [Knowledge Base & Technical Documentation](#knowledge-base--technical-documentation)
+- [Testing](#testing)
+- [License](#license)
 
-- **Screen Reading:** Parses the Android UI tree to map clickable, scrollable, and editable elements.
-- **Coordinate-Based Interaction:** Simulates physical screen taps based on coordinate geometry, mitigating issues with missing text labels or inaccessible icons.
-- **Custom Skills & Macro Recipes:** Create deterministic multi-step recipes with parameter placeholders (e.g., `Type "{message}" to {recipient}`) to complete device routines in fewer LLM steps with zero token waste.
-- **Agent Personas:** Scope skills to specialized personas (e.g., *Personal Assistant*, *Device Operator*, *Media Specialist*) with tailored system prompts to eliminate ambiguity.
-- **Teach Mode (by Demonstration):** Interactively record on-screen taps, scrolls, and keystrokes directly on your device to create custom skills automatically.
-- **Confirmation Checkpoints:** Enforce security on sensitive steps (payments, data changes, outgoing messages) requiring explicit user confirmation before proceeding.
-- **Autonomous Routines & Background Scheduler:** Schedule periodic, unattended multi-step AI loops (e.g. checking WhatsApp messages and auto-replying based on persona tone) with strict safety bounds, anti-loop deduplication ledger, and native Android `AlarmManager` wakeups.
-- **Remote Access & 24/7 Background Listener:** Integrates with the Telegram Bot API via a persistent background listener service, allowing users to issue commands, run routines, approve checkpoints, and monitor task execution progress remotely even when the device is locked.
-- **Voice Control:** Native speech-to-text integration for hands-free operation.
+---
 
-## Custom Skills, Personas & Teach Mode
+## Architecture & Persistent Headless Runtime
 
-PrivateAgent includes modular automation tools designed to make device control faster, cheaper, and safer:
+PrivateAgent operates on a **Perception → Cognition → Action** feedback loop powered by a single persistent cached `FlutterEngine` (`AgentEngineManager`):
 
-### 1. Custom Skills & Workflow Recipes
-- Combine structured native actions (`tap`, `input_text`, `launch_app`, `wait`) with natural language triggers.
-- Support dynamic variables and parameter extraction (e.g., `{contact}`, `{query}`).
-- Provide fast, deterministic execution when standard operational procedures (SOPs) are already known.
+1. **Command or Trigger Arrives:** Issued via in-app Chat/Agent mode, voice dictation (`speech_to_text`), Telegram Bot polling, exact `AlarmManager` schedule, or a native Android event listener (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`).
+2. **Routing & Queue Serialization:** `PersonaRouterService` resolves the right `AgentPersona` and ecosystem intent (`routine`, `skill_or_task`, `direct_action`, `media_share`, or `chat`). UI-control tasks enter `TaskQueueService` (a global FIFO queue with `500–2500ms` randomized startup jitter) so concurrent triggers never fight over the screen.
+3. **Fast Replay or Scoped Skill Matching:** `SkillMemoryService` checks `skills_memory.jsonl` for reliable Jaccard-matched UI macros (zero token cost). Otherwise, `SkillRouterService` routes against the resolved persona's scoped `CustomSkill` recipes and extracts parameters.
+4. **Dynamic Perception & Memory Injection:** `AgentAccessibilityService` traverses `AccessibilityWindowInfo` / `AccessibilityNodeInfo` hierarchies (filtering out PrivateAgent's own Stop pill and invisible nodes), computes exact bounding-box center coordinates, and compresses the UI dump. `PersonaMemoryService` injects relevant facts, contact profiles, and recent episodes matching both the task and live screen content.
+5. **Resilient LLM Reasoning & Recovery:** `AiService` calls your configured LLM endpoint, strips reasoning `<think>` tags, repairs malformed or truncated JSON using string-aware bracket/escape recovery, and executes the next action (`click_text`, `click_at`, `type_text`, `press_enter`, `scroll`, `swipe`, `open_app`, `lock_screen`, etc.) with `RecoveryEngine` fallbacks and optional Shizuku ADB commands.
+6. **Persistent 24/7 Headless Execution:** `MacroForegroundService` (`specialUse|dataSync`) keeps a native Kotlin Telegram poller and `AgentEngineManager` alive even when `MainActivity` is closed or the screen is locked—automatically handling wakeups, keyguard dismissal, cross-app `FLAG_KEEP_SCREEN_ON` overlays, and clean post-task re-locking.
 
-### 2. Scoped Agent Personas
-- Create and switch between specialized personas from the Home Screen chips or the **Personas & Skills** hub.
-- Configure custom persona descriptions, prompt modifiers, and linked skills.
-- Scoping prevents cross-domain skill confusion by exposing only relevant skills to the active agent.
+---
 
-### 3. Teach by Demonstration (Teach Mode)
-- Tap the **Teach Skill** button to begin an interactive demonstration session.
-- Perform the desired actions on your screen; PrivateAgent captures native accessibility events (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`) and translates them into an editable recipe draft.
+## Core Capabilities
 
-### 4. Selective Confirmation Checkpoints
-- Flag critical or irreversible actions with `requiresConfirmation: true`.
-- The automation engine pauses before executing sensitive actions and prompts for explicit user approval.
+- **Screen Reading & Coordinate Geometry:** Inspects Android UI trees and performs text-based clicks or `GestureDescription` coordinate taps when labels are missing.
+- **Unified Auto-Select Persona Routing:** Automatically selects the best persona across App Chat, Telegram, and Overlay (`Auto` mode by default), with instant `@PersonaName` / `/persona` overrides and manual chip pinning.
+- **3-Tier Stateful Persona Memory:** Per-persona Core Facts, Contact/Entity Profiles, and Episodic Execution Logs retrieved dynamically against live screen content and consolidated via periodic LLM condensation.
+- **Custom Skills & Composable Sub-Skills:** Build deterministic SOP recipes with dynamic `{placeholders}`, selective `requires_confirmation` safety gates, and nested `use_skill` composition.
+- **AI Skill & Persona Composer:** Generate new skills/personas or enhance existing ones from plain English, with duplicate warnings, isolated draft staging, and 1-step rollback.
+- **Evaluation Workbench:** Inspect field/step diffs, run parameter extraction dry-runs, and execute live on-device sandbox tests without polluting live memory or settings.
+- **Teach Mode (by Demonstration):** Capture real taps and scrolls via Android Accessibility events (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`) into editable skill drafts.
+- **Autonomous Routines & Scalable Multi-Trigger Engine:** Combine time schedules (`time_interval`, `time_daily`) with event triggers (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`), `{{trigger.*}}` prompt templates, cooldowns, active hours, active-user gating, and FNV-1a anti-looping deduplication.
+- **Unified FIFO Task Queue & Native Floating Stop Pill:** Serializes all screen automation tasks and renders an edge-docked draggable **`⏹ Stop`** pill (`+N` queued badge) over any app with no extra overlay permission required.
+- **24/7 Telegram Ecosystem & Media Sharing:** Native background polling with inline-keyboard confirmations, full slash command suite (`/personas`, `/skills`, `/routines`, `/queue`, `/stop`, `/screenshot`), 4096-char chunking, extracted `final_response` summaries, and `MediaStore` photo/video/document sharing.
+- **Unified Transfer Hub (`privateagent_bundle_v1`):** Selectively export/import Personas, Skills, Routines, and Persona Memories with automatic dependency resolution, conflict diffing, and `Skip` / `Clone` / `Overwrite` (`Replace` or `Merge` memory) strategies.
+- **Dual-Channel Signed Builds:** Side-by-side `PrivateAgent` (`stable`) and `PrivateAgent Beta` (`beta`) installs with persistent keystore signing for seamless in-place updates.
 
-### 5. Dual-Mode Visual Studio & JSON Editor
-- **Interactive Visual Composer:** Effortlessly assemble multi-step automation recipes with visual action cards (App Launcher, UI Element Tap, Coordinate Tap, Text Input, Wait/Delay, Scroll Direction, Key Press) and dynamic parameter variable chips.
-- **Bi-directional JSON Synchronization:** Switch tabs in real-time between visual forms and formatted JSON code. Power users can inspect, edit, or paste complete recipes and agent personas directly.
-- **In-Settings Management & Backup:** Select active personas, launch creation studios, and perform full JSON catalog backups/imports directly from the Settings screen.
+---
 
-### 6. Autonomous Routines & Background Scheduler (Controlled AI Loops)
-- **Periodic Automation Loops:** Schedule autonomous multi-step goals (e.g., checking WhatsApp for unread messages, reading context, and drafting/sending auto-replies).
-- **Dual-Stage Success Evaluator:** Actions iterate until a dedicated LLM evaluation auditor verifies that the screen state fulfills the routine's explicit `successCriteria`.
-- **Anti-Looping Run Ledger:** Employs deterministic FNV-1a hashing and local ledger tracking to prevent duplicate auto-replies across periodic cycles.
-- **Active-User Touch Gating:** Automatically detects if the user is actively using the device and defers routine execution by 5 minutes rather than stealing focus.
-- **Unattended Lock Lifecycle:** Wakes locked screens, executes pre-execution unlock skills, and automatically re-locks the device upon completion if it was locked initially.
-- **Persistent Background Listener & Android Alarms:** Runs a persistent low-power `START_STICKY` Foreground Service and `AlarmManager.setExactAndAllowWhileIdle()` so Telegram commands and scheduled routines trigger reliably 24/7 without being suspended by Android Doze. Auto-restarts on device reboot via `BootReceiver` and supports one-tap Battery Optimization exemption in Settings.
-- **Supervised vs Autonomous Modes:** Choose between full auto-reply or supervised approval checkpoints requiring explicit confirmation before outgoing messages are sent.
-- **Telegram Routine Activity Notifications:** Automatically dispatches alerts to your Telegram chat when scheduled routines are triggered, postponed, or finished with execution outcomes.
-- **Rich Intent & Reasoning Execution History:** Tapping any task in History displays interactive timeline cards with the LLM's intent, reasoning, action parameters, and evaluator verdicts, plus a 1-tap "Copy Trace" export for prompt tweaking.
-- **Direct Storage Import & Export:** Export and import skills, personas, and routines directly as `.json` files to/from device storage, SD card, or Downloads using native Android SAF and MediaStore APIs.
+## Feature Deep-Dives & Examples
 
-## Installation
+### 1. Unified Auto-Select Persona Routing
 
-Download the latest APK directly from the [Releases Page](https://github.com/nozelrosario/private-ai-agent/releases).
+By default, PrivateAgent operates in **Auto** mode across Home Chat, Floating Overlay, and Telegram (`PersonaService.isAutoPersonaMode = true`):
 
-Choose `app-universal-release.apk` when it is available. It supports ARM64,
-32-bit ARM, and x86_64 devices in one package. If a release only provides split
-APKs, most modern Android phones—including Snapdragon devices—must use
-`app-arm64-v8a-release.apk`.
+- **Fast-path greetings:** Short conversational messages (`"hi"`, `"thanks"`, `"ok"`) route directly to your default fallback persona (`General Assistant`) with zero extra routing LLM call.
+- **Ecosystem determination:** Actionable requests are evaluated by `PersonaRouterService` against all live personas (descriptions + scoped skills) and `AutonomousRoutine`s, classifying the intent as `routine`, `skill_or_task`, `direct_action`, `media_share`, or `chat`.
+- **Per-request scoping:** The chosen `AgentPersona` is passed cleanly as `overridePersona` through `ActionHandler` → `TaskExecutor` → `SkillRouterService` and `PersonaMemoryService`, ensuring only that persona's system prompt, temperature override, scoped skills, and memory apply—without mutating your global pinned selection.
 
-PrivateAgent supports Android 8.0 (API 26) and newer. Current release builds are
-also checked for Android 15/16's 16 KB native-library alignment requirement.
+**Ways to control persona selection:**
+- **Auto-Select (Default):** Tap the **Auto** chip in the Home Screen persona bar or send `/persona auto` in Telegram.
+- **Pin a Persona:** Tap any persona chip on the Home Screen, pick it in Settings, or send `/persona Messaging Agent` / tap its button under `/personas`.
+- **One-Shot Inline Override (skips confirmation):**
+  - `@Messaging Agent send WhatsApp to Alice saying I'm running 10 minutes late`
+  - `Use Device Operator to turn off Wi-Fi`
+  - `/persona Media & Entertainment play lo-fi beats on YouTube`
 
-> **Updating an existing install:** Keep using the same APK variant (`universal` or
-> `arm64-v8a`) when upgrading to avoid `versionCode` conflicts. If upgrading from a
-> legacy build published before persistent release signing was introduced, uninstall
-> the old build once first; all future releases will update in-place.
+---
 
-## Knowledge Base & Documentation
+### 2. 3-Tier Persona Memory & Guardrails
 
-For comprehensive technical documentation, architectural diagrams, file breakdown, and release setup guides:
-- [Master Technical Knowledge Base](file:///sdcard/Projects/nozelrosario/private-ai-agent/KNOWLEDGE_BASE.md)
-- [Architecture & Workflow Diagrams](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/ARCHITECTURE_DIAGRAMS.md)
-- [CI/CD & APK Release Guide](file:///sdcard/Projects/nozelrosario/private-ai-agent/docs/CI_CD_RELEASE_GUIDE.md)
+Personas are stateful across **App Chat**, **Task Execution**, **Autonomous Routines**, **Overlay**, and **Telegram** (`PersonaMemoryService`), stored atomically per persona in `persona_memories/<personaId>.json`:
 
-## Setup Instructions (How to use for FREE)
+| Tier | Model | What It Stores | Example |
+| :--- | :--- | :--- | :--- |
+| **Tier 1: Core Facts** | `PersonaCoreFact` | Durable rules, preferences, facts, and patterns (`rule \| preference \| fact \| pattern`), importance `1–5`, and `isPinned` protection. | *"Always quote prices in USD and keep client replies under 2 sentences."* (`isPinned: true`) |
+| **Tier 2: Contact / Entity Profiles** | `PersonaEntityProfile` | Normalized contact/entity name, aliases, channel (`whatsapp \| telegram \| email \| sms \| general`), preferences, relationship summary, and interaction count. | **Alice** (`whatsapp`): *"Prefers concise bullet updates; confirmed Friday 3 PM call."* |
+| **Tier 3: Episodic Log** | `PersonaEpisode` | Timestamped run summaries (`routine \| task \| chat \| telegram`), involved entities, reply snippet, outcome, and `isCondensed` state. | `[routine] Replied to Alice's WhatsApp message regarding Friday schedule.` |
 
-This app requires an AI brain to operate. You can use it **100% for free** by using OpenRouter's free models.
+#### How Memory Works at Runtime
+1. **Zero-LLM Screen-Aware Retrieval:** On every chat turn and every step of `TaskExecutor`, `buildPromptContext()` scores facts, contact profiles, and episodes against both your prompt **and** the live `screenContent` dump. If `"Alice"` appears on screen in your WhatsApp chat list, Alice's profile is injected immediately mid-run—within the persona's `maxPromptChars` budget (default `2400`).
+2. **Selective Non-Blocking Reflection:** After a task, routine, or chat turn completes, `recordExecution()` runs asynchronously without delaying your reply. Trivial greetings and no-op routine checks (e.g., *"no unread messages"*) are skipped automatically.
+3. **Periodic Condensation & Pin Protection:** When uncondensed episodes reach `condenseThreshold` (default `15`), `condenseMemory()` merges older episodes into deduplicated Tier 1 facts and Tier 2 profiles. Items marked `isPinned: true` are never overwritten or auto-pruned. If offline, a deterministic fallback enforces hard caps (`maxCoreFacts: 25`, `maxEntityProfiles: 60`, `maxEpisodes: 30`).
+4. **3-Tab Memory Inspector (`PersonaMemoryScreen`):** Open **Memory** from any Persona card or inside `PersonaEditorScreen` to search, manually add/edit/pin facts & contact profiles, inspect episodic history, run **Condense Now**, or **Clear Memory**.
 
-1. Install the APK on your Android device (API 30+ recommended).
-2. Go to [OpenRouter.ai](https://openrouter.ai/) and create a free account.
-3. Generate a free API Key.
-4. Launch PrivateAgent and go to the **Settings** screen.
-5. Tap the **"OpenRouter"** quick-select chip under Base URL.
-6. Paste your API Key.
-7. Type `openai/gpt-oss-120b:free` (or any other free model) into the Model field.
-8. Enable the **"PrivateAgent Screen Control"** service in your Android Accessibility Settings.
+> **Sandbox Safety:** Dry-runs and Live Tests inside `EvaluationWorkbenchScreen` read persona memory for realistic testing, while writes and reflections are strictly disabled so evaluations never pollute live memory.
 
-### “Restricted setting” when enabling Screen Control
+---
 
-Android may block accessibility access for apps installed from an APK. This is
-an operating-system safety restriction:
+### 3. Custom Skills, Composable Recipes, Teach Mode & AI Composer
 
-1. Open **Settings → Apps → PrivateAgent**.
-2. Open the three-dot menu in the top-right corner.
-3. Tap **Allow restricted settings** and confirm.
-4. Return to PrivateAgent and open **Accessibility Settings** again.
-5. Enable **PrivateAgent Screen Control**.
+Custom Skills combine structured step hints (`SkillActionTypes`) with `{parameter}` placeholders so the agent executes known workflows reliably with fewer LLM steps.
 
-PrivateAgent now shows these instructions and provides shortcuts to both App
-Info and Accessibility Settings during onboarding.
+#### Supported Canonical Action Types (`SkillActionTypes`)
+`open_app` · `click_text` · `click_at` · `type_text` · `press_enter` · `scroll` · `swipe` · `press_back` · `press_home` · `wait` · `use_skill` (composable sub-skill) · `custom`
 
-## Telegram Integration
+#### Example: Composable Skill JSON with Confirmation Gate
+```json
+{
+  "id": "client_followup_whatsapp",
+  "name": "Send Client Quote on WhatsApp",
+  "description": "Looks up or opens WhatsApp and sends a confirmed quote message to a client.",
+  "icon": "chat",
+  "category": "Messaging",
+  "trigger_keywords": ["send quote", "whatsapp quote", "message client"],
+  "parameters": [
+    {
+      "name": "recipient",
+      "description": "Client name in WhatsApp",
+      "type": "string",
+      "is_required": true
+    },
+    {
+      "name": "quote_summary",
+      "description": "Price and delivery summary to send",
+      "type": "string",
+      "is_required": true
+    }
+  ],
+  "steps": [
+    {
+      "step_number": 1,
+      "instruction": "Reuse Send WhatsApp Message to message {recipient}.",
+      "action_type_hint": "use_skill",
+      "referenced_skill_id": "whatsapp_send",
+      "parameter_mappings": {
+        "recipient": "{recipient}",
+        "message": "Hi {recipient}, here is your quote: {quote_summary}"
+      },
+      "requires_confirmation": true,
+      "confirmation_message": "Send quote to {recipient} on WhatsApp?"
+    }
+  ]
+}
+```
 
-To enable remote access:
-1. Acquire a bot token from BotFather on Telegram.
-2. Input the token in the PrivateAgent Settings screen and enable the integration toggle.
-3. The application will maintain a persistent background listener service connected to the Telegram API to receive commands even when the device is locked.
-4. (Optional but recommended) In **Settings > 24/7 Background Service & Power**, tap **Exempt** to grant Battery Optimization exemption, ensuring Android Doze does not throttle network or Dart timers while sleeping.
+#### Creating & Enhancing Skills/Personas with AI (`AiComposerSheet`)
+From the **Personas & Skills Hub** (or inside `SkillEditorScreen` / `PersonaEditorScreen`):
+- **Create with AI:** Describe what you want in plain English (e.g., *"Create a skill that opens Uber, enters my destination, and asks me to confirm before requesting a ride"*). `LlmComposerService` checks your existing catalog to emit `duplicate_warnings` or automatically reuse existing skills via `use_skill`.
+- **Enhance with AI:** Audits an existing skill or persona (optionally including recent failure traces from `TaskHistoryLogger`) and saves an isolated **AI Draft** (`draft_of_skill_id` / `draft_of_persona_id`) without touching your live version.
+- **Iterative Refinement & 1-Step Rollback:** Refine drafts conversationally inside the composer sheet, promote in-place (saving `previous_version_snapshot` for 1-click rollback) or promote as a brand-new item.
 
-### Supported Remote Commands:
-- Natural language instructions (e.g., `"Open Spotify and play my playlist"`, `"Send SMS to John saying I'm on my way"`).
-- `/macros` or `/routines`: List all configured autonomous routines, schedules, and last execution statuses.
-- `/run <name>`: Force run an autonomous routine immediately.
-- `/stop`: Emergency stop for any running routine or task.
-- Interactive Checkpoints: Reply `YES` to approve or `NO` to reject outgoing messages when routines run in Supervised mode.
+#### Teach Mode (by Demonstration)
+Tap **Teach Skill** in the Skills editor/hub to record live Android accessibility events (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`) as you perform an action once on screen, then edit or parameterize the generated steps.
+
+---
+
+### 4. Evaluation Workbench (Diff, Dry-Run & Live Sandbox)
+
+Before promoting an AI draft or edited candidate, open **Evaluate** (`EvaluationWorkbenchScreen`) with 3 tabs:
+1. **Diff & Audit:** Side-by-side field diffs, parameter/skill additions/removals, step-level recipe changes, confirmation gate delta highlights, and the AI enhancement rationale.
+2. **Dry-Run:** Simulates `SkillRouterService` matching, parameter extraction, composable sub-skill expansion warnings (e.g., missing sub-skills or cyclic references), or `Persona` routing + prompt preview against test prompts without touching the screen.
+3. **Live Test:** Runs `TaskExecutor.executeTask` on-device in isolated `sandboxSkill` / `sandboxPersona` mode—bypassing `SkillMemoryService` writes and keeping `PersonaMemoryService` strictly read-only. From the workbench bar you can **Promote Draft**, **Save as New**, or **Discard**.
+
+---
+
+### 5. Autonomous Routines & Scalable Multi-Trigger System
+
+An `AutonomousRoutine` pairs a `goalPrompt` and explicit LLM-evaluated `successCriteria` with **one or more `RoutineTrigger`s** (evaluated with **OR** semantics) and strict execution guardrails.
+
+#### Built-in Trigger Types (`TriggerRegistry`)
+
+| Trigger Type (`type`) | Category | Config Fields | Required / Optional Android Permissions | Available `{{trigger.*}}` Keys |
+| :--- | :--- | :--- | :--- | :--- |
+| `time_interval` | Schedule | `interval_minutes` (`10–240`) | Exact Alarm (`SCHEDULE_EXACT_ALARM`) | `scheduled_at` |
+| `time_daily` | Schedule | `daily_hour` (`0–23`), `daily_minute` (`0–59`) | Exact Alarm (`SCHEDULE_EXACT_ALARM`) | `scheduled_at` |
+| `new_notification` | Notification | `package_names`, `title_filter`, `text_filter`, `use_regex`, `ignore_ongoing`, `ignore_group_summary` | Notification Access (`AgentNotificationListenerService`) | `package`, `app_name`, `title`, `text`, `big_text`, `sub_text`, `channel_id` |
+| `incoming_call` | Communication | `call_event` (`missed_call` \| `ringing`), `caller_filter`, `use_regex` | Required: `READ_PHONE_STATE`<br>Optional: `READ_CALL_LOG`, `READ_CONTACTS` | `call_event`, `phone_number`, `contact_name` |
+| `new_sms` | Communication | `sender_filter`, `body_filter`, `use_regex` | Required: `RECEIVE_SMS`<br>Optional: `READ_CONTACTS` | `sender`, `contact_name`, `body` |
+| `boot_completed` | System | `delay_seconds` (`0–300`, default `30`) | None (`BOOT_COMPLETED` / `QUICKBOOT_POWERON`; ignores app upgrades) | `boot_action`, `delay_seconds` |
+
+Every trigger also supports:
+- **`active_hour_start` / `active_hour_end`** (including overnight windows like `22:00–07:00`)
+- **`cooldown_seconds`** (suppresses duplicate bursts)
+- **`queue_policy`**: `skipIfQueuedOrRunning` | `allowStack` (FIFO) | `replacePending`
+- **Routine `active_user_policy`** (when `isUserInteracting(30s)` is true): `postpone5m` (retains the trigger payload across the 5-minute alarm reschedule), `skip`, or `runImmediately`.
+
+#### Example 1: Event-Driven WhatsApp Responder with Periodic Fallback (Multi-Trigger + `{{trigger.*}}`)
+```json
+{
+  "id": "wa_smart_responder",
+  "name": "WhatsApp Notification + Hourly Sweep",
+  "description": "Reacts instantly to WhatsApp notifications and runs an hourly safety check.",
+  "persona_id": "messaging_specialist",
+  "goal_prompt": "A WhatsApp message arrived from \"{{trigger.title}}\" saying \"{{trigger.text}}\". Open WhatsApp, inspect the conversation context, and reply politely if a response is needed. Return to chat list when done.",
+  "success_criteria": "Relevant unread messages evaluated and handled, and WhatsApp returned to main chat list.",
+  "execution_mode": "autonomous",
+  "active_user_policy": "postpone5m",
+  "triggers": [
+    {
+      "id": "trig_wa_notif",
+      "type": "new_notification",
+      "is_enabled": true,
+      "cooldown_seconds": 30,
+      "queue_policy": "skipIfQueuedOrRunning",
+      "config": {
+        "package_names": ["com.whatsapp"],
+        "title_filter": "",
+        "text_filter": "",
+        "use_regex": false,
+        "ignore_ongoing": true,
+        "ignore_group_summary": true
+      }
+    },
+    {
+      "id": "trig_wa_sweep",
+      "type": "time_interval",
+      "is_enabled": true,
+      "active_hour_start": 9,
+      "active_hour_end": 21,
+      "cooldown_seconds": 0,
+      "queue_policy": "allowStack",
+      "config": {
+        "interval_minutes": 60
+      }
+    }
+  ],
+  "guardrails": {
+    "max_steps_per_run": 12,
+    "max_duration_seconds": 180,
+    "pause_on_consecutive_failures": 3
+  },
+  "is_enabled": true
+}
+```
+
+#### Example 2: Missed Call Follow-up SMS (Supervised Mode)
+```json
+{
+  "id": "missed_call_followup",
+  "name": "Missed Call Polite Follow-up",
+  "description": "Drafts an SMS follow-up after an unanswered incoming call and asks for approval.",
+  "persona_id": "messaging_specialist",
+  "goal_prompt": "I missed a call from {{trigger.contact_name}} ({{trigger.phone_number}}). Open Messages and send a short polite text asking how I can help.",
+  "success_criteria": "Follow-up SMS drafted and sent to the missed caller.",
+  "execution_mode": "supervised",
+  "active_user_policy": "postpone5m",
+  "triggers": [
+    {
+      "id": "trig_missed_call",
+      "type": "incoming_call",
+      "is_enabled": true,
+      "cooldown_seconds": 30,
+      "queue_policy": "skipIfQueuedOrRunning",
+      "config": {
+        "call_event": "missed_call",
+        "caller_filter": "",
+        "use_regex": false
+      }
+    }
+  ]
+}
+```
+
+#### Studio Features in `RoutineEditorScreen`
+- **Quick Starter Templates:** One-tap presets for *WhatsApp Auto-Responder*, *WhatsApp Notification Auto-Responder*, *Missed Call Follow-up*, *Incoming SMS Assistant*, and *Post-Boot Startup Routine*.
+- **Installed-App Multi-Picker & Inline Lazy Permission Chips:** Only prompts for specialized permissions (`Notification Access`, `Receive SMS`, `Phone State`, `Call Log`, `Contacts`, `Exact Alarms`) when you actually add a trigger that uses them.
+- **Dry-Run Trigger Simulator (`Test Trigger`):** Craft synthetic notification, SMS, call, boot, or timer payloads (and toggle `User Active` simulation) to preview trigger matching, cooldown/window checks, `{{trigger.*}}` template rendering, and the exact `TRIGGER EVENT` block injected into the LLM prompt.
+- **Anti-Looping Run Ledger (`RoutineLedgerService`):** Uses deterministic FNV-1a snippet hashing (`routine_ledger.json`, 24-hour window, capped at 500 entries) so periodic sweeps never reply twice to the same message.
+
+---
+
+### 6. Unified FIFO Queue & Multi-Surface Emergency Stop
+
+All UI automation requests—from **Home Chat**, **Telegram**, **Floating Overlay**, **Scheduled Alarms**, **Manual Runs**, and **External Event Triggers**—flow through `TaskQueueService` (`maxQueueSize = 25`):
+
+- **Serialized Execution & Startup Jitter:** Each queued task waits a cancellable `500–2500ms` random startup delay (and `MacroAlarmScheduler` adds `0–3000ms` alarm jitter) so simultaneous triggers never race for screen focus or lockscreen state.
+- **Native Floating Stop Pill (`AgentAccessibilityService`):** Whenever a task or routine is active, Android renders a draggable, edge-docked **`⏹ Stop`** handle (`TYPE_ACCESSIBILITY_OVERLAY`) over any third-party app—requiring **no extra `SYSTEM_ALERT_WINDOW` permission**. Shows a `+N` badge when tasks are waiting, and is automatically excluded from `dumpScreen()` and `getCurrentPackage()` so the AI never sees or taps it.
+- **Two Stop Scopes:**
+  - **Stop Current Task (Advance Queue):** Tap the floating **`⏹ Stop`** pill, tap Notification **Emergency Stop**, tap **Stop** in Home Screen, or send `/stop`, `"stop"`, `"stop task"`, `"cancel task"`, or `"abort"` via Telegram. Aborts delays, HTTP/AI races, and pre-queue confirmation prompts immediately, then starts the next queued task.
+  - **Stop All & Clear Queue:** Send `/stop all`, `"stop all"`, or `"clear queue"` in Telegram, or tap **Clear All** in the **Queue** tab (`TaskHistoryScreen`).
+- **Execution Queue & Rich History (`TaskHistoryScreen`):** View the active task, queued task sources (`Telegram`, `Scheduled Routine`, `Manual Routine`, `App Chat`, `Overlay`, `External Trigger`), per-item cancellation, and detailed step-by-step execution traces with LLM reasoning, action params, evaluator verdicts, and 1-tap **Copy Trace**.
+
+---
+
+### 7. Telegram Remote Ecosystem & Media Sharing
+
+`MacroForegroundService` runs a 24/7 native Kotlin long-poller (`getUpdates` with `allowed_updates: ["message", "callback_query"]`) paired with `AgentEngineManager` so Telegram works even when the app UI is closed or the phone is locked.
+
+#### Interactive Flows
+- **Inline Keyboard Persona Confirmation:** When `Auto` mode selects a persona for a non-trivial task, PrivateAgent sends inline buttons (`✅ Use <Persona>`, `🔄 <Other Personas>`, `❌ Cancel`, plus text reply fallback). Defaults to a safe 2-minute cancel timeout—or enable **Auto-Proceed After Persona Timeout** in Settings.
+- **Remote Skill Checkpoints:** Steps with `requires_confirmation: true` or routines in `supervised` mode pause and send `✅ Approve` / `❌ Reject` inline buttons (with `YES` / `NO` text fallback).
+- **Rich Output & Media Uploads:** Long answers auto-chunk across Telegram's 4096-character limit on paragraph/line boundaries; `TaskExecutor` returns full extracted answers via `final_response`; and `take_screenshot` / `send_media` upload live Accessibility screenshots or Android `MediaStore` photos, videos, and documents (validating Telegram's 50 MB Bot API upload cap).
+- **Isolated Conversation History:** Telegram maintains its own `_telegramConversationHistory` separate from Home Chat while still reading and learning into `PersonaMemoryService` (`source: 'telegram'`).
+
+#### Telegram Command Reference
+
+| Command / Message | Behavior |
+| :--- | :--- |
+| Any natural-language request | Auto-selects best persona (with inline confirmation), or matches a routine/skill/direct action/media share. |
+| `@PersonaName <task>` | Runs `<task>` immediately using `<PersonaName>` without confirmation prompt. |
+| `/help` or `/start` | Displays command summary and smart routing examples. |
+| `/personas` | Lists all personas, current mode (`Auto-Select` or `Pinned`), and inline buttons to switch/pin. |
+| `/persona <name\|auto> [task]` | Pins a persona, restores `auto`, or runs a one-shot task (`/persona Device Operator turn off Wi-Fi`). |
+| `/skills` | Lists all enabled Custom Skills with categories and `{parameter}` signatures. |
+| `/routines` or `/macros` | Lists Autonomous Routines with trigger summaries and inline `▶ Run` / `⏸ Disable` buttons. |
+| `/run <name>` or `/macro <name>` | Runs or queues a routine immediately. |
+| `/queue` | Shows currently running and queued tasks with inline `⏹ Stop Current` and `🗑 Clear All` buttons. |
+| `/stop` (or `"stop"`, `"cancel task"`, `"abort"`) | Cancels the current task/prompt and advances the queue. |
+| `/stop all` (or `"stop all"`, `"clear queue"`) | Cancels the active task and flushes all pending queued tasks. |
+| `/screenshot` | Captures the current screen via Accessibility (Android 11+) and sends it as a photo. |
+| `/history` | Displays recent task and routine execution outcomes. |
+| `/status` | Reports Accessibility Service, Background Listener, Shizuku ADB, Persona Mode, and Queue status. |
+
+**Example media requests over Telegram:**
+- `"Take a screenshot and send it to me"` (`take_screenshot`)
+- `"Send me the latest photo from my phone"` (`send_media` with `media_type: "photo"`)
+- `"Send the invoice PDF document from Downloads"` (`send_media` with `media_type: "document", query: "invoice"`)
+
+---
+
+### 8. Unified Transfer Hub (Import / Export Bundles)
+
+Open **Import / Export Hub** (`TransferHubScreen`) from Settings or the Personas & Skills Hub to replicate setups across devices or share templates safely using the `privateagent_bundle_v1` JSON schema:
+
+- **Smart Dependency Resolution:** Selecting a Routine automatically offers to include its linked `AgentPersona`, `unlockSkillId`, `assignedSkillIds`, and recursive composable `use_skill` sub-skills (with cycle protection).
+- **Optional Persona Memory Toggle:** **Include Persona Memory** defaults to `ON` for full cross-device state replication, or toggle `OFF` to share clean persona definitions without private contact history.
+- **Interactive Import Review:** Previews conflicts with field-by-field diffs and lets you choose per-item or bulk actions:
+  - **Overwrite:** Updates existing items; choose whether imported persona memory **Replaces** local memory (default) or **Merges** with local facts/contacts/episodes.
+  - **Clone:** Imports under a new generated ID and remaps any bundled persona memory cleanly to the cloned persona ID.
+  - **Skip:** Keeps your local item untouched.
+- **Native Storage I/O:** Export via Android Share Sheet or directly to public `Downloads/` via `MediaStore`, and import by pasting JSON or picking `.json` files via Android SAF (`pickJsonFile`).
+
+---
+
+## Installation & Release Channels
+
+Download pre-built APKs from the [Releases Page](https://github.com/nozelrosario/private-ai-agent/releases).
+
+### Release Channels (Side-by-Side Coexistence)
+
+| Channel | Package ID | App Label | Accessibility Service Label | Source |
+| :--- | :--- | :--- | :--- | :--- |
+| **Stable** | `com.orailnoor.privateagent` | `PrivateAgent` | `PrivateAgent Screen Control` | `main` (`v*` tags) |
+| **Beta** | `com.orailnoor.privateagent.beta` | `PrivateAgent Beta` | `PrivateAgent Beta Screen Control` | `develop` pre-releases (`v*-beta.*`) |
+
+Because `beta` uses `applicationIdSuffix = ".beta"`, you can install both **PrivateAgent** and **PrivateAgent Beta** side-by-side on the same phone with isolated data, launcher badges, and Shizuku provider authorities.
+
+### Choosing the Right APK
+- **Recommended:** `app-<flavor>-universal-release.apk` (supports ARM64, 32-bit ARM, and x86_64 in one package).
+- **Split-ABI APKs:** Most modern Android phones (Snapdragon, Tensor, Dimensity, Exynos) use `app-<flavor>-arm64-v8a-release.apk`.
+- **Android Version:** Supports **Android 8.0 (API 26)+** (API 30+ recommended for Accessibility screenshots and full background wake controls; release builds support 16 KB page alignment for Android 15/16).
+
+> **Upgrading Existing Installs:** Keep using the same APK variant (`universal` or `arm64-v8a`) across upgrades to prevent split-ABI `versionCode` conflicts. All CI release builds are signed with a persistent release keystore so updates install cleanly in-place. (If migrating from a legacy debug-signed build prior to `v1.0.6`, uninstall once first.)
+
+---
+
+## Setup Instructions (Including 100% Free Tier)
+
+You can run PrivateAgent **100% free** using NVIDIA NIM's free catalog, Groq's free tier, OpenRouter, or a local Ollama / LM Studio server.
+
+1. **Install the APK** and complete the 3-step onboarding wizard (**Welcome → Permissions → AI Setup**).
+2. **Grant Mandatory Permissions:**
+   - **Screen Control (Accessibility):** Enable *PrivateAgent Screen Control* (or *PrivateAgent Beta Screen Control*).
+   - **Microphone:** Required for voice commands.
+3. **Configure Your AI Provider (Onboarding or Settings → AI Engine Configuration):**
+   - **NVIDIA NIM (Free Tier):** Tap the **NVIDIA** quick-select chip (`https://integrate.api.nvidia.com/v1`), paste your free NVIDIA API key from [build.nvidia.com](https://build.nvidia.com/), and choose a verified free chat model via **Fetch** (defaults to `z-ai/glm-5.2`; catalog also supports `openai/gpt-oss-120b`, `deepseek-ai/deepseek-v4-flash`, `meta/llama-3.3-70b-instruct`, `nvidia/nemotron-3-super-120b-a12b`, and more).
+   - **Other Quick-Select Presets:** **DeepSeek** (`https://api.deepseek.com`), **Groq** (`https://api.groq.com/openai/v1`), **Ollama Cloud** (`https://ollama.com/v1`), **Local Server** (`http://192.168.1.X:8080/v1`), or **Custom** (e.g., OpenRouter `https://openrouter.ai/api/v1`).
+4. **(Optional) 24/7 Background & Trigger Permissions:**
+   - In **Settings → 24/7 Background Service & Power**, enable **24/7 Background Listener**, grant **Battery Optimization Exemption**, and check **Alarms & Reminders** / **Full Screen Intent** (Android 14+).
+   - Trigger-specific permissions (**Notification Access**, **Receive SMS**, **Phone State**, **Call Log**, **Contacts**) are requested lazily when you configure a routine trigger—or can be toggled in Onboarding/Settings.
+5. **(Optional) Telegram Remote Control:**
+   - Create a bot via `@BotFather`, paste the token in **Settings → Telegram Remote Access**, toggle **Enable Telegram Bot**, and optionally configure **Auto-Proceed After Persona Timeout** and **Attach Screenshot After Telegram Tasks**.
+
+### Fixing “Restricted setting” When Enabling Accessibility on Sideloaded APKs
+Android 13+ blocks Accessibility access for manually installed APKs by default:
+1. Open Android **Settings → Apps → PrivateAgent** (or **PrivateAgent Beta**).
+2. Tap the **three-dot menu (⋮)** in the top-right corner.
+3. Select **Allow restricted settings** and confirm.
+4. Return to PrivateAgent's onboarding/settings dialog and enable **PrivateAgent Screen Control** in Accessibility Settings.
+
+---
+
+## Knowledge Base & Technical Documentation
+
+- **[Knowledge Base Index](KNOWLEDGE_BASE.md)** — Quick project overview, architecture map, and release cheatsheet.
+- **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)** — Complete file-by-file inventory, subsystem deep-dives, MethodChannel/EventChannel API reference, and storage schemas.
+- **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)** — Mermaid diagrams for system architecture, cognitive loop, Telegram ecosystem, multi-trigger routines, 3-tier memory, composer/workbench, FIFO queue/stop, and CI/CD.
+- **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)** — Product flavors, keystore signing, GitHub Actions pipeline, and upgrade guidance.
+- **Feature Design Specifications:**
+  - [Autonomous Routines & Scheduler](docs/AUTONOMOUS_ROUTINES_PLAN.md)
+  - [3-Tier Persona Memory & Replication](docs/PERSONA_MEMORY_PLAN.md)
+  - [Telegram Ecosystem & Auto-Persona Routing](docs/TELEGRAM_ECOSYSTEM_PLAN.md)
+  - [Task Cancellation & Unified FIFO Queue](docs/ISSUE_10_STOP_AND_QUEUE_PLAN.md)
+  - [Scalable Multi-Trigger Routine System](docs/ISSUE_14_SCALABLE_TRIGGERS_PLAN.md)
+
+---
+
+## Testing
+
+The `test/` suite contains unit and widget tests covering all major subsystems:
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Test files:
+- `test/ai_service_test.dart` — String-aware JSON extraction/repair, structured JSON retries, NVIDIA model filtering
+- `test/autonomous_routines_test.dart` — Routine serialization, schedules, FNV-1a anti-looping ledger, structured trace logging
+- `test/custom_skills_and_personas_test.dart` — `CustomSkill`, `RecipeStep`, and `AgentPersona` scoping
+- `test/llm_composer_and_transfer_test.dart` — Draft isolation, promotion/rollback, composable sub-skills, LLM composer, Evaluation diffs/dry-runs, TransferBundle v1
+- `test/persona_memory_test.dart` — 3-tier memory models, atomic disk persistence, budgeted screen-aware retrieval, reflection, condensation, and bundle replication
+- `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, and `RoutineEditorScreen` widget tests
+- `test/task_queue_and_stop_test.dart` — `TaskQueueService` FIFO serialization & jitter, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab widget tests, and `AgentRuntimeService` headless initialization
+- `test/telegram_ecosystem_test.dart` — `PersonaRouterService`, inline-keyboard confirmation/timeout, chunking, multipart uploads, slash commands, and `final_response` extraction
+
+---
 
 ## License
 
