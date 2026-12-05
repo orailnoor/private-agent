@@ -102,10 +102,14 @@ class PrivateAgentApp extends StatelessWidget {
             ), // Slate-50 background
             colorScheme: const ColorScheme.light(
               primary: Color(0xFF4F46E5), // Indigo-600
+              onPrimary: Colors.white,
               secondary: Color(0xFF0EA5E9), // Sky-500
+              onSecondary: Colors.white,
               surface: Color(0xFFFFFFFF),
               onSurface: Color(0xFF1E293B), // Slate-800
+              onSurfaceVariant: Color(0xFF475569), // Slate-600
               surfaceContainerHighest: Color(0xFFF1F5F9), // Slate-100
+              outlineVariant: Color(0xFFE2E8F0), // Slate-200
               error: Colors.redAccent,
             ),
             useMaterial3: true,
@@ -142,11 +146,15 @@ class PrivateAgentApp extends StatelessWidget {
             ), // Midnight deep slate
             colorScheme: const ColorScheme.dark(
               primary: Color(0xFF6366F1), // Indigo-500
+              onPrimary: Colors.white,
               secondary: Color(0xFF38BDF8), // Sky-400
+              onSecondary: Color(0xFF0B0F19),
               surface: Color(0xFF151D30), // Midnight gray-blue card background
               onSurface: Color(0xFFF8FAFC), // Slate-50 text
+              onSurfaceVariant: Color(0xFF94A3B8), // Slate-400 high-contrast muted
               surfaceContainerHighest: Color(0xFF1E293B), // Slate-800
-              error: Colors.redAccent,
+              outlineVariant: Color(0xFF2D3B56),
+              error: Color(0xFFF87171),
             ),
             useMaterial3: true,
             appBarTheme: const AppBarTheme(
