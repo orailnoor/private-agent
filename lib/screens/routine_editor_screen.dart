@@ -13,6 +13,7 @@ import '../services/routine_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/trigger_registry.dart';
 import '../utils/json_helpers.dart';
+import '../widgets/compact_hub_ui.dart';
 
 class RoutineEditorScreen extends StatefulWidget {
   final AutonomousRoutine? routineToEdit;
@@ -324,7 +325,13 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   String? _validateTriggerRegexes() {
     for (final t in _triggers) {
       if (t.config['use_regex'] == true) {
-        for (final key in ['title_filter', 'text_filter', 'caller_filter', 'sender_filter', 'body_filter']) {
+        for (final key in [
+          'title_filter',
+          'text_filter',
+          'caller_filter',
+          'sender_filter',
+          'body_filter',
+        ]) {
           final raw = JsonHelpers.asOptionalText(t.config[key]);
           final err = TriggerRegistry.validateRegex(raw);
           if (err != null) {
@@ -366,9 +373,8 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
 
     if (routine.isEnabled && mounted) {
       final required = _registry.requiredPermissionsForRoutine(routine);
-      final missing = required
-          .where((p) => _permissionStatus[p] == false)
-          .toList();
+      final missing =
+          required.where((p) => _permissionStatus[p] == false).toList();
       if (missing.isNotEmpty) {
         final firstMissing = missing.first;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -427,30 +433,77 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    final palette = HubPalette.of(context);
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.routineToEdit == null
-            ? 'New Autonomous Routine'
-            : 'Edit Routine'),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(icon: Icon(Icons.tune_rounded), text: 'Visual Form'),
-            Tab(icon: Icon(Icons.code_rounded), text: 'JSON Code'),
-          ],
+        toolbarHeight: 50,
+        centerTitle: false,
+        title: Text(
+          widget.routineToEdit == null ? 'New Routine' : 'Edit Routine',
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 16.5,
+            color: palette.textPrimary,
+          ),
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
             onPressed: _openTriggerSimulator,
-            icon: const Icon(Icons.science_outlined),
+            icon: Icon(Icons.science_outlined, color: palette.accentFg),
             tooltip: 'Test / Simulate Trigger',
           ),
-          IconButton(
-            onPressed: _save,
-            icon: const Icon(Icons.check_rounded),
+          AppBarActionPill(
+            icon: Icons.check_rounded,
+            label: 'Save',
             tooltip: 'Save Routine',
+            onPressed: _save,
           ),
+          const SizedBox(width: 8),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(40),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: palette.borderSubtle, width: 1),
+              ),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              indicatorWeight: 2.5,
+              labelColor: palette.accentFg,
+              unselectedLabelColor: palette.textSecondary,
+              labelStyle:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              tabs: const [
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.tune_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Text('Visual Form'),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.code_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Text('JSON Code'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
       body: TabBarView(
         controller: _tabController,
@@ -463,302 +516,344 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   }
 
   Widget _buildVisualForm() {
-    return Form(
-      key: _formKey,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (widget.routineToEdit == null) ...[
-            const Text(
-              'Quick Starter Templates',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-            ),
-            const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: _quickTemplates.map((tmpl) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.bolt_rounded, size: 16),
-                      label: Text(tmpl['name'] as String),
-                      onPressed: () {
-                        final buildTriggers =
-                            tmpl['triggers'] as List<RoutineTrigger> Function();
-                        setState(() {
-                          _nameController.text = tmpl['name'] as String;
-                          _descController.text = tmpl['desc'] as String;
-                          _goalController.text = tmpl['goal'] as String;
-                          _criteriaController.text = tmpl['criteria'] as String;
-                          _selectedPersonaId = tmpl['personaId'] as String;
-                          _executionMode = tmpl['mode'] as RoutineExecutionMode;
-                          _activeUserPolicy =
-                              tmpl['policy'] as RoutineActiveUserPolicy;
-                          _triggers = buildTriggers();
-                        });
-                      },
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
+    final palette = HubPalette.of(context);
 
-          // Name & Description
+    final basicsCard = CompactSectionCard(
+      title: 'Identity & Pre-flight',
+      icon: Icons.repeat_rounded,
+      collapsible: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           TextFormField(
             controller: _nameController,
-            decoration: const InputDecoration(
+            style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
               labelText: 'Routine Name *',
               hintText: 'e.g. WhatsApp Auto-Responder',
-              prefixIcon: Icon(Icons.repeat_rounded),
-              border: OutlineInputBorder(),
             ),
             validator: (v) =>
                 v == null || v.trim().isEmpty ? 'Name is required' : null,
           ),
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 10),
           TextFormField(
             controller: _descController,
-            decoration: const InputDecoration(
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
               labelText: 'Short Description',
               hintText: 'What does this routine accomplish?',
-              prefixIcon: Icon(Icons.description_outlined),
-              border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final personaField = DropdownButtonFormField<String>(
+                isExpanded: true,
+                value: _allPersonas.any((p) => p.id == _selectedPersonaId)
+                    ? _selectedPersonaId
+                    : (_allPersonas.isNotEmpty ? _allPersonas.first.id : null),
+                decoration: palette.inputDecoration(
+                  labelText: 'Linked Persona *',
+                  helperText: 'Scopes instructions and skills',
+                ),
+                items: _allPersonas.map((p) {
+                  return DropdownMenuItem(
+                    value: p.id,
+                    child: Text(
+                      p.name,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) setState(() => _selectedPersonaId = val);
+                },
+              );
 
-          // Linked Persona & Unlock Skill
-          Card(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Agent Identity & Pre-flight',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    value: _allPersonas.any((p) => p.id == _selectedPersonaId)
-                        ? _selectedPersonaId
-                        : (_allPersonas.isNotEmpty
-                            ? _allPersonas.first.id
-                            : null),
-                    decoration: const InputDecoration(
-                      labelText: 'Linked Persona *',
-                      helperText:
-                          'Scopes instructions and allowed custom skills',
-                      border: OutlineInputBorder(),
+              final unlockField = DropdownButtonFormField<String?>(
+                isExpanded: true,
+                value: _selectedUnlockSkillId != null &&
+                        _allSkills.any((s) => s.id == _selectedUnlockSkillId)
+                    ? _selectedUnlockSkillId
+                    : null,
+                decoration: palette.inputDecoration(
+                  labelText: 'Unlock Skill (Optional)',
+                  helperText: 'Replays if screen is locked',
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text(
+                      'None (Must be unlocked)',
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    items: _allPersonas.map((p) {
-                      return DropdownMenuItem(
-                        value: p.id,
-                        child: Text(
-                          '${p.name} (${p.id})',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: (val) {
-                      if (val != null) setState(() => _selectedPersonaId = val);
-                    },
                   ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String?>(
-                    isExpanded: true,
-                    value: _selectedUnlockSkillId,
-                    decoration: const InputDecoration(
-                      labelText: 'Pre-execution Unlock Skill (Optional)',
-                      helperText:
-                          'Replays if phone screen is locked before running',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text(
-                          'None (Screen must be unlocked)',
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                  ..._allSkills.map((s) {
+                    return DropdownMenuItem<String?>(
+                      value: s.id,
+                      child: Text(
+                        s.name,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      ..._allSkills.map((s) {
-                        return DropdownMenuItem<String?>(
-                          value: s.id,
-                          child: Text(
-                            'Skill: ${s.name}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }),
-                    ],
-                    onChanged: (val) {
-                      setState(() => _selectedUnlockSkillId = val);
-                    },
-                  ),
+                    );
+                  }),
                 ],
-              ),
+                onChanged: (val) {
+                  setState(() => _selectedUnlockSkillId = val);
+                },
+              );
+
+              if (constraints.maxWidth >= 430) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: personaField),
+                    const SizedBox(width: 10),
+                    Expanded(child: unlockField),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  personaField,
+                  const SizedBox(height: 10),
+                  unlockField,
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+
+    final objectivesCard = CompactSectionCard(
+      title: 'Objectives & Approval',
+      icon: Icons.flag_outlined,
+      collapsible: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextFormField(
+            controller: _goalController,
+            maxLines: 3,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Goal & Instructions *',
+              hintText:
+                  'Check WhatsApp for unread messages or handle {{trigger.sender}}...',
+            ),
+            validator: (v) => v == null || v.trim().isEmpty
+                ? 'Goal prompt is required'
+                : null,
+          ),
+          _buildPayloadVariableHints(),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _criteriaController,
+            maxLines: 2,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Terminal Success Criteria *',
+              helperText: 'Evaluated by LLM on screen dump to confirm completion',
+              hintText:
+                  'All unread messages checked and returned to chat list.',
+            ),
+            validator: (v) => v == null || v.trim().isEmpty
+                ? 'Success criteria is required'
+                : null,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Execution Mode',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: palette.textSecondary,
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<RoutineExecutionMode>(
+              segments: const [
+                ButtonSegment(
+                  value: RoutineExecutionMode.autonomous,
+                  label: Text('Full Auto'),
+                  icon: Icon(Icons.bolt_rounded, size: 16),
+                ),
+                ButtonSegment(
+                  value: RoutineExecutionMode.supervised,
+                  label: Text('Supervised'),
+                  icon: Icon(Icons.verified_user_rounded, size: 16),
+                ),
+              ],
+              selected: {_executionMode},
+              onSelectionChanged: (val) {
+                setState(() => _executionMode = val.first);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
 
-          // Goal Prompt & Success Criteria
-          Card(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    final triggersCard = _buildTriggersBuilderCard();
+
+    final guardrailsCard = CompactSectionCard(
+      title: 'Policy & Guardrails',
+      icon: Icons.shield_outlined,
+      collapsible: true,
+      initiallyExpanded: false,
+      expandOnWideTablet: true,
+      summary:
+          '${_activeUserPolicy.label} · $_maxSteps steps · ${_timeoutSeconds}s',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'When user is actively touching the phone',
+            style: TextStyle(fontSize: 12, color: palette.textSecondary),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<RoutineActiveUserPolicy>(
+              segments: const [
+                ButtonSegment(
+                  value: RoutineActiveUserPolicy.postpone5m,
+                  label: Text('Postpone 5m', style: TextStyle(fontSize: 11.5)),
+                ),
+                ButtonSegment(
+                  value: RoutineActiveUserPolicy.skip,
+                  label: Text('Skip', style: TextStyle(fontSize: 11.5)),
+                ),
+                ButtonSegment(
+                  value: RoutineActiveUserPolicy.runImmediately,
+                  label: Text('Run Now', style: TextStyle(fontSize: 11.5)),
+                ),
+              ],
+              selected: {_activeUserPolicy},
+              onSelectionChanged: (val) {
+                setState(() => _activeUserPolicy = val.first);
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxStepsField = CompactStepperField(
+                label: 'Max Steps / Run',
+                value: _maxSteps,
+                min: 5,
+                max: 25,
+                step: 1,
+                onChanged: (v) => setState(() => _maxSteps = v),
+              );
+              final timeoutField = CompactStepperField(
+                label: 'Run Timeout',
+                value: _timeoutSeconds,
+                min: 60,
+                max: 300,
+                step: 15,
+                suffix: 's',
+                onChanged: (v) => setState(() => _timeoutSeconds = v),
+              );
+              if (constraints.maxWidth >= 280) {
+                return Row(
+                  children: [
+                    Expanded(child: maxStepsField),
+                    const SizedBox(width: 8),
+                    Expanded(child: timeoutField),
+                  ],
+                );
+              }
+              return Column(
                 children: [
-                  const Text('Task Objectives & Success Criteria',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _goalController,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Goal & Instructions *',
-                      hintText:
-                          'Check WhatsApp for unread messages or handle {{trigger.sender}}...',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Goal prompt is required'
-                        : null,
-                  ),
-                  _buildPayloadVariableHints(),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _criteriaController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Terminal Success Criteria *',
-                      helperText:
-                          'Evaluated by LLM on screen dump to determine completion',
-                      hintText:
-                          'All unread messages checked/replied and navigated back to chat list.',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Success criteria is required'
-                        : null,
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Execution & Approval Mode:',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  maxStepsField,
                   const SizedBox(height: 8),
-                  SegmentedButton<RoutineExecutionMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: RoutineExecutionMode.autonomous,
-                        label: Text('Full Auto'),
-                        icon: Icon(Icons.bolt_rounded),
-                      ),
-                      ButtonSegment(
-                        value: RoutineExecutionMode.supervised,
-                        label: Text('Supervised'),
-                        icon: Icon(Icons.verified_user_rounded),
-                      ),
-                    ],
-                    selected: {_executionMode},
-                    onSelectionChanged: (val) {
-                      setState(() => _executionMode = val.first);
+                  timeoutField,
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+
+    final leftItems = <Widget>[
+      if (widget.routineToEdit == null) _buildQuickTemplatesBar(),
+      basicsCard,
+      objectivesCard,
+    ];
+    final rightItems = <Widget>[
+      triggersCard,
+      guardrailsCard,
+    ];
+
+    return Form(
+      key: _formKey,
+      child: ResponsiveTwoColumnEditor(
+        leftChildren: leftItems,
+        rightChildren: rightItems,
+      ),
+    );
+  }
+
+  Widget _buildQuickTemplatesBar() {
+    final palette = HubPalette.of(context);
+    return CompactCard(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      borderRadius: 12,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Starter Templates',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+              color: palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _quickTemplates.map((tmpl) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: MicroMetaPill(
+                    icon: Icons.bolt_rounded,
+                    label: tmpl['name'] as String,
+                    fg: palette.accentFg,
+                    bg: palette.accentBg,
+                    onTap: () {
+                      final buildTriggers = tmpl['triggers']
+                          as List<RoutineTrigger> Function();
+                      setState(() {
+                        _nameController.text = tmpl['name'] as String;
+                        _descController.text = tmpl['desc'] as String;
+                        _goalController.text = tmpl['goal'] as String;
+                        _criteriaController.text = tmpl['criteria'] as String;
+                        _selectedPersonaId = tmpl['personaId'] as String;
+                        _executionMode = tmpl['mode'] as RoutineExecutionMode;
+                        _activeUserPolicy =
+                            tmpl['policy'] as RoutineActiveUserPolicy;
+                        _triggers = buildTriggers();
+                      });
                     },
                   ),
-                ],
-              ),
+                );
+              }).toList(),
             ),
           ),
-          const SizedBox(height: 20),
-
-          // Multi-Trigger Builder Card
-          _buildTriggersBuilderCard(),
-          const SizedBox(height: 20),
-
-          // Active User Gating Policy & Guardrails
-          Card(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Active-User Policy & Guardrails',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'When user is actively touching the phone:',
-                    style: TextStyle(fontSize: 12.5, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 8),
-                  SegmentedButton<RoutineActiveUserPolicy>(
-                    segments: const [
-                      ButtonSegment(
-                        value: RoutineActiveUserPolicy.postpone5m,
-                        label: Text('Postpone 5m'),
-                      ),
-                      ButtonSegment(
-                        value: RoutineActiveUserPolicy.skip,
-                        label: Text('Skip'),
-                      ),
-                      ButtonSegment(
-                        value: RoutineActiveUserPolicy.runImmediately,
-                        label: Text('Run Now'),
-                      ),
-                    ],
-                    selected: {_activeUserPolicy},
-                    onSelectionChanged: (val) {
-                      setState(() => _activeUserPolicy = val.first);
-                    },
-                  ),
-                  const Divider(height: 24),
-                  Text('Max Steps per Run: $_maxSteps steps'),
-                  Slider(
-                    value: _maxSteps.toDouble(),
-                    min: 5,
-                    max: 25,
-                    divisions: 20,
-                    label: '$_maxSteps steps',
-                    onChanged: (v) => setState(() => _maxSteps = v.round()),
-                  ),
-                  const SizedBox(height: 8),
-                  Text('Timeout: $_timeoutSeconds seconds'),
-                  Slider(
-                    value: _timeoutSeconds.toDouble(),
-                    min: 60,
-                    max: 300,
-                    divisions: 8,
-                    label: '${_timeoutSeconds}s',
-                    onChanged: (v) =>
-                        setState(() => _timeoutSeconds = v.round()),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: _openTriggerSimulator,
-            icon: const Icon(Icons.science_outlined),
-            label: const Text('Test / Simulate Trigger (Dry-Run)'),
-          ),
-          const SizedBox(height: 32),
         ],
       ),
     );
   }
 
   Widget _buildPayloadVariableHints() {
+    final palette = HubPalette.of(context);
     final fields = <TriggerPayloadField>[];
     final seen = <String>{};
     for (final t in _triggers) {
@@ -775,28 +870,33 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Wrap(
-        spacing: 6,
-        runSpacing: 4,
+        spacing: 5,
+        runSpacing: 5,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const Text(
+          Text(
             'Insert trigger var:',
-            style: TextStyle(fontSize: 11, color: Colors.grey),
+            style: TextStyle(fontSize: 11, color: palette.textSecondary),
           ),
           ...fields.map((f) {
             final token = '{{trigger.${f.key}}}';
-            return ActionChip(
-              label: Text(token, style: const TextStyle(fontSize: 10.5)),
-              visualDensity: VisualDensity.compact,
-              tooltip: '${f.description} (e.g. ${f.example})',
-              onPressed: () {
-                final text = _goalController.text;
-                final suffix = text.isEmpty || text.endsWith(' ') ? '' : ' ';
-                _goalController.text = '$text$suffix$token';
-                _goalController.selection = TextSelection.fromPosition(
-                  TextPosition(offset: _goalController.text.length),
-                );
-              },
+            return Tooltip(
+              message: '${f.description} (e.g. ${f.example})',
+              child: MicroMetaPill(
+                label: token,
+                fg: palette.accentFg,
+                bg: palette.accentBg,
+                monospace: true,
+                onTap: () {
+                  final text = _goalController.text;
+                  final suffix =
+                      text.isEmpty || text.endsWith(' ') ? '' : ' ';
+                  _goalController.text = '$text$suffix$token';
+                  _goalController.selection = TextSelection.fromPosition(
+                    TextPosition(offset: _goalController.text.length),
+                  );
+                },
+              ),
             );
           }),
         ],
@@ -805,150 +905,287 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   }
 
   Widget _buildTriggersBuilderCard() {
-    return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+    final palette = HubPalette.of(context);
+    return CompactSectionCard(
+      title: 'Triggers (OR Match)',
+      icon: Icons.bolt_rounded,
+      collapsible: false,
+      summary: 'Any enabled trigger starts this routine',
+      trailing: FilledButton.tonalIcon(
+        style: FilledButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 30),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: _showAddTriggerSheet,
+        icon: const Icon(Icons.add_rounded, size: 16),
+        label: const Text('Add Trigger', style: TextStyle(fontSize: 12)),
+      ),
+      child: _triggers.isEmpty
+          ? Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.surfaceInset,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.borderSubtle),
+              ),
+              child: Text(
+                'No automatic triggers attached. Routine can still be run manually or via Telegram (/run).',
+                style: TextStyle(fontSize: 12, color: palette.textSecondary),
+              ),
+            )
+          : Column(
+              children: List.generate(_triggers.length, (idx) {
+                return Padding(
+                  padding: EdgeInsets.only(
+                      bottom: idx < _triggers.length - 1 ? 8 : 0),
+                  child: _buildCompactTriggerRow(idx, _triggers[idx]),
+                );
+              }),
+            ),
+    );
+  }
+
+  Widget _buildCompactTriggerRow(int index, RoutineTrigger trigger) {
+    final palette = HubPalette.of(context);
+    final desc = _registry.getDescriptor(trigger.type);
+    final summary = _registry.summarizeTrigger(trigger);
+    final hasPermissions = desc != null &&
+        (desc.requiredPermissions.isNotEmpty ||
+            desc.optionalPermissions.isNotEmpty);
+
+    return InkWell(
+      key: ValueKey('trigger_card_${trigger.id}'),
+      borderRadius: BorderRadius.circular(10),
+      onTap: () => _openTriggerConfigSheet(index),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+        decoration: BoxDecoration(
+          color: palette.surfaceInset,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: trigger.isEnabled
+                ? palette.borderActive.withValues(alpha: 0.45)
+                : palette.borderSubtle,
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Expanded(
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: trigger.isEnabled
+                        ? palette.accentBg
+                        : palette.neutralChipBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    _iconForTrigger(desc?.iconKey ?? 'timer'),
+                    size: 16,
+                    color: trigger.isEnabled
+                        ? palette.accentFg
+                        : palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Triggers (OR Match)',
+                        desc?.displayName ?? trigger.type,
                         style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 14),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: palette.textPrimary,
+                        ),
                       ),
                       Text(
-                        'Any enabled trigger below can start this routine',
-                        style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                        summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: palette.textSecondary,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: _showAddTriggerSheet,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add Trigger'),
+                Icon(
+                  Icons.tune_rounded,
+                  size: 16,
+                  color: palette.textSecondary,
+                ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  height: 28,
+                  child: Switch(
+                    value: trigger.isEnabled,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (val) {
+                      setState(() {
+                        _triggers[index] = trigger.copyWith(isEnabled: val);
+                      });
+                    },
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 17,
+                    color: palette.dangerFg,
+                  ),
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  tooltip: 'Remove Trigger',
+                  onPressed: () {
+                    setState(() {
+                      _triggers.removeAt(index);
+                    });
+                  },
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            if (_triggers.isEmpty)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.grey.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Text(
-                  'No automatic triggers attached. Routine can still be run manually or via Telegram (/run).',
-                  style: TextStyle(fontSize: 12.5, color: Colors.grey),
-                ),
-              )
-            else
-              ...List.generate(_triggers.length, (idx) {
-                return _buildSingleTriggerCard(idx, _triggers[idx]);
-              }),
+            if (hasPermissions) ...[
+              const SizedBox(height: 6),
+              _buildTriggerPermissionChips(desc),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildSingleTriggerCard(int index, RoutineTrigger trigger) {
-    final desc = _registry.getDescriptor(trigger.type);
-    final summary = _registry.summarizeTrigger(trigger);
+  void _openTriggerConfigSheet(int index) {
+    final palette = HubPalette.of(context);
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 540,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          if (index >= _triggers.length) {
+            return const SizedBox.shrink();
+          }
+          final trigger = _triggers[index];
+          final desc = _registry.getDescriptor(trigger.type);
+          final summary = _registry.summarizeTrigger(trigger);
 
-    return Container(
-      key: ValueKey('trigger_card_${trigger.id}'),
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: trigger.isEnabled
-              ? Theme.of(context).colorScheme.primary.withOpacity(0.35)
-              : Colors.grey.withOpacity(0.3),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                _iconForTrigger(desc?.iconKey ?? 'timer'),
-                size: 20,
-                color: trigger.isEnabled
-                    ? Theme.of(context).colorScheme.primary
-                    : Colors.grey,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      desc?.displayName ?? trigger.type,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13.5,
+          void updateState(VoidCallback fn) {
+            setSheetState(fn);
+            setState(() {});
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 14,
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        _iconForTrigger(desc?.iconKey ?? 'timer'),
+                        size: 20,
+                        color: palette.accentFg,
                       ),
-                    ),
-                    Text(
-                      summary,
-                      style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              desc?.displayName ?? trigger.type,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              summary,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: trigger.isEnabled,
+                        onChanged: (val) => updateState(() {
+                          _triggers[index] = trigger.copyWith(isEnabled: val);
+                        }),
+                      ),
+                    ],
+                  ),
+                  if (desc != null &&
+                      (desc.requiredPermissions.isNotEmpty ||
+                          desc.optionalPermissions.isNotEmpty)) ...[
+                    const SizedBox(height: 8),
+                    _buildTriggerPermissionChips(
+                      desc,
+                      onAfterPermissionTap: () => setSheetState(() {}),
                     ),
                   ],
-                ),
+                  if (desc != null) ...[
+                    Divider(height: 20, color: palette.borderSubtle),
+                    ...desc.configFields.map((field) {
+                      return _buildConfigFieldWidget(
+                        index,
+                        trigger,
+                        field,
+                        onMutated: () => setSheetState(() {}),
+                      );
+                    }),
+                    const SizedBox(height: 6),
+                    _buildTriggerGuardrailsRow(
+                      index,
+                      trigger,
+                      desc,
+                      onMutated: () => setSheetState(() {}),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.filledPrimaryBg,
+                        foregroundColor: palette.filledPrimaryFg,
+                      ),
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Done'),
+                    ),
+                  ),
+                ],
               ),
-              Switch(
-                value: trigger.isEnabled,
-                onChanged: (val) {
-                  setState(() {
-                    _triggers[index] = trigger.copyWith(isEnabled: val);
-                  });
-                },
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline_rounded,
-                    size: 18, color: Colors.redAccent),
-                tooltip: 'Remove Trigger',
-                onPressed: () {
-                  setState(() {
-                    _triggers.removeAt(index);
-                  });
-                },
-              ),
-            ],
-          ),
-          if (desc != null &&
-              (desc.requiredPermissions.isNotEmpty ||
-                  desc.optionalPermissions.isNotEmpty)) ...[
-            const SizedBox(height: 6),
-            _buildTriggerPermissionChips(desc),
-          ],
-          if (trigger.isEnabled && desc != null) ...[
-            const Divider(height: 16),
-            ...desc.configFields.map((field) {
-              return _buildConfigFieldWidget(index, trigger, field);
-            }),
-            const SizedBox(height: 8),
-            _buildTriggerGuardrailsRow(index, trigger, desc),
-          ],
-        ],
+            ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildTriggerPermissionChips(TriggerDescriptor desc) {
+  Widget _buildTriggerPermissionChips(
+    TriggerDescriptor desc, {
+    VoidCallback? onAfterPermissionTap,
+  }) {
+    final palette = HubPalette.of(context);
     final allPerms = [
       ...desc.requiredPermissions.map((p) => (perm: p, required: true)),
       ...desc.optionalPermissions.map((p) => (perm: p, required: false)),
@@ -958,22 +1195,26 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       runSpacing: 4,
       children: allPerms.map((entry) {
         final granted = _permissionStatus[entry.perm] ?? false;
-        return ActionChip(
-          avatar: Icon(
-            granted ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
-            size: 14,
-            color: granted
-                ? Colors.green
-                : (entry.required ? Colors.orange : Colors.blueGrey),
-          ),
-          label: Text(
-            granted
-                ? '${entry.perm.displayName}: Ready'
-                : '${entry.perm.displayName}: ${entry.required ? "Grant" : "Optional"}',
-            style: const TextStyle(fontSize: 11),
-          ),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _requestTriggerPermission(entry.perm),
+        final fg = granted
+            ? palette.successFg
+            : (entry.required ? palette.warningFg : palette.infoFg);
+        final bg = granted
+            ? palette.successBg
+            : (entry.required ? palette.warningBg : palette.infoBg);
+
+        return MicroMetaPill(
+          icon: granted
+              ? Icons.check_circle_rounded
+              : Icons.warning_amber_rounded,
+          label: granted
+              ? '${entry.perm.displayName}: Ready'
+              : '${entry.perm.displayName}: ${entry.required ? "Grant" : "Optional"}',
+          fg: fg,
+          bg: bg,
+          onTap: () async {
+            await _requestTriggerPermission(entry.perm);
+            onAfterPermissionTap?.call();
+          },
         );
       }).toList(),
     );
@@ -983,20 +1224,24 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
     int index,
     RoutineTrigger trigger,
     String key,
-    dynamic value,
-  ) {
+    dynamic value, {
+    VoidCallback? onMutated,
+  }) {
     final nextConfig = Map<String, dynamic>.from(trigger.config);
     nextConfig[key] = value;
     setState(() {
       _triggers[index] = trigger.copyWith(config: nextConfig);
     });
+    onMutated?.call();
   }
 
   Widget _buildConfigFieldWidget(
     int index,
     RoutineTrigger trigger,
-    TriggerConfigField field,
-  ) {
+    TriggerConfigField field, {
+    VoidCallback? onMutated,
+  }) {
+    final palette = HubPalette.of(context);
     switch (field.fieldType) {
       case TriggerFieldType.intSlider:
         final minVal = (field.min ?? 0).toDouble();
@@ -1008,29 +1253,42 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${field.label}: ${curVal.round()}',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+            Text(
+              '${field.label}: ${curVal.round()}',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: palette.textPrimary,
+              ),
+            ),
             Slider(
               value: curVal,
               min: minVal,
               max: maxVal,
               divisions: field.divisions,
               label: '${curVal.round()}',
-              onChanged: (v) =>
-                  _updateTriggerConfig(index, trigger, field.key, v.round()),
+              onChanged: (v) => _updateTriggerConfig(
+                index,
+                trigger,
+                field.key,
+                v.round(),
+                onMutated: onMutated,
+              ),
             ),
           ],
         );
 
       case TriggerFieldType.timeOfDay:
         final hour = JsonHelpers.asInt(trigger.config['daily_hour'], fallback: 9);
-        final min = JsonHelpers.asInt(trigger.config['daily_minute'], fallback: 0);
+        final min =
+            JsonHelpers.asInt(trigger.config['daily_minute'], fallback: 0);
         return ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.alarm_rounded, size: 20),
+          dense: true,
+          leading: Icon(Icons.alarm_rounded, size: 19, color: palette.accentFg),
           title: Text(
             '${field.label}: ${hour.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')}',
-            style: const TextStyle(fontSize: 13),
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
           ),
           trailing: OutlinedButton(
             onPressed: () async {
@@ -1045,6 +1303,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 setState(() {
                   _triggers[index] = trigger.copyWith(config: nextConfig);
                 });
+                onMutated?.call();
               }
             },
             child: const Text('Change'),
@@ -1059,13 +1318,24 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
         return SwitchListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text(field.label, style: const TextStyle(fontSize: 12.5)),
+          title: Text(
+            field.label,
+            style: TextStyle(fontSize: 12.5, color: palette.textPrimary),
+          ),
           subtitle: field.helperText != null
-              ? Text(field.helperText!, style: const TextStyle(fontSize: 11))
+              ? Text(
+                  field.helperText!,
+                  style: TextStyle(fontSize: 11, color: palette.textSecondary),
+                )
               : null,
           value: val,
-          onChanged: (v) =>
-              _updateTriggerConfig(index, trigger, field.key, v),
+          onChanged: (v) => _updateTriggerConfig(
+            index,
+            trigger,
+            field.key,
+            v,
+            onMutated: onMutated,
+          ),
         );
 
       case TriggerFieldType.singleSelect:
@@ -1079,11 +1349,9 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
             value: field.options.any((o) => o.value == current)
                 ? current
                 : (field.options.isNotEmpty ? field.options.first.value : null),
-            decoration: InputDecoration(
+            decoration: palette.inputDecoration(
               labelText: field.label,
               helperText: field.helperText,
-              isDense: true,
-              border: const OutlineInputBorder(),
             ),
             items: field.options
                 .map((o) => DropdownMenuItem(
@@ -1093,7 +1361,13 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 .toList(),
             onChanged: (val) {
               if (val != null) {
-                _updateTriggerConfig(index, trigger, field.key, val);
+                _updateTriggerConfig(
+                  index,
+                  trigger,
+                  field.key,
+                  val,
+                  onMutated: onMutated,
+                );
               }
             },
           ),
@@ -1111,16 +1385,20 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
           child: TextFormField(
             key: ValueKey('field_${trigger.id}_${field.key}_$useRegex'),
             initialValue: current,
-            decoration: InputDecoration(
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
               labelText: field.label,
               hintText: field.hintText,
               helperText: field.helperText,
               errorText: regexErr,
-              isDense: true,
-              border: const OutlineInputBorder(),
             ),
-            onChanged: (val) =>
-                _updateTriggerConfig(index, trigger, field.key, val),
+            onChanged: (val) => _updateTriggerConfig(
+              index,
+              trigger,
+              field.key,
+              val,
+              onMutated: onMutated,
+            ),
           ),
         );
 
@@ -1137,22 +1415,29 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   Expanded(
                     child: Text(
                       field.label,
-                      style: const TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textPrimary,
+                      ),
                     ),
                   ),
                   TextButton.icon(
-                    onPressed: () =>
-                        _pickInstalledAppsForTrigger(index, trigger, field.key),
+                    onPressed: () => _pickInstalledAppsForTrigger(
+                      index,
+                      trigger,
+                      field.key,
+                      onMutated: onMutated,
+                    ),
                     icon: const Icon(Icons.apps_rounded, size: 16),
                     label: const Text('Pick Apps'),
                   ),
                 ],
               ),
               if (pkgs.isEmpty)
-                const Text(
+                Text(
                   'All apps allowed (tap Pick Apps to filter specific apps)',
-                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                  style: TextStyle(fontSize: 11, color: palette.textSecondary),
                 )
               else
                 Wrap(
@@ -1163,7 +1448,13 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                       label: Text(pkg, style: const TextStyle(fontSize: 11)),
                       onDeleted: () {
                         final updated = List<String>.from(pkgs)..remove(pkg);
-                        _updateTriggerConfig(index, trigger, field.key, updated);
+                        _updateTriggerConfig(
+                          index,
+                          trigger,
+                          field.key,
+                          updated,
+                          onMutated: onMutated,
+                        );
                       },
                     );
                   }).toList(),
@@ -1177,8 +1468,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   Widget _buildTriggerGuardrailsRow(
     int index,
     RoutineTrigger trigger,
-    TriggerDescriptor desc,
-  ) {
+    TriggerDescriptor desc, {
+    VoidCallback? onMutated,
+  }) {
+    final palette = HubPalette.of(context);
     final hasWindow =
         trigger.activeHourStart != null && trigger.activeHourEnd != null;
     final startH = trigger.activeHourStart ?? 9;
@@ -1193,14 +1486,11 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               Expanded(
                 child: DropdownButtonFormField<int>(
                   isExpanded: true,
-                  value: [0, 15, 30, 60, 120, 300].contains(trigger.cooldownSeconds)
+                  value: [0, 15, 30, 60, 120, 300]
+                          .contains(trigger.cooldownSeconds)
                       ? trigger.cooldownSeconds
                       : 30,
-                  decoration: const InputDecoration(
-                    labelText: 'Cooldown',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: palette.inputDecoration(labelText: 'Cooldown'),
                   items: const [
                     DropdownMenuItem(
                         value: 0,
@@ -1216,8 +1506,8 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                             overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
                         value: 60,
-                        child: Text('1 minute',
-                            overflow: TextOverflow.ellipsis)),
+                        child:
+                            Text('1 minute', overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(
                         value: 120,
                         child: Text('2 minutes',
@@ -1230,8 +1520,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   onChanged: (val) {
                     if (val != null) {
                       setState(() {
-                        _triggers[index] = trigger.copyWith(cooldownSeconds: val);
+                        _triggers[index] =
+                            trigger.copyWith(cooldownSeconds: val);
                       });
+                      onMutated?.call();
                     }
                   },
                 ),
@@ -1241,11 +1533,8 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 child: DropdownButtonFormField<TriggerQueuePolicy>(
                   isExpanded: true,
                   value: trigger.queuePolicy,
-                  decoration: const InputDecoration(
-                    labelText: 'Burst / Queue',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration:
+                      palette.inputDecoration(labelText: 'Burst / Queue'),
                   items: TriggerQueuePolicy.values
                       .map((p) => DropdownMenuItem(
                             value: p,
@@ -1260,6 +1549,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                       setState(() {
                         _triggers[index] = trigger.copyWith(queuePolicy: val);
                       });
+                      onMutated?.call();
                     }
                   },
                 ),
@@ -1275,7 +1565,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
             hasWindow
                 ? 'Active Window: ${startH.toString().padLeft(2, '0')}:00 – ${endH.toString().padLeft(2, '0')}:00'
                 : 'Restrict Active Hours Window',
-            style: const TextStyle(fontSize: 12.5),
+            style: TextStyle(fontSize: 12.5, color: palette.textPrimary),
           ),
           value: hasWindow,
           onChanged: (enabled) {
@@ -1289,6 +1579,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 _triggers[index] = trigger.copyWith(clearActiveWindow: true);
               }
             });
+            onMutated?.call();
           },
         ),
         if (hasWindow)
@@ -1305,6 +1596,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   activeHourEnd: vals.end.round(),
                 );
               });
+              onMutated?.call();
             },
           ),
       ],
@@ -1314,8 +1606,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   Future<void> _pickInstalledAppsForTrigger(
     int index,
     RoutineTrigger trigger,
-    String configKey,
-  ) async {
+    String configKey, {
+    VoidCallback? onMutated,
+  }) async {
+    final palette = HubPalette.of(context);
     final current = JsonHelpers.asStringList(trigger.config[configKey]).toSet();
     final apps = await AppLauncherService().getInstalledApps();
     if (!mounted) return;
@@ -1338,16 +1632,14 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
           return AlertDialog(
             title: const Text('Select Target Apps'),
             content: SizedBox(
-              width: double.maxFinite,
+              width: 460,
               height: 380,
               child: Column(
                 children: [
                   TextField(
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search_rounded),
+                    decoration: palette.inputDecoration(
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
                       hintText: 'Search installed apps...',
-                      isDense: true,
-                      border: OutlineInputBorder(),
                     ),
                     onChanged: (v) => setDialogState(() => search = v),
                   ),
@@ -1357,15 +1649,14 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                       Expanded(
                         child: TextField(
                           controller: customCtrl,
-                          decoration: const InputDecoration(
+                          decoration: palette.inputDecoration(
                             hintText: 'Or enter package (e.g. com.whatsapp)',
-                            isDense: true,
-                            border: OutlineInputBorder(),
                           ),
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.add_circle_outline),
+                        icon: Icon(Icons.add_circle_outline,
+                            color: palette.accentFg),
                         onPressed: () {
                           final pkg = customCtrl.text.trim();
                           if (pkg.isNotEmpty) {
@@ -1381,11 +1672,12 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   const SizedBox(height: 8),
                   Expanded(
                     child: filtered.isEmpty
-                        ? const Center(
+                        ? Center(
                             child: Text(
                               'No installed apps found. You can add package IDs manually above.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12, color: Colors.grey),
+                              style: TextStyle(
+                                  fontSize: 12, color: palette.textSecondary),
                             ),
                           )
                         : ListView.builder(
@@ -1423,6 +1715,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 child: const Text('Cancel'),
               ),
               FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: palette.filledPrimaryBg,
+                  foregroundColor: palette.filledPrimaryFg,
+                ),
                 onPressed: () => Navigator.pop(ctx, true),
                 child: Text('Apply (${selected.length})'),
               ),
@@ -1434,25 +1730,36 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
     customCtrl.dispose();
 
     if (confirmed == true) {
-      _updateTriggerConfig(index, trigger, configKey, selected.toList()..sort());
+      _updateTriggerConfig(
+        index,
+        trigger,
+        configKey,
+        selected.toList()..sort(),
+        onMutated: onMutated,
+      );
     }
   }
 
   void _showAddTriggerSheet() {
+    final palette = HubPalette.of(context);
     final descriptors = _registry.getAllDescriptors();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 480,
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Add Routine Trigger',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
               ),
               const SizedBox(height: 8),
               Flexible(
@@ -1462,16 +1769,30 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                   itemBuilder: (_, i) {
                     final desc = descriptors[i];
                     return ListTile(
-                      leading: Icon(_iconForTrigger(desc.iconKey)),
-                      title: Text(desc.displayName),
+                      dense: true,
+                      leading: Icon(
+                        _iconForTrigger(desc.iconKey),
+                        color: palette.accentFg,
+                      ),
+                      title: Text(
+                        desc.displayName,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: palette.textPrimary,
+                        ),
+                      ),
                       subtitle: Text(
                         desc.description,
-                        style: const TextStyle(fontSize: 12),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
                       ),
                       onTap: () {
                         Navigator.pop(ctx);
                         setState(() {
-                          _triggers.add(_registry.createDefaultTrigger(desc.typeId));
+                          _triggers
+                              .add(_registry.createDefaultTrigger(desc.typeId));
                         });
                       },
                     );
@@ -1486,6 +1807,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   }
 
   void _openTriggerSimulator() {
+    final palette = HubPalette.of(context);
     final descriptors = _registry.getAllDescriptors();
     String selectedType = _triggers.isNotEmpty
         ? _triggers.first.type
@@ -1509,9 +1831,9 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
 
     resetControllersForType(selectedType);
 
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
+    HubLayout.showAdaptiveSheet<void>(
+      context,
+      maxWidth: 540,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           return DraggableScrollableSheet(
@@ -1523,30 +1845,34 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                 padding: EdgeInsets.only(
                   left: 16,
                   right: 16,
-                  top: 16,
+                  top: 14,
                   bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
                 ),
                 child: ListView(
                   controller: scrollController,
                   children: [
-                    const Text(
+                    Text(
                       'Trigger Simulator (Dry-Run)',
-                      style:
-                          TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
+                    Text(
                       'Test filter matching, active window, active-user policy, and {{trigger.*}} prompt rendering without waiting for a real event.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.textSecondary,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       isExpanded: true,
                       value: selectedType,
-                      decoration: const InputDecoration(
+                      decoration: palette.inputDecoration(
                         labelText: 'Simulated Event Type',
-                        border: OutlineInputBorder(),
-                        isDense: true,
                       ),
                       items: descriptors
                           .map((d) => DropdownMenuItem(
@@ -1567,30 +1893,39 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                         }
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     ...fieldControllers.entries.map((entry) {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: TextField(
                           controller: entry.value,
-                          decoration: InputDecoration(
-                            labelText: entry.key,
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                          ),
+                          style: TextStyle(
+                              fontSize: 13, color: palette.textPrimary),
+                          decoration:
+                              palette.inputDecoration(labelText: entry.key),
                         ),
                       );
                     }),
                     SwitchListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Simulate User Actively Touching Screen'),
+                      title: Text(
+                        'Simulate User Actively Touching Screen',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.textPrimary,
+                        ),
+                      ),
                       value: simulateUserActive,
                       onChanged: (v) =>
                           setSheetState(() => simulateUserActive = v),
                     ),
                     const SizedBox(height: 8),
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.filledPrimaryBg,
+                        foregroundColor: palette.filledPrimaryFg,
+                      ),
                       onPressed: () {
                         final routine = _buildRoutineFromForm();
                         final payload = <String, dynamic>{
@@ -1613,15 +1948,18 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                       label: const Text('Run Simulation'),
                     ),
                     if (result != null) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: (result!.matched ? Colors.green : Colors.orange)
-                              .withOpacity(0.12),
+                          color: result!.matched
+                              ? palette.successBg
+                              : palette.warningBg,
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: result!.matched ? Colors.green : Colors.orange,
+                            color: result!.matched
+                                ? palette.successFg
+                                : palette.warningFg,
                           ),
                         ),
                         child: Column(
@@ -1630,38 +1968,69 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
                             Text(
                               result!.matched ? 'MATCHED' : 'DID NOT MATCH',
                               style: TextStyle(
-                                fontWeight: FontWeight.bold,
+                                fontWeight: FontWeight.w800,
                                 color: result!.matched
-                                    ? Colors.green
-                                    : Colors.orange,
+                                    ? palette.successFg
+                                    : palette.warningFg,
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Text(result!.reason,
-                                style: const TextStyle(fontSize: 12.5)),
-                            const Divider(height: 16),
-                            const Text('Per-Trigger Trace:',
+                            Text(
+                              result!.reason,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Divider(height: 16, color: palette.borderSubtle),
+                            Text(
+                              'Per-Trigger Trace:',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            ...result!.triggerEvaluations.map(
+                              (line) => Text(
+                                '• $line',
                                 style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12)),
-                            ...result!.triggerEvaluations.map((line) => Text(
-                                  '• $line',
-                                  style: const TextStyle(fontSize: 11.5),
-                                )),
-                            const Divider(height: 16),
-                            const Text('Rendered Goal Prompt:',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12)),
-                            Text(result!.renderedGoalPrompt,
-                                style: const TextStyle(fontSize: 11.5)),
+                                  fontSize: 11.5,
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Divider(height: 16, color: palette.borderSubtle),
+                            Text(
+                              'Rendered Goal Prompt:',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              result!.renderedGoalPrompt,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.textPrimary,
+                              ),
+                            ),
                             const SizedBox(height: 8),
-                            const Text('Injected TRIGGER EVENT Block:',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12)),
+                            Text(
+                              'Injected TRIGGER EVENT Block:',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                                color: palette.textPrimary,
+                              ),
+                            ),
                             Text(
                               result!.triggerContextBlock,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontFamily: 'monospace',
                                 fontSize: 11,
+                                color: palette.textSecondary,
                               ),
                             ),
                           ],
@@ -1683,63 +2052,83 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   }
 
   Widget _buildJsonEditor() {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final palette = HubPalette.of(context);
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: palette.surfaceHeader,
+            border: Border(bottom: BorderSide(color: palette.borderSubtle)),
+          ),
+          child: Row(
             children: [
-              const Text('Raw Routine JSON',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.copy_rounded, size: 20),
-                    tooltip: 'Copy JSON',
-                    onPressed: () {
-                      Clipboard.setData(
-                          ClipboardData(text: _jsonController.text));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('Copied JSON to clipboard')),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.format_align_left_rounded, size: 20),
-                    tooltip: 'Format JSON',
-                    onPressed: _syncFormToJson,
-                  ),
-                ],
+              Icon(Icons.code_rounded, size: 17, color: palette.accentFg),
+              const SizedBox(width: 8),
+              Text(
+                'Raw Routine JSON',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                icon: const Icon(Icons.format_align_left_rounded, size: 15),
+                label: const Text('Format', style: TextStyle(fontSize: 12)),
+                onPressed: _syncFormToJson,
+              ),
+              IconButton(
+                icon: Icon(Icons.copy_rounded,
+                    size: 17, color: palette.textSecondary),
+                tooltip: 'Copy JSON',
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: _jsonController.text));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Copied JSON to clipboard')),
+                  );
+                },
               ),
             ],
           ),
-          if (_jsonError != null)
-            Container(
-              margin: const EdgeInsets.symmetric(vertical: 8),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.red.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.redAccent),
-              ),
-              child: Text(
-                'JSON Error: $_jsonError',
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-              ),
+        ),
+        if (_jsonError != null)
+          Container(
+            padding: const EdgeInsets.all(10),
+            color: palette.dangerBg,
+            child: Row(
+              children: [
+                Icon(Icons.error_outline_rounded,
+                    color: palette.dangerFg, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'JSON Error: $_jsonError',
+                    style: TextStyle(
+                      color: palette.dangerFg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          Expanded(
+          ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
             child: TextField(
               controller: _jsonController,
               maxLines: null,
               expands: true,
-              style: const TextStyle(
+              textAlignVertical: TextAlignVertical.top,
+              style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12.5,
+                color: palette.textPrimary,
               ),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
+              decoration: palette.inputDecoration(
                 hintText: '{\n  "name": "..."\n}',
               ),
               onChanged: (_) {
@@ -1752,8 +2141,8 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               },
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

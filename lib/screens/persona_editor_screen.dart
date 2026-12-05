@@ -7,6 +7,7 @@ import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/persona_service.dart';
 import '../widgets/ai_composer_sheet.dart';
+import '../widgets/compact_hub_ui.dart';
 import 'persona_memory_screen.dart';
 
 class PersonaEditorScreen extends StatefulWidget {
@@ -31,7 +32,6 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   final CustomSkillService _skillService = CustomSkillService();
   late final AiService _aiService;
 
-  // Visual Form Controllers
   late TextEditingController _nameController;
   late TextEditingController _descController;
   late TextEditingController _promptController;
@@ -55,11 +55,31 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
 
   final List<Map<String, dynamic>> _avatarOptions = [
     {'key': 'smart_toy', 'label': 'AI Agent', 'icon': Icons.smart_toy_rounded},
-    {'key': 'chat', 'label': 'Chat', 'icon': Icons.chat_bubble_outline_rounded},
-    {'key': 'settings_suggest', 'label': 'Operator', 'icon': Icons.settings_suggest_rounded},
-    {'key': 'play_circle_filled', 'label': 'Media', 'icon': Icons.play_circle_fill_rounded},
-    {'key': 'account_balance', 'label': 'Finance', 'icon': Icons.account_balance_rounded},
-    {'key': 'shopping_cart', 'label': 'Shop', 'icon': Icons.shopping_cart_rounded},
+    {
+      'key': 'chat',
+      'label': 'Chat',
+      'icon': Icons.chat_bubble_outline_rounded,
+    },
+    {
+      'key': 'settings_suggest',
+      'label': 'Operator',
+      'icon': Icons.settings_suggest_rounded,
+    },
+    {
+      'key': 'play_circle_filled',
+      'label': 'Media',
+      'icon': Icons.play_circle_fill_rounded,
+    },
+    {
+      'key': 'account_balance',
+      'label': 'Finance',
+      'icon': Icons.account_balance_rounded,
+    },
+    {
+      'key': 'shopping_cart',
+      'label': 'Shop',
+      'icon': Icons.shopping_cart_rounded,
+    },
     {'key': 'work', 'label': 'Work', 'icon': Icons.work_rounded},
     {'key': 'star', 'label': 'Star', 'icon': Icons.star_rounded},
   ];
@@ -67,19 +87,23 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   final List<Map<String, String>> _behaviorTemplates = [
     {
       'title': 'General Assistant',
-      'prompt': 'You are an all-around Android automation assistant. Maintain clear and helpful reasoning.',
+      'prompt':
+          'You are an all-around Android automation assistant. Maintain clear and helpful reasoning.',
     },
     {
       'title': 'Strict Operator',
-      'prompt': 'You are a high-speed device operator. Execute native actions concisely with minimal conversation.',
+      'prompt':
+          'You are a high-speed device operator. Execute native actions concisely with minimal conversation.',
     },
     {
       'title': 'Cautious & Safe',
-      'prompt': 'Prioritize user safety. Always require explicit confirmation before sending messages or altering settings.',
+      'prompt':
+          'Prioritize user safety. Always require explicit confirmation before sending messages or altering settings.',
     },
     {
       'title': 'Media Specialist',
-      'prompt': 'Specialized in video playback, music streaming, and entertainment navigation.',
+      'prompt':
+          'Specialized in video playback, music streaming, and entertainment navigation.',
     },
   ];
 
@@ -93,7 +117,8 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
     final p = widget.personaToEdit;
     _nameController = TextEditingController(text: p?.name ?? '');
     _descController = TextEditingController(text: p?.description ?? '');
-    _promptController = TextEditingController(text: p?.systemPromptModifier ?? '');
+    _promptController =
+        TextEditingController(text: p?.systemPromptModifier ?? '');
     _selectedAvatar = p?.avatarIcon ?? 'smart_toy';
     _assignedSkillIds = p != null ? List.from(p.assignedSkillIds) : [];
     _isDefault = p?.isDefault ?? false;
@@ -118,9 +143,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
       await _aiService.init();
     }
     await _skillService.init();
+    if (!mounted) return;
     setState(() {
       _allSkills = _skillService.getAllSkills(includeDisabled: true);
-      // Default new personas to all skills if none set
       if (widget.personaToEdit == null && _assignedSkillIds.isEmpty) {
         _assignedSkillIds = _allSkills.map((s) => s.id).toList();
       }
@@ -176,10 +201,8 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   void _handleTabChange() {
     if (_tabController.indexIsChanging) return;
     if (_tabController.index == 1) {
-      // Switched to JSON tab -> update JSON from visual form
       _syncVisualToJson();
     } else {
-      // Switched to Visual tab -> parse JSON into form
       _syncJsonToVisual();
     }
   }
@@ -188,7 +211,9 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
     return AgentPersona(
       id: widget.personaToEdit?.id ??
           'persona_${DateTime.now().millisecondsSinceEpoch}',
-      name: _nameController.text.trim().isEmpty ? 'New Agent Persona' : _nameController.text.trim(),
+      name: _nameController.text.trim().isEmpty
+          ? 'New Agent Persona'
+          : _nameController.text.trim(),
       description: _descController.text.trim(),
       avatarIcon: _selectedAvatar,
       systemPromptModifier: _promptController.text.trim(),
@@ -252,13 +277,13 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
   }
 
   Future<void> _savePersona() async {
-    // If on JSON tab, ensure JSON parses correctly first
     if (_tabController.index == 1) {
       final success = _syncJsonToVisual();
       if (!success) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_jsonError ?? 'Please fix JSON errors before saving.'),
+            content:
+                Text(_jsonError ?? 'Please fix JSON errors before saving.'),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -293,50 +318,161 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
     return Icons.smart_toy_rounded;
   }
 
+  Future<void> _showAvatarPickerDialog() async {
+    final palette = HubPalette.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Choose Avatar', style: TextStyle(fontSize: 16)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _avatarOptions.map((opt) {
+              final key = opt['key'] as String;
+              final isSelected = _selectedAvatar == key;
+              return InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  setState(() => _selectedAvatar = key);
+                  Navigator.pop(ctx);
+                },
+                child: Container(
+                  width: 74,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isSelected ? palette.accentBg : palette.surfaceInset,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isSelected
+                          ? palette.borderActive
+                          : palette.borderSubtle,
+                      width: isSelected ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        opt['icon'] as IconData,
+                        size: 22,
+                        color: isSelected
+                            ? palette.accentFg
+                            : palette.textSecondary,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        opt['label'] as String,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w500,
+                          color: isSelected
+                              ? palette.accentFg
+                              : palette.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = HubPalette.of(context);
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 50,
+        centerTitle: false,
         title: Text(
-          widget.personaToEdit == null ? 'Create Agent Persona' : 'Edit Persona',
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(icon: Icon(Icons.tune_rounded), text: 'Visual Studio'),
-            Tab(icon: Icon(Icons.data_object_rounded), text: 'JSON Editor'),
-          ],
+          widget.personaToEdit == null ? 'Create Persona' : 'Edit Persona',
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 16.5,
+            color: palette.textPrimary,
+          ),
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.auto_awesome_rounded),
+            icon: Icon(Icons.auto_awesome_rounded, color: palette.accentFg),
             tooltip: 'AI Assist',
             onPressed: _openAiAssist,
           ),
-          IconButton(
-            icon: const Icon(Icons.check_rounded),
+          AppBarActionPill(
+            icon: Icons.check_rounded,
+            label: 'Save',
             tooltip: 'Save Persona',
             onPressed: _savePersona,
           ),
+          const SizedBox(width: 8),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(40),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: palette.borderSubtle, width: 1),
+              ),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              indicatorWeight: 2.5,
+              labelColor: palette.accentFg,
+              unselectedLabelColor: palette.textSecondary,
+              labelStyle:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              tabs: const [
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.tune_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Text('Visual Studio'),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 38,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.data_object_rounded, size: 15),
+                      SizedBox(width: 6),
+                      Text('JSON Editor'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
       body: TabBarView(
         controller: _tabController,
         children: [
-          _buildVisualTab(isDark),
-          _buildJsonTab(isDark),
+          _buildVisualTab(),
+          _buildJsonTab(),
         ],
       ),
     );
   }
 
-  // --- TAB 1: VISUAL STUDIO ---
-  Widget _buildVisualTab(bool isDark) {
+  Widget _buildVisualTab() {
+    final palette = HubPalette.of(context);
     final filteredSkills = _allSkills.where((s) {
-      final matchesCat = _skillCategoryFilter == 'All' || s.category == _skillCategoryFilter;
+      final matchesCat = _skillCategoryFilter == 'All' ||
+          s.category == _skillCategoryFilter;
       final query = _skillSearchController.text.toLowerCase().trim();
       final matchesQuery = query.isEmpty ||
           s.name.toLowerCase().contains(query) ||
@@ -346,478 +482,591 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
 
     final categories = ['All', ...{for (var s in _allSkills) s.category}];
 
-    return Form(
-      key: _formKey,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
+    final identityCard = CompactSectionCard(
+      title: 'Persona Identity',
+      icon: Icons.badge_outlined,
+      collapsible: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Basic Profile Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 24,
-                        backgroundColor: Theme.of(context).primaryColor.withOpacity(0.15),
-                        child: Icon(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                onTap: _showAvatarPickerDialog,
+                borderRadius: BorderRadius.circular(14),
+                child: Tooltip(
+                  message: 'Change Avatar',
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: palette.accentBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: palette.borderActive.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Icon(
                           _getIconData(_selectedAvatar),
-                          color: Theme.of(context).primaryColor,
-                          size: 28,
+                          color: palette.accentFg,
+                          size: 22,
                         ),
-                      ),
-                      const SizedBox(width: 16),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Persona Identity',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              'Define the agent role and display appearance',
-                              style: TextStyle(fontSize: 12, color: Colors.grey),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-                  TextFormField(
-                    controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Persona Name *',
-                      hintText: 'e.g. Work Productivity Specialist',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (val) => val == null || val.trim().isEmpty ? 'Name is required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _descController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Role Overview / Summary',
-                      hintText: 'e.g. Handles emails, slack chats, and calendar tasks',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Avatar Icon', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _avatarOptions.map((opt) {
-                      final isSelected = _selectedAvatar == opt['key'];
-                      return ChoiceChip(
-                        avatar: Icon(opt['icon'] as IconData, size: 16),
-                        label: Text(opt['label'] as String),
-                        selected: isSelected,
-                        onSelected: (selected) {
-                          if (selected) setState(() => _selectedAvatar = opt['key'] as String);
-                        },
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // 2. Behavioral Prompt Studio
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.psychology_outlined, color: Theme.of(context).primaryColor),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Behavioral Prompt Studio',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'System prompt instructions injected into the LLM context when this persona is active.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('Quick Style Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: _behaviorTemplates.map((t) {
-                      return ActionChip(
-                        avatar: const Icon(Icons.auto_awesome_rounded, size: 14),
-                        label: Text(t['title']!, style: const TextStyle(fontSize: 11)),
-                        onPressed: () {
-                          setState(() {
-                            _promptController.text = t['prompt']!;
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _promptController,
-                    maxLines: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Custom System Instructions',
-                      hintText: 'e.g. Prioritize communication accuracy and always verify recipient contact names.',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Creativity (Temperature):', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                      Text('${_temperature.toStringAsFixed(1)}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ],
-                  ),
-                  Slider(
-                    value: _temperature,
-                    min: 0.0,
-                    max: 1.5,
-                    divisions: 15,
-                    label: _temperature.toStringAsFixed(1),
-                    onChanged: (val) => setState(() => _temperature = val),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // 3. Scoped Skills Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.lock_outline_rounded, color: Theme.of(context).primaryColor),
-                          const SizedBox(width: 8),
-                          const Text('Scoped Skills', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).primaryColor.withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '${_assignedSkillIds.length} / ${_allSkills.length} assigned',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).primaryColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Only assigned skills are accessible to this agent persona, preventing cross-domain confusion.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Search & Filter Row
-                  TextField(
-                    controller: _skillSearchController,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      hintText: 'Search skills...',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  // Category Chips & Select/Clear All
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: categories.map((cat) {
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ChoiceChip(
-                                  label: Text(cat, style: const TextStyle(fontSize: 11)),
-                                  selected: _skillCategoryFilter == cat,
-                                  onSelected: (selected) {
-                                    if (selected) setState(() => _skillCategoryFilter = cat);
-                                  },
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          setState(() {
-                            if (_assignedSkillIds.length == _allSkills.length) {
-                              _assignedSkillIds.clear();
-                            } else {
-                              _assignedSkillIds = _allSkills.map((s) => s.id).toList();
-                            }
-                          });
-                        },
-                        child: Text(
-                          _assignedSkillIds.length == _allSkills.length ? 'Clear All' : 'Select All',
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 16),
-
-                  if (filteredSkills.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Center(
-                        child: Text('No skills match your search/filter.', style: TextStyle(color: Colors.grey)),
-                      ),
-                    )
-                  else
-                    ...filteredSkills.map((skill) {
-                      final isAssigned = _assignedSkillIds.contains(skill.id);
-                      return CheckboxListTile(
-                        value: isAssigned,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(skill.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                        subtitle: Text(
-                          '${skill.category} • ${skill.steps.length} steps • ${skill.parameters.length} params',
-                          style: const TextStyle(fontSize: 11, color: Colors.grey),
-                        ),
-                        secondary: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isAssigned
-                                ? Theme.of(context).primaryColor.withOpacity(0.12)
-                                : (isDark ? Colors.grey.shade800 : Colors.grey.shade200),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
+                        Positioned(
+                          right: 2,
+                          bottom: 2,
                           child: Icon(
-                            Icons.auto_stories_rounded,
-                            size: 18,
-                            color: isAssigned ? Theme.of(context).primaryColor : Colors.grey,
+                            Icons.edit_rounded,
+                            size: 10,
+                            color: palette.accentFg,
                           ),
                         ),
-                        onChanged: (checked) {
-                          setState(() {
-                            if (checked == true) {
-                              _assignedSkillIds.add(skill.id);
-                            } else {
-                              _assignedSkillIds.remove(skill.id);
-                            }
-                          });
-                        },
-                      );
-                    }),
-                ],
+                      ],
+                    ),
+                  ),
+                ),
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  controller: _nameController,
+                  style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
+                    labelText: 'Persona Name *',
+                    hintText: 'e.g. Work Productivity Specialist',
+                  ),
+                  validator: (val) => val == null || val.trim().isEmpty
+                      ? 'Name is required'
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _descController,
+            maxLines: 2,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Role Overview / Summary',
+              hintText: 'e.g. Handles emails, slack chats, and calendar tasks',
             ),
           ),
-          const SizedBox(height: 16),
-
-          // 4. Memory & Guardrails Card
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: palette.surfaceInset,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.memory_rounded, color: Theme.of(context).primaryColor),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Persona Memory & Guardrails',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      Text(
+                        'Default Persona',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.textPrimary,
                         ),
                       ),
-                      if (widget.personaToEdit != null && !widget.personaToEdit!.isDraft)
-                        TextButton.icon(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => PersonaMemoryScreen(
-                                  persona: _buildPersonaFromForm(),
-                                  aiService: _aiService,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.visibility_outlined, size: 16),
-                          label: const Text('Inspect', style: TextStyle(fontSize: 12)),
+                      Text(
+                        'Fallback when launching PrivateAgent',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: palette.textSecondary,
                         ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Retains durable facts, contact profiles, and recent interactions across tasks, routines, and chats.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                SizedBox(
+                  height: 30,
+                  child: Switch(
+                    value: _isDefault,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (val) => setState(() => _isDefault = val),
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Enable Stateful Memory',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    value: _memoryEnabled,
-                    onChanged: (val) => setState(() => _memoryEnabled = val),
-                  ),
-                  if (_memoryEnabled) ...[
-                    const Divider(height: 16),
-                    _buildGuardrailSlider(
-                      label: 'Prompt Injection Cap (chars)',
-                      value: _maxPromptChars,
-                      min: 600,
-                      max: 6000,
-                      divisions: 27,
-                      onChanged: (v) => setState(() => _maxPromptChars = v),
-                    ),
-                    _buildGuardrailSlider(
-                      label: 'Auto-Condense Threshold (episodes)',
-                      value: _condenseThreshold,
-                      min: 5,
-                      max: 40,
-                      divisions: 7,
-                      onChanged: (v) => setState(() => _condenseThreshold = v),
-                    ),
-                    _buildGuardrailSlider(
-                      label: 'Max Core Facts',
-                      value: _maxCoreFacts,
-                      min: 10,
-                      max: 60,
-                      divisions: 10,
-                      onChanged: (v) => setState(() => _maxCoreFacts = v),
-                    ),
-                    _buildGuardrailSlider(
-                      label: 'Max Contact / Entity Profiles',
-                      value: _maxEntityProfiles,
-                      min: 15,
-                      max: 150,
-                      divisions: 9,
-                      onChanged: (v) => setState(() => _maxEntityProfiles = v),
-                    ),
-                    _buildGuardrailSlider(
-                      label: 'Max Stored Episodes',
-                      value: _maxEpisodes,
-                      min: 10,
-                      max: 80,
-                      divisions: 14,
-                      onChanged: (v) => setState(() => _maxEpisodes = v),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // 5. Default Toggle
-          SwitchListTile(
-            title: const Text('Default Persona', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Use this persona when launching PrivateAgent'),
-            value: _isDefault,
-            onChanged: (val) => setState(() => _isDefault = val),
-          ),
-          const SizedBox(height: 24),
-
-          FilledButton.icon(
-            onPressed: _savePersona,
-            icon: const Icon(Icons.save_rounded),
-            label: const Text('Save Agent Persona', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ],
             ),
           ),
         ],
       ),
     );
-  }
 
-  Widget _buildGuardrailSlider({
-    required String label,
-    required int value,
-    required int min,
-    required int max,
-    required int divisions,
-    required ValueChanged<int> onChanged,
-  }) {
-    final clamped = value.clamp(min, max).toDouble();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-            Text('$value', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+    final behaviorCard = CompactSectionCard(
+      title: 'Behavioral Prompt',
+      icon: Icons.psychology_outlined,
+      collapsible: false,
+      trailing: PopupMenuButton<String>(
+        tooltip: 'Apply Style Preset',
+        onSelected: (prompt) => setState(() => _promptController.text = prompt),
+        itemBuilder: (ctx) => _behaviorTemplates
+            .map(
+              (t) => PopupMenuItem<String>(
+                value: t['prompt']!,
+                child: Text(t['title']!, style: const TextStyle(fontSize: 13)),
+              ),
+            )
+            .toList(),
+        child: MicroMetaPill(
+          icon: Icons.auto_awesome_rounded,
+          label: 'Presets ▾',
+          fg: palette.accentFg,
+          bg: palette.accentBg,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextFormField(
+            controller: _promptController,
+            maxLines: 4,
+            style: TextStyle(fontSize: 13, color: palette.textPrimary),
+            decoration: palette.inputDecoration(
+              labelText: 'Custom System Instructions',
+              hintText:
+                  'e.g. Prioritize communication accuracy and verify recipients.',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(Icons.thermostat_rounded,
+                  size: 16, color: palette.textSecondary),
+              const SizedBox(width: 6),
+              Text(
+                'Creativity',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textSecondary,
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  value: _temperature,
+                  min: 0.0,
+                  max: 1.5,
+                  divisions: 15,
+                  label: _temperature.toStringAsFixed(1),
+                  onChanged: (val) => setState(() => _temperature = val),
+                ),
+              ),
+              MicroMetaPill(
+                label: _temperature.toStringAsFixed(1),
+                fg: palette.infoFg,
+                bg: palette.infoBg,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final scopedSkillsCard = CompactSectionCard(
+      title: 'Scoped Skills',
+      icon: Icons.lock_outline_rounded,
+      collapsible: true,
+      initiallyExpanded: false,
+      expandOnWideTablet: true,
+      summary: '${_assignedSkillIds.length} / ${_allSkills.length} assigned',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _skillSearchController,
+                  onChanged: (_) => setState(() {}),
+                  style: TextStyle(fontSize: 12.5, color: palette.textPrimary),
+                  decoration: palette.inputDecoration(
+                    hintText: 'Filter skills...',
+                    prefixIcon: Icon(Icons.search_rounded,
+                        size: 17, color: palette.textSecondary),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 7),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: palette.accentFg,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () {
+                  setState(() {
+                    if (_assignedSkillIds.length == _allSkills.length) {
+                      _assignedSkillIds.clear();
+                    } else {
+                      _assignedSkillIds = _allSkills.map((s) => s.id).toList();
+                    }
+                  });
+                },
+                child: Text(
+                  _assignedSkillIds.length == _allSkills.length
+                      ? 'Clear All'
+                      : 'Select All',
+                  style: const TextStyle(
+                      fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: categories.map((cat) {
+                final isSelected = _skillCategoryFilter == cat;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => setState(() => _skillCategoryFilter = cat),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? palette.filledPrimaryBg
+                            : palette.surfaceInset,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: isSelected
+                              ? palette.filledPrimaryBg
+                              : palette.borderSubtle,
+                        ),
+                      ),
+                      child: Text(
+                        cat,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w500,
+                          color: isSelected
+                              ? palette.filledPrimaryFg
+                              : palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (filteredSkills.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: Text(
+                  'No skills match your filter.',
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
+                ),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: filteredSkills.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 4),
+                itemBuilder: (context, idx) {
+                  final skill = filteredSkills[idx];
+                  final isAssigned = _assignedSkillIds.contains(skill.id);
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: () {
+                      setState(() {
+                        if (isAssigned) {
+                          _assignedSkillIds.remove(skill.id);
+                        } else {
+                          _assignedSkillIds.add(skill.id);
+                        }
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isAssigned
+                            ? palette.accentBg
+                            : palette.surfaceInset,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: isAssigned
+                              ? palette.borderActive.withValues(alpha: 0.45)
+                              : palette.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Checkbox(
+                              value: isAssigned,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onChanged: (checked) {
+                                setState(() {
+                                  if (checked == true) {
+                                    if (!_assignedSkillIds.contains(skill.id)) {
+                                      _assignedSkillIds.add(skill.id);
+                                    }
+                                  } else {
+                                    _assignedSkillIds.remove(skill.id);
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  skill.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  '${skill.category} · ${skill.steps.length} steps',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: palette.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final memoryCard = CompactSectionCard(
+      title: 'Memory & Guardrails',
+      icon: Icons.memory_rounded,
+      collapsible: true,
+      initiallyExpanded: false,
+      expandOnWideTablet: true,
+      summary: _memoryEnabled
+          ? 'Enabled · $_maxPromptChars chars · $_maxCoreFacts facts'
+          : 'Memory disabled',
+      trailing: widget.personaToEdit != null && !widget.personaToEdit!.isDraft
+          ? TextButton.icon(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                foregroundColor: palette.accentFg,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => PersonaMemoryScreen(
+                      persona: _buildPersonaFromForm(),
+                      aiService: _aiService,
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.visibility_outlined, size: 15),
+              label: const Text('Inspect', style: TextStyle(fontSize: 11.5)),
+            )
+          : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: palette.surfaceInset,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Enable Stateful Memory',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        'Retains facts, contact profiles, and episodes',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  height: 30,
+                  child: Switch(
+                    value: _memoryEnabled,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (val) => setState(() => _memoryEnabled = val),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_memoryEnabled) ...[
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final twoCols = constraints.maxWidth >= 300;
+                final fields = [
+                  CompactStepperField(
+                    label: 'Prompt Injection Cap',
+                    value: _maxPromptChars,
+                    min: 600,
+                    max: 6000,
+                    step: 200,
+                    suffix: 'c',
+                    onChanged: (v) => setState(() => _maxPromptChars = v),
+                  ),
+                  CompactStepperField(
+                    label: 'Auto-Condense',
+                    value: _condenseThreshold,
+                    min: 5,
+                    max: 40,
+                    step: 5,
+                    suffix: ' ep',
+                    onChanged: (v) => setState(() => _condenseThreshold = v),
+                  ),
+                  CompactStepperField(
+                    label: 'Max Core Facts',
+                    value: _maxCoreFacts,
+                    min: 10,
+                    max: 60,
+                    step: 5,
+                    onChanged: (v) => setState(() => _maxCoreFacts = v),
+                  ),
+                  CompactStepperField(
+                    label: 'Max Profiles',
+                    value: _maxEntityProfiles,
+                    min: 15,
+                    max: 150,
+                    step: 15,
+                    onChanged: (v) => setState(() => _maxEntityProfiles = v),
+                  ),
+                  CompactStepperField(
+                    label: 'Max Episodes',
+                    value: _maxEpisodes,
+                    min: 10,
+                    max: 80,
+                    step: 5,
+                    onChanged: (v) => setState(() => _maxEpisodes = v),
+                  ),
+                ];
+
+                if (!twoCols) {
+                  return Column(
+                    children: [
+                      for (var i = 0; i < fields.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 8),
+                        fields[i],
+                      ],
+                    ],
+                  );
+                }
+
+                final rows = <Widget>[];
+                for (var i = 0; i < fields.length; i += 2) {
+                  if (i > 0) rows.add(const SizedBox(height: 8));
+                  rows.add(
+                    Row(
+                      children: [
+                        Expanded(child: fields[i]),
+                        const SizedBox(width: 8),
+                        if (i + 1 < fields.length)
+                          Expanded(child: fields[i + 1])
+                        else
+                          const Expanded(child: SizedBox.shrink()),
+                      ],
+                    ),
+                  );
+                }
+                return Column(children: rows);
+              },
+            ),
           ],
-        ),
-        Slider(
-          value: clamped,
-          min: min.toDouble(),
-          max: max.toDouble(),
-          divisions: divisions,
-          label: '$value',
-          onChanged: (v) => onChanged(v.round()),
-        ),
-      ],
+        ],
+      ),
+    );
+
+    return Form(
+      key: _formKey,
+      child: ResponsiveTwoColumnEditor(
+        leftChildren: [identityCard, behaviorCard],
+        rightChildren: [scopedSkillsCard, memoryCard],
+      ),
     );
   }
 
-  // --- TAB 2: RAW JSON CODE EDITOR ---
-  Widget _buildJsonTab(bool isDark) {
+  Widget _buildJsonTab() {
+    final palette = HubPalette.of(context);
     return Column(
       children: [
-        // Action toolbar
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: palette.surfaceHeader,
+            border: Border(bottom: BorderSide(color: palette.borderSubtle)),
+          ),
           child: Row(
             children: [
-              const Icon(Icons.code_rounded, size: 18),
+              Icon(Icons.code_rounded, size: 17, color: palette.accentFg),
               const SizedBox(width: 8),
-              const Text('Persona JSON Schema', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              Text(
+                'Persona JSON Schema',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                  color: palette.textPrimary,
+                ),
+              ),
               const Spacer(),
               TextButton.icon(
-                icon: const Icon(Icons.format_align_left_rounded, size: 16),
+                icon: const Icon(Icons.format_align_left_rounded, size: 15),
                 label: const Text('Format', style: TextStyle(fontSize: 12)),
                 onPressed: () {
                   try {
@@ -831,37 +1080,42 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
                 },
               ),
               IconButton(
-                icon: const Icon(Icons.copy_rounded, size: 18),
+                icon: Icon(Icons.copy_rounded,
+                    size: 17, color: palette.textSecondary),
                 tooltip: 'Copy JSON',
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: _jsonController.text));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Persona JSON copied to clipboard!')),
+                    const SnackBar(
+                        content: Text('Persona JSON copied to clipboard!')),
                   );
                 },
               ),
             ],
           ),
         ),
-
         if (_jsonError != null)
           Container(
-            padding: const EdgeInsets.all(12),
-            color: Colors.redAccent.withOpacity(0.15),
+            padding: const EdgeInsets.all(10),
+            color: palette.dangerBg,
             child: Row(
               children: [
-                const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 20),
+                Icon(Icons.error_outline_rounded,
+                    color: palette.dangerFg, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _jsonError!,
-                    style: const TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      color: palette.dangerFg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -869,13 +1123,14 @@ class _PersonaEditorScreenState extends State<PersonaEditorScreen>
               controller: _jsonController,
               maxLines: null,
               expands: true,
-              style: const TextStyle(
+              textAlignVertical: TextAlignVertical.top,
+              style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12.5,
                 height: 1.4,
+                color: palette.textPrimary,
               ),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
+              decoration: palette.inputDecoration(
                 hintText: '{\n  "id": "...",\n  "name": "..."\n}',
               ),
             ),
