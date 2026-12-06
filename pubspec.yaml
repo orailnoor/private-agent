@@ -49,7 +49,7 @@ dependencies:
   # Hands-free Jarvis voice + secure key storage
   flutter_secure_storage: ^11.2.0
   porcupine_flutter: ^3.0.5
-  record: ^5.2.1
+  record: ^6.0.0
 
 dependency_overrides:
   flutter_overlay_window:
