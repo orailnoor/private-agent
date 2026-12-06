@@ -46,6 +46,11 @@ dependencies:
   flutter_overlay_window: ^0.5.0
   flutter_markdown: ^0.7.7+1
 
+  # Hands-free Jarvis voice + secure key storage
+  flutter_secure_storage: ^9.2.2
+  porcupine_flutter: ^3.0.5
+  record: ^5.2.1
+
 dependency_overrides:
   flutter_overlay_window:
     path: ./local_plugins/flutter_overlay_window

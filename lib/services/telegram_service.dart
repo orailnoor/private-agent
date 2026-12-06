@@ -4,12 +4,14 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'action_handler.dart';
 import 'ai_service.dart';
+import 'secure_store.dart';
 
 class TelegramService {
   final ActionHandler _actionHandler;
   final AiService _aiService;
   
   String _botToken = '';
+  String _allowedChatId = '';
   bool _isEnabled = false;
   int _lastUpdateId = 0;
   bool _isPolling = false;
@@ -18,11 +20,13 @@ class TelegramService {
   TelegramService(this._actionHandler, this._aiService);
 
   String get botToken => _botToken;
+  String get allowedChatId => _allowedChatId;
   bool get isEnabled => _isEnabled;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    _botToken = prefs.getString('telegram_bot_token') ?? '';
+    _botToken = await SecureStore.read('telegram_bot_token') ?? '';
+    _allowedChatId = prefs.getString('telegram_allowed_chat_id') ?? '';
     _isEnabled = prefs.getBool('telegram_enabled') ?? false;
 
     if (_isEnabled && _botToken.isNotEmpty) {
@@ -30,11 +34,19 @@ class TelegramService {
     }
   }
 
-  Future<void> saveSettings({required String botToken, required bool isEnabled}) async {
+  Future<void> saveSettings({
+    required String botToken,
+    required bool isEnabled,
+    String? allowedChatId,
+  }) async {
     _botToken = botToken;
     _isEnabled = isEnabled;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('telegram_bot_token', _botToken);
+    await SecureStore.write('telegram_bot_token', _botToken);
+    if (allowedChatId != null) {
+      _allowedChatId = allowedChatId;
+      await prefs.setString('telegram_allowed_chat_id', allowedChatId);
+    }
     await prefs.setBool('telegram_enabled', _isEnabled);
 
     if (_isEnabled && _botToken.isNotEmpty) {
@@ -97,6 +109,16 @@ class TelegramService {
   }
 
   Future<void> _handleIncomingMessage(String chatId, String text) async {
+    // SECURITY: only the paired chat may control the phone.
+    if (_allowedChatId.isEmpty) {
+      await _sendMessage(
+        chatId,
+        'Not paired yet. Your chat ID is $chatId. Enter it in PrivateAgent > Settings > Telegram to pair this chat.',
+      );
+      return;
+    }
+    if (chatId != _allowedChatId) return; // silently ignore strangers
+
     // Acknowledge receipt
     await _sendMessage(chatId, '🤖 Received: "$text". Working on it...');
 
@@ -112,6 +134,7 @@ class TelegramService {
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
+          remote: true,
           onProgress: (msg) {
             // Send progress updates back to telegram
             _sendMessage(chatId, '⏳ $msg');

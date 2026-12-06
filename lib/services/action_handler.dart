@@ -22,6 +22,17 @@ class ActionHandler {
   ShizukuService get shizuku => _shizuku;
   ScreenAutomationService get screenAutomation => _screenAutomation;
 
+  /// Actions that can cost money, reach other people or run shell commands.
+  static const Set<String> _riskyActions = {
+    'send_sms',
+    'make_call',
+    'send_email',
+    'run_adb_command',
+  };
+
+  /// Set by the UI: asks the user to approve a risky action.
+  Future<bool> Function(String description)? confirmRisky;
+
   /// The currently running task executor, if any
   TaskExecutor? _currentExecutor;
 
@@ -30,9 +41,33 @@ class ActionHandler {
     AgentAction action, {
     AiService? aiService,
     void Function(String)? onProgress,
+    bool remote = false,
   }) async {
     try {
       String result;
+
+      if (_riskyActions.contains(action.action)) {
+        if (remote) {
+          return AgentActionResult(
+            actionType: action.action,
+            success: false,
+            details: 'Blocked: ${action.action} cannot be triggered remotely.',
+          );
+        }
+        final ask = confirmRisky;
+        if (ask != null) {
+          final ok = await ask(
+            '${action.action}: ${action.params}',
+          );
+          if (!ok) {
+            return AgentActionResult(
+              actionType: action.action,
+              success: false,
+              details: 'Cancelled: not confirmed.',
+            );
+          }
+        }
+      }
 
       switch (action.action) {
         case 'open_app':

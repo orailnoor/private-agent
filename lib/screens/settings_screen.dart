@@ -6,6 +6,9 @@ import '../services/ai_service.dart';
 import '../services/shizuku_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/telegram_service.dart';
+import '../services/jarvis_controller.dart';
+import '../services/cloud_stt_service.dart';
+import '../services/secure_store.dart';
 import 'task_history_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
@@ -35,6 +38,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   late TextEditingController _baseUrlController;
   late TextEditingController _modelController;
   late TextEditingController _telegramTokenController;
+  final TextEditingController _telegramChatIdController = TextEditingController();
+  final TextEditingController _picoKeyController = TextEditingController();
+  final TextEditingController _sttKeyController = TextEditingController();
+  bool _jarvisOn = JarvisController.instance.isActive;
   bool _obscureKey = true;
   bool _telegramEnabled = false;
   double _maxSteps = 15;
@@ -59,6 +66,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       text: widget.telegramService.botToken,
     );
     _telegramEnabled = widget.telegramService.isEnabled;
+    _telegramChatIdController.text = widget.telegramService.allowedChatId;
+    _loadJarvisKeys();
     _maxSteps = widget.aiService.rawMaxSteps.toDouble();
     _disableMaxSteps = widget.aiService.disableMaxSteps;
     _temperature = widget.aiService.temperature;
@@ -73,6 +82,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _baseUrlController.addListener(_autoSave);
     _modelController.addListener(_autoSave);
     _telegramTokenController.addListener(_autoSave);
+    _telegramChatIdController.addListener(_autoSave);
     _maxTokensController.addListener(_autoSave);
 
     _checkPermissions();
@@ -99,11 +109,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     _baseUrlController.removeListener(_autoSave);
     _modelController.removeListener(_autoSave);
     _telegramTokenController.removeListener(_autoSave);
+    _telegramChatIdController.removeListener(_autoSave);
     _maxTokensController.removeListener(_autoSave);
     _apiKeyController.dispose();
     _baseUrlController.dispose();
     _modelController.dispose();
     _telegramTokenController.dispose();
+    _telegramChatIdController.dispose();
+    _picoKeyController.dispose();
+    _sttKeyController.dispose();
     _maxTokensController.dispose();
     super.dispose();
   }
@@ -145,6 +159,43 @@ class _SettingsScreenState extends State<SettingsScreen>
     setState(() => _permissions[name] = status);
   }
 
+  Future<void> _loadJarvisKeys() async {
+    final pico = await SecureStore.read(JarvisController.picovoiceKeyName);
+    final stt = await SecureStore.read(CloudSttService.keyName);
+    if (!mounted) return;
+    setState(() {
+      _picoKeyController.text = pico ?? '';
+      _sttKeyController.text = stt ?? '';
+    });
+  }
+
+  Future<void> _toggleJarvis(bool value) async {
+    if (value) {
+      await SecureStore.write(
+        JarvisController.picovoiceKeyName,
+        _picoKeyController.text.trim(),
+      );
+      await SecureStore.write(
+        CloudSttService.keyName,
+        _sttKeyController.text.trim(),
+      );
+      final error = await JarvisController.instance.enable();
+      if (!mounted) return;
+      if (error != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error)),
+        );
+        setState(() => _jarvisOn = false);
+        return;
+      }
+      setState(() => _jarvisOn = true);
+    } else {
+      await JarvisController.instance.disable();
+      if (!mounted) return;
+      setState(() => _jarvisOn = false);
+    }
+  }
+
   void _autoSave() {
     widget.aiService.saveSettings(
       apiKey: _apiKeyController.text.trim(),
@@ -154,6 +205,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     widget.telegramService.saveSettings(
       botToken: _telegramTokenController.text.trim(),
+      allowedChatId: _telegramChatIdController.text.trim(),
       isEnabled: _telegramEnabled,
     );
 
@@ -765,6 +817,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                   prefixIcon: const Icon(Icons.send_rounded, size: 18),
                 ),
               ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _telegramChatIdController,
+                keyboardType: TextInputType.number,
+                decoration: _buildInputDecoration(
+                  labelText: 'Allowed Telegram Chat ID (required)',
+                  hintText: 'Message your bot once to see your chat ID',
+                  prefixIcon: const Icon(Icons.lock_outline, size: 18),
+                ),
+              ),
               SwitchListTile(
                 title: const Text('Enable Telegram Bot'),
                 subtitle: const Text('Allows remote control via Telegram chat'),
@@ -773,6 +835,44 @@ class _SettingsScreenState extends State<SettingsScreen>
                   setState(() => _telegramEnabled = val);
                   _autoSave();
                 },
+                contentPadding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+
+          // Hands-free Jarvis voice card
+          _buildSettingsCard(
+            icon: Icons.mic_none_rounded,
+            title: 'Jarvis (hands-free voice)',
+            subtitle: 'Say "Jarvis", then give a command',
+            isDark: isDark,
+            children: [
+              TextField(
+                controller: _picoKeyController,
+                obscureText: true,
+                decoration: _buildInputDecoration(
+                  labelText: 'Picovoice AccessKey (wake word)',
+                  hintText: 'From console.picovoice.ai',
+                  prefixIcon: const Icon(Icons.key_rounded, size: 18),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _sttKeyController,
+                obscureText: true,
+                decoration: _buildInputDecoration(
+                  labelText: 'Groq API key (speech to text)',
+                  hintText: 'From console.groq.com',
+                  prefixIcon: const Icon(Icons.graphic_eq_rounded, size: 18),
+                ),
+              ),
+              SwitchListTile(
+                title: const Text('Enable hands-free Jarvis'),
+                subtitle: const Text(
+                  'Keeps a notification running and listens for the wake word',
+                ),
+                value: _jarvisOn,
+                onChanged: _toggleJarvis,
                 contentPadding: EdgeInsets.zero,
               ),
             ],

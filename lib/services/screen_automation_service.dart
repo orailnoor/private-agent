@@ -1,3 +1,4 @@
+import 'sensitive_apps.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
@@ -89,6 +90,9 @@ class ScreenAutomationService {
 
     final buffer = StringBuffer();
     final pkg = await getCurrentPackage();
+    if (SensitiveApps.isSensitive(pkg)) {
+      return 'SENSITIVE APP ($pkg): screen contents are hidden for your privacy. Do not read or operate this app. Tell the user you cannot help inside it and finish the task.';
+    }
     if (pkg != null) {
       buffer.writeln('Current app: $pkg');
     }
@@ -149,6 +153,9 @@ class ScreenAutomationService {
 
     final buffer = StringBuffer();
     final pkg = await getCurrentPackage();
+    if (SensitiveApps.isSensitive(pkg)) {
+      return 'SENSITIVE APP ($pkg): screen contents are hidden for your privacy. Do not read or operate this app. Tell the user you cannot help inside it and finish the task.';
+    }
     if (pkg != null) {
       buffer.writeln('APP: $pkg');
     }
