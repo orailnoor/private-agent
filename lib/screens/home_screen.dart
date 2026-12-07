@@ -9,6 +9,7 @@ import '../services/action_handler.dart';
 import '../services/voice_service.dart';
 import '../widgets/message_bubble.dart';
 import '../services/telegram_service.dart';
+import '../services/jarvis_controller.dart';
 import '../services/chat_history_service.dart';
 import '../services/notification_service.dart';
 import 'settings_screen.dart';
@@ -56,6 +57,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _startOverlayHistorySync();
     // Register as the handler for overlay bubble tasks
     onOverlayTask = (task) => _sendMessage(task);
+    _actionHandler.confirmRisky = _confirmRisky;
+    JarvisController.instance.onCommand = _handleVoiceCommand;
+    JarvisController.instance.onMessage = (m) => _voiceService.speak(m);
   }
 
   Future<void> _initServices() async {
@@ -64,6 +68,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _voiceService.init();
     await _telegramService.init();
     await _actionHandler.shizuku.checkAvailability();
+    await JarvisController.instance.restoreIfEnabled();
 
     if (mounted) {
       setState(() {});
@@ -297,6 +302,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }
     });
+  }
+
+  /// Voice command from the wake word: always runs in agent mode, then reads
+  /// the result of device actions out loud.
+  Future<void> _handleVoiceCommand(String text) async {
+    if (!mounted) return;
+    setState(() => _mode = 'agent');
+    await _sendMessage(text);
+    if (!mounted || _messages.isEmpty) return;
+    final last = _messages.last;
+    if (!last.isUser && last.actionResult != null) {
+      _voiceService.speak(last.content);
+    }
+  }
+
+  /// Asks the user to approve SMS, calls, email and shell commands.
+  Future<bool> _confirmRisky(String description) async {
+    if (!mounted) return false;
+    _voiceService.speak('I need your confirmation on the screen.');
+    final approved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirm action'),
+        content: Text(description),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Allow'),
+          ),
+        ],
+      ),
+    ).timeout(const Duration(seconds: 60), onTimeout: () => false);
+    return approved ?? false;
   }
 
   Future<void> _toggleVoice() async {

@@ -42,6 +42,21 @@ class MainActivity : FlutterActivity() {
         )
 
         registerAccessibilityChannel(flutterEngine, this)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.privateagent/wake")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        startForegroundService(Intent(this, WakeForegroundService::class.java))
+                        result.success(true)
+                    }
+                    "stop" -> {
+                        stopService(Intent(this, WakeForegroundService::class.java))
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     companion object {

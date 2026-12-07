@@ -17,6 +17,7 @@
         android:name="android.permission.SYSTEM_ALERT_WINDOW"
         tools:node="remove" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- For speech recognition -->
     <queries>
@@ -46,6 +47,8 @@
 
     <application
         android:label="PrivateAgent"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 
@@ -73,6 +76,11 @@
                 <action android:name="com.orailnoor.privateagent.REGISTER_BACKGROUND_CHANNELS" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".WakeForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- Provide required meta-data for flutter -->
 
