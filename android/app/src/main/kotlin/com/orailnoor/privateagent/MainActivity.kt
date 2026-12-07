@@ -1394,7 +1394,7 @@ class MainActivity : FlutterActivity() {
 
                         "isUserInteracting" -> {
                             val windowMs = (call.argument<Number>("windowMs")?.toLong()) ?: 30000L
-                            result.success(AgentAccessibilityService.isUserActivelyInteracting(windowMs))
+                            result.success(AgentAccessibilityService.isUserActivelyInteracting(appCtx, windowMs))
                         }
 
                         "wakeScreen" -> {

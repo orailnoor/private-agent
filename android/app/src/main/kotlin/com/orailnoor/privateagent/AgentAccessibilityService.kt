@@ -2,7 +2,11 @@ package com.orailnoor.privateagent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
@@ -15,6 +19,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Display
@@ -51,13 +57,20 @@ class AgentAccessibilityService : AccessibilityService() {
     private var renderedOverlayQueuedCount: Int = -1
     private var renderedOverlayDockedRight: Boolean? = null
     private var lastRenderedTaskLabel: String? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
 
     companion object {
+        private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+        private const val AGENT_ACTION_SUPPRESSION_MS = 2000L
+
         var instance: AgentAccessibilityService? = null
             private set
 
         var eventListener: ((Map<String, Any>) -> Unit)? = null
-        var lastUserInteractionTime: Long = 0L
+        @Volatile
+        private var lastUserInteractionElapsedMs: Long = 0L
+        @Volatile
+        private var agentActionSuppressUntilElapsedMs: Long = 0L
         private val keepAwakeOwners = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         @Volatile
         private var stopOverlayExplicitVisible: Boolean = false
@@ -68,8 +81,47 @@ class AgentAccessibilityService : AccessibilityService() {
 
         fun isRunning(): Boolean = instance != null
 
+        fun clearUserInteractionState() {
+            lastUserInteractionElapsedMs = 0L
+        }
+
+        private fun markAgentAction(gestureDurationMs: Long = 0L) {
+            val until = SystemClock.elapsedRealtime() +
+                gestureDurationMs.coerceAtLeast(0L) +
+                AGENT_ACTION_SUPPRESSION_MS
+            if (until > agentActionSuppressUntilElapsedMs) {
+                agentActionSuppressUntilElapsedMs = until
+            }
+        }
+
+        private fun isAgentAutomationEvent(): Boolean {
+            if (hasKeepAwakeOwners() || MacroForegroundService.isExecutingRoutine) {
+                return true
+            }
+            return SystemClock.elapsedRealtime() < agentActionSuppressUntilElapsedMs
+        }
+
+        private fun isDeviceInteractiveAndUnlocked(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive != true) return false
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isKeyguardLocked == true) return false
+            return true
+        }
+
         fun isUserActivelyInteracting(windowMs: Long = 30000L): Boolean {
-            return (System.currentTimeMillis() - lastUserInteractionTime) < windowMs
+            return isUserActivelyInteracting(instance, windowMs)
+        }
+
+        fun isUserActivelyInteracting(context: Context?, windowMs: Long = 30000L): Boolean {
+            if (windowMs <= 0L) return false
+            val ctx = context ?: instance ?: return false
+            if (instance == null) return false
+            if (!isDeviceInteractiveAndUnlocked(ctx)) return false
+            val lastInteraction = lastUserInteractionElapsedMs
+            if (lastInteraction <= 0L) return false
+            val elapsed = SystemClock.elapsedRealtime() - lastInteraction
+            return elapsed in 0L until windowMs
         }
 
         fun updateStopOverlay(visible: Boolean, label: String? = null, queuedCount: Int = 0) {
@@ -128,6 +180,8 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        clearUserInteractionState()
+        registerScreenStateReceiver()
         if (MacroForegroundService.isExecutingRoutine) {
             acquireKeepAwake("fgs_execution")
             renderStopOverlay(true, stopOverlayLabel, stopOverlayQueuedCount)
@@ -139,24 +193,87 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
-        
-        // Track recent interactions from other apps to detect active phone usage
-        if (event.packageName?.toString() != ownPackageName) {
-            when (event.eventType) {
-                AccessibilityEvent.TYPE_VIEW_CLICKED,
-                AccessibilityEvent.TYPE_VIEW_SCROLLED,
-                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
-                    lastUserInteractionTime = System.currentTimeMillis()
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    clearUserInteractionState()
                 }
             }
         }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+            screenStateReceiver = receiver
+        } catch (e: Exception) {
+            android.util.Log.w("AgentAccessibility", "Failed to register screen state receiver: ${e.message}")
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val receiver = screenStateReceiver ?: return
+        screenStateReceiver = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {}
+    }
+
+    private fun isEditableTextChangeEvent(event: AccessibilityEvent): Boolean {
+        val source = event.source
+        if (source != null) {
+            return try {
+                source.isEditable
+            } finally {
+                source.recycle()
+            }
+        }
+        val cls = event.className?.toString().orEmpty()
+        return cls.contains("EditText", ignoreCase = true)
+    }
+
+    private fun trackUserInteractionIfGenuine(event: AccessibilityEvent, pkg: String) {
+        val isSystemUi = pkg == SYSTEM_UI_PACKAGE
+        val candidateEvent = when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> true
+
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> !isSystemUi
+
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> !isSystemUi
+
+            else -> false
+        }
+        if (!candidateEvent) return
+        if (isAgentAutomationEvent()) return
+        if (!isDeviceInteractiveAndUnlocked(this)) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED &&
+            !isEditableTextChangeEvent(event)
+        ) {
+            return
+        }
+
+        lastUserInteractionElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+
+        val pkg = event.packageName?.toString()
+        // Track recent interactions from other apps to detect active phone usage
+        if (!pkg.isNullOrEmpty() && pkg != ownPackageName) {
+            trackUserInteractionIfGenuine(event, pkg)
+        }
 
         val listener = eventListener ?: return
-        
+
         // Filter out events from our own app so we don't record the Stop Overlay button clicks
-        if (event.packageName?.toString() == ownPackageName) return
+        if (pkg == ownPackageName) return
         
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -193,6 +310,8 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        unregisterScreenStateReceiver()
+        clearUserInteractionState()
         setKeepScreenAwakeOverlay(false)
         renderStopOverlay(false, null, 0)
         super.onDestroy()
@@ -383,8 +502,11 @@ class AgentAccessibilityService : AccessibilityService() {
         while (clickTarget != null && !clickTarget.isClickable) {
             clickTarget = clickTarget.parent
         }
-        if (clickTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-            return true
+        if (clickTarget != null) {
+            markAgentAction()
+            if (clickTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
         }
 
         val rect = Rect()
@@ -402,6 +524,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
             .build()
+        markAgentAction(100L)
         return dispatchGesture(gesture, null, null)
     }
 
@@ -419,6 +542,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             if (editNode != null) {
+                markAgentAction()
                 editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 val args = Bundle()
                 args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -441,6 +565,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     continue
                 }
                 val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (focused != null) {
+                    markAgentAction()
+                }
                 val submitted = focused?.performAction(
                     AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
                 ) == true
@@ -529,6 +656,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             val scrollNode = findScrollableNode(root, targetText)
             if (scrollNode != null) {
+                markAgentAction()
                 val action = when (direction.lowercase()) {
                     "down", "forward" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                     "up", "backward" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
@@ -568,21 +696,25 @@ class AgentAccessibilityService : AccessibilityService() {
 
     /** Press the global back button */
     fun pressBack(): Boolean {
+        markAgentAction()
         return performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
     /** Press the global home button */
     fun pressHome(): Boolean {
+        markAgentAction()
         return performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
     /** Open recent apps */
     fun openRecents(): Boolean {
+        markAgentAction()
         return performGlobalAction(GLOBAL_ACTION_RECENTS)
     }
 
     /** Open notifications */
     fun openNotifications(): Boolean {
+        markAgentAction()
         return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
     }
 
@@ -1049,7 +1181,9 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Lock device screen (requires Android 9+ / API 28) */
     fun lockScreen(): Boolean {
         clearAllKeepAwake()
+        clearUserInteractionState()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            markAgentAction()
             performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
         } else {
             false
@@ -1064,6 +1198,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
+        markAgentAction(durationMs)
         return dispatchGesture(gesture, null, null)
     }
 
@@ -1074,6 +1209,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 1000))
             .build()
+        markAgentAction(1000L)
         return dispatchGesture(gesture, null, null)
     }
 
