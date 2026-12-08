@@ -21,6 +21,7 @@
 - [Setup Instructions (Including 100% Free Tier)](#setup-instructions-including-100-free-tier)
 - [Knowledge Base & Technical Documentation](#knowledge-base--technical-documentation)
 - [Testing](#testing)
+- [Credits & Attribution](#credits--attribution)
 - [License](#license)
 
 ---
@@ -411,8 +412,18 @@ Test files:
 - `test/llm_composer_and_transfer_test.dart` — Draft isolation, promotion/rollback, composable sub-skills, LLM composer, Evaluation diffs/dry-runs, TransferBundle v1
 - `test/persona_memory_test.dart` — 3-tier memory models, atomic disk persistence, budgeted screen-aware retrieval, reflection, condensation, and bundle replication
 - `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, and `RoutineEditorScreen` widget tests
+- `test/settings_screen_test.dart` & `test/about_screen_test.dart` — Settings scroll stability, About summary card, live version retrieval, GitHub/documentation/releases links, and credits attribution
 - `test/task_queue_and_stop_test.dart` — `TaskQueueService` FIFO serialization & jitter, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab widget tests, and `AgentRuntimeService` headless initialization
 - `test/telegram_ecosystem_test.dart` — `PersonaRouterService`, inline-keyboard confirmation/timeout, chunking, multipart uploads, slash commands, and `final_response` extraction
+
+---
+
+## Credits & Attribution
+
+- **Maintainer & Current Evolution:** [Nozel Rosario (@nozelrosario)](https://github.com/nozelrosario) — Lead developer & maintainer of [`nozelrosario/private-ai-agent`](https://github.com/nozelrosario/private-ai-agent), independently evolved with custom skills, personas, 3-tier persona memory, multi-trigger routines, unified FIFO queue/stop controls, Telegram ecosystem, and dual-channel CI releases.
+- **Upstream Origin & Original Contributors:**
+  - [Orailnoor (@orailnoor)](https://github.com/orailnoor) — Original creator of PrivateAgent ([`orailnoor/private-agent`](https://github.com/orailnoor/private-agent)).
+  - [Tech Jarves (@techjarves)](https://github.com/techjarves) — Original fork contributor (early UI modernization, overlay handoff groundwork, and model preset support).
 
 ---
 

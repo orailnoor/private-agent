@@ -119,7 +119,7 @@ private-ai-agent/
 │   │   ├── feature_flags.dart               # Compile-time toggles (floatingOverlayEnabled)
 │   │   └── flavor_config.dart               # Runtime stable/beta package & label resolution
 │   ├── models/                              # 10 data models (Actions, Personas, Skills, Memory, Triggers, Bundles)
-│   ├── screens/                             # 11 UI screens (Home, Onboarding, Settings, Hub, Studios, Workbench, etc.)
+│   ├── screens/                             # 12 UI screens (Home, Onboarding, Settings, About, Hub, Studios, Workbench, etc.)
 │   ├── services/                            # 28 services (AI, Runtime, Queue, Routers, Memory, Triggers, Telegram, etc.)
 │   ├── utils/
 │   │   └── json_helpers.dart                # Defensive type coercion for LLM/persisted JSON

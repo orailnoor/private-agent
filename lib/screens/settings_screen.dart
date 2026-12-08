@@ -15,10 +15,11 @@ import 'skills_personas_screen.dart';
 import 'skill_editor_screen.dart';
 import 'persona_editor_screen.dart';
 import 'transfer_hub_screen.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'about_screen.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import '../config/feature_flags.dart';
 import '../config/flavor_config.dart';
+import '../widgets/compact_hub_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
   final AiService aiService;
@@ -72,6 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   List<AgentPersona> _allPersonas = [];
   List<CustomSkill> _allSkills = [];
   AgentPersona? _currentActivePersona;
+  AppVersionInfo _appVersionInfo = AppVersionInfo.fallback();
 
   final Map<String, PermissionStatus> _permissions = {};
 
@@ -108,11 +110,20 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     _checkPermissions();
     _loadBackgroundSettings();
+    _loadAppVersionInfo();
     if (FeatureFlags.floatingOverlayEnabled) {
       _checkOverlayStatus();
     }
     _initPersonasAndSkills();
     _personaService.activePersonaNotifier.addListener(_onActivePersonaChanged);
+  }
+
+  Future<void> _loadAppVersionInfo() async {
+    final info = await widget.screenAutomationService.getAppVersionInfo();
+    if (!mounted) return;
+    setState(() {
+      _appVersionInfo = info;
+    });
   }
 
   Future<void> _loadBackgroundSettings() async {
@@ -1206,59 +1217,8 @@ class _SettingsScreenState extends State<SettingsScreen>
             ],
           ),
 
-          // 9. About / Links Card
-          _buildSettingsCard(
-            icon: Icons.info_outline_rounded,
-            title: 'About ${FlavorConfig.appName}',
-            subtitle: FlavorConfig.isBeta
-                ? 'Beta Channel • Pre-release testing build'
-                : 'Resources and repository access',
-            isDark: isDark,
-            children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Project Repository'),
-                subtitle: const Text('View source code on GitHub'),
-                leading: const Icon(Icons.code_rounded),
-                onTap: () {
-                  launchUrl(
-                    Uri.parse('https://github.com/nozelrosario/private-ai-agent'),
-                    mode: LaunchMode.externalApplication,
-                  );
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Orailnoor on YouTube'),
-                subtitle: const Text('Subscribe for tutorials and updates'),
-                leading: const Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: Colors.red,
-                ),
-                onTap: () {
-                  launchUrl(
-                    Uri.parse('https://www.youtube.com/orailnoor'),
-                    mode: LaunchMode.externalApplication,
-                  );
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Tech Jarves on YouTube'),
-                subtitle: const Text('Subscribe for tutorials and updates'),
-                leading: const Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: Colors.red,
-                ),
-                onTap: () {
-                  launchUrl(
-                    Uri.parse('https://www.youtube.com/techjarves'),
-                    mode: LaunchMode.externalApplication,
-                  );
-                },
-              ),
-            ],
-          ),
+          // 9. About & Updates Card
+          _buildAboutSummaryCard(isDark),
             ],
           ),
         ),
@@ -2064,5 +2024,135 @@ class _SettingsScreenState extends State<SettingsScreen>
         );
       }
     }
+  }
+
+  Widget _buildAboutSummaryCard(bool isDark) {
+    final palette = HubPalette.of(context);
+    final isBeta = FlavorConfig.isBeta;
+
+    return _buildSettingsCard(
+      icon: Icons.info_outline_rounded,
+      title: 'About ${FlavorConfig.appName}',
+      subtitle: isBeta
+          ? 'Beta Channel • ${_appVersionInfo.formattedVersion}'
+          : 'Version ${_appVersionInfo.formattedVersion} • Docs, releases & credits',
+      isDark: isDark,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: palette.surfaceInset,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: palette.borderSubtle),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset(
+                  'assets/app-logo.png',
+                  width: 44,
+                  height: 44,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => Container(
+                    width: 44,
+                    height: 44,
+                    color: palette.accentBg,
+                    child: Icon(
+                      Icons.smart_toy_rounded,
+                      color: palette.accentFg,
+                      size: 24,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          FlavorConfig.appName,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.textPrimary,
+                          ),
+                        ),
+                        MicroMetaPill(
+                          label: isBeta ? 'BETA' : 'STABLE',
+                          fg: isBeta ? palette.warningFg : palette.successFg,
+                          bg: isBeta ? palette.warningBg : palette.successBg,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_appVersionInfo.formattedVersion} • Maintained by @nozelrosario',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.auto_stories_outlined),
+          title: const Text('About, Docs & Credits'),
+          subtitle: const Text(
+            'Documentation guides, release channels & contributor credits',
+          ),
+          trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AboutScreen(
+                  screenAutomationService: widget.screenAutomationService,
+                  initialVersionInfo: _appVersionInfo,
+                ),
+              ),
+            );
+          },
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.system_update_rounded),
+          title: const Text('Releases & Updates'),
+          subtitle: const Text('Download latest Stable & Beta APKs on GitHub'),
+          trailing: const Icon(Icons.open_in_new_rounded, size: 16),
+          onTap: () {
+            AboutProjectLinks.launchExternal(
+              context,
+              AboutProjectLinks.releasesUrl,
+            );
+          },
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.code_rounded),
+          title: const Text('Source Repository'),
+          subtitle: const Text('nozelrosario/private-ai-agent on GitHub'),
+          trailing: const Icon(Icons.open_in_new_rounded, size: 16),
+          onTap: () {
+            AboutProjectLinks.launchExternal(
+              context,
+              AboutProjectLinks.repositoryUrl,
+            );
+          },
+        ),
+      ],
+    );
   }
 }

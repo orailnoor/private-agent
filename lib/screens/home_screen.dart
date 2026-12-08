@@ -16,6 +16,7 @@ import '../services/notification_service.dart';
 import 'settings_screen.dart';
 import 'task_history_screen.dart';
 import 'skills_personas_screen.dart';
+import 'about_screen.dart';
 import '../services/persona_service.dart';
 import '../services/persona_memory_service.dart';
 import '../services/persona_router_service.dart';
@@ -1244,6 +1245,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     shizukuService: _actionHandler.shizuku,
                     screenAutomationService: _actionHandler.screenAutomation,
                     telegramService: _telegramService,
+                  ),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            horizontalTitleGap: 8,
+            leading: Icon(
+              Icons.info_outline_rounded,
+              color: isDark ? Colors.grey[400] : Colors.grey[600],
+              size: 20,
+            ),
+            title: Text('About & Updates', style: textStyle),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AboutScreen(
+                    screenAutomationService: _actionHandler.screenAutomation,
                   ),
                 ),
               );

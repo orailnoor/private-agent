@@ -1,7 +1,33 @@
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
+import '../config/flavor_config.dart';
 import 'trigger_registry.dart';
+
+/// Runtime application version and package identity resolved from Android.
+class AppVersionInfo {
+  static const String defaultVersionName = '1.1.0';
+  static const String defaultBuildNumber = '2033';
+
+  final String versionName;
+  final String buildNumber;
+  final String packageName;
+
+  const AppVersionInfo({
+    required this.versionName,
+    required this.buildNumber,
+    required this.packageName,
+  });
+
+  factory AppVersionInfo.fallback() => AppVersionInfo(
+        versionName: defaultVersionName,
+        buildNumber: defaultBuildNumber,
+        packageName: FlavorConfig.packageName,
+      );
+
+  String get formattedVersion =>
+      buildNumber.isNotEmpty ? 'v$versionName ($buildNumber)' : 'v$versionName';
+}
 
 /// Dart bridge to the native AccessibilityService.
 /// Provides screen reading, UI element interaction, and gesture control.
@@ -946,5 +972,29 @@ class ScreenAutomationService {
     } catch (e) {
       return false;
     }
+  }
+
+  /// Fetch installed app versionName, versionCode, and packageName from Android.
+  /// Falls back to [AppVersionInfo.fallback] in headless/test environments.
+  Future<AppVersionInfo> getAppVersionInfo() async {
+    try {
+      final result = await _invoke<Map<dynamic, dynamic>>('getAppVersionInfo');
+      if (result != null) {
+        final versionName = result['versionName']?.toString().trim() ?? '';
+        final buildNumber = result['versionCode']?.toString().trim() ?? '';
+        final packageName = result['packageName']?.toString().trim() ?? '';
+        if (versionName.isNotEmpty) {
+          return AppVersionInfo(
+            versionName: versionName,
+            buildNumber: buildNumber.isNotEmpty
+                ? buildNumber
+                : AppVersionInfo.defaultBuildNumber,
+            packageName:
+                packageName.isNotEmpty ? packageName : FlavorConfig.packageName,
+          );
+        }
+      }
+    } catch (_) {}
+    return AppVersionInfo.fallback();
   }
 }
