@@ -665,7 +665,7 @@ void main() {
       final history = await TaskHistoryLogger.readHistory();
       expect(history.length, 1);
       expect(history.first['status'], 'Cancelled');
-      expect(history.first['stepsTaken'], 1);
+      expect(history.first['steps_taken'], 1);
 
       final trace = history.first['trace'] as List<dynamic>;
       expect(
