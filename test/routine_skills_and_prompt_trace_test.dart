@@ -314,6 +314,9 @@ void main() {
 
       final ai = _StubTraceAiService(
         (sys, prompt, idx) {
+          if (sys.contains('Persona Memory Extractor')) {
+            return jsonEncode({'should_remember': false});
+          }
           if (sys.contains('task intent router')) {
             expect(prompt, contains('daily_report_skill'));
             expect(prompt, isNot(contains('finance_export')));
@@ -367,11 +370,14 @@ void main() {
       expect(clickedTexts, ['Submit Report']);
       expect(typedTexts, ['EOD-Ops']);
 
-      // Router + Step 1 + Step 2 + Final Evaluator (skipped mid-recipe!)
-      expect(ai.calls.length, 4);
-      final step1Prompt = ai.calls[1].prompt;
-      final step2Prompt = ai.calls[2].prompt;
-      final evalPrompt = ai.calls[3].prompt;
+      // Router + Step 1 + Step 2 + Final Evaluator (skipped mid-recipe; exclude async memory reflection)
+      final execCalls = ai.calls
+          .where((c) => !c.systemPrompt.contains('Persona Memory Extractor'))
+          .toList();
+      expect(execCalls.length, 4);
+      final step1Prompt = execCalls[1].prompt;
+      final step2Prompt = execCalls[2].prompt;
+      final evalPrompt = execCalls[3].prompt;
 
       // Recipe directive & persona injected
       expect(step1Prompt, contains('ACTIVE SKILL RECIPE: "Submit Daily Report"'));
@@ -619,7 +625,14 @@ void main() {
           home: TaskHistoryScreen(initialTabIndex: 0),
         ),
       );
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      for (var i = 0;
+          i < 25 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+      }
       await tester.pumpAndSettle();
 
       // Expand task history card
