@@ -1361,6 +1361,35 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
 
+                        "getAppVersionInfo" -> {
+                            try {
+                                val pkgInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                    context.packageManager.getPackageInfo(
+                                        context.packageName,
+                                        PackageManager.PackageInfoFlags.of(0)
+                                    )
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    context.packageManager.getPackageInfo(context.packageName, 0)
+                                }
+                                val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                                    pkgInfo.longVersionCode
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    pkgInfo.versionCode.toLong()
+                                }
+                                result.success(
+                                    mapOf(
+                                        "versionName" to (pkgInfo.versionName ?: ""),
+                                        "versionCode" to versionCode.toString(),
+                                        "packageName" to context.packageName
+                                    )
+                                )
+                            } catch (e: Exception) {
+                                result.error("APP_VERSION_ERROR", e.message, null)
+                            }
+                        }
+
                         "updateStopOverlay" -> {
                             val visible = call.argument<Boolean>("visible") ?: false
                             val label = call.argument<String>("label")

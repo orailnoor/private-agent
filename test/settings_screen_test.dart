@@ -134,7 +134,10 @@ void main() {
         }
 
         expect(controller.position.pixels, closeTo(maxExtent, 0.5));
-        expect(find.text('Tech Jarves on YouTube').hitTestable(), findsOneWidget);
+        expect(find.text('About, Docs & Credits').hitTestable(), findsOneWidget);
+        expect(find.text('Releases & Updates').hitTestable(), findsOneWidget);
+        expect(find.text('Source Repository').hitTestable(), findsOneWidget);
+        expect(find.textContaining('YouTube'), findsNothing);
 
         // Extra downward drag at the bottom should stay clamped without trapping upward drags.
         await tester.drag(scrollViewFinder, const Offset(0, -300));
