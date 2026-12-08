@@ -2547,7 +2547,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         executedAction == 'press_home') {
       return hint == null ||
           hint == executedAction ||
-          hint == SkillActionTypes.done;
+          hint == SkillActionTypes.custom;
     }
     if (executedAction == 'open_app') {
       return hint == null || hint == SkillActionTypes.openApp;
