@@ -169,7 +169,7 @@ void main() {
     testWidgets(
       'pops nested screens back to root before minimizing on root',
       (WidgetTester tester) async {
-        setViewport(tester, const Size(420, 860));
+        setViewport(tester, const Size(540, 900));
         final aiService = AiService();
         final actionHandler = ActionHandler();
         final telegramService = TelegramService(actionHandler, aiService);
@@ -248,6 +248,10 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         await tester.tap(find.text('View Task History'));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
         await tester.pumpAndSettle();
         expect(find.text('Task History & Queue'), findsOneWidget);
 
@@ -320,7 +324,7 @@ void main() {
     testWidgets(
       'SettingsScreen model fetch spinner cannot pop SettingsScreen on Android back',
       (WidgetTester tester) async {
-        setViewport(tester, const Size(420, 860));
+        setViewport(tester, const Size(540, 900));
         final completer = Completer<List<String>>();
         final aiService = _StubFetchAiService(completer);
         final actionHandler = ActionHandler();

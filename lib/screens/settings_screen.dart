@@ -1530,13 +1530,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                   color: isRunning ? Colors.green : Colors.grey,
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  isRunning
-                      ? 'Screen Control is active'
-                      : 'Screen Control is disabled',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: isRunning ? Colors.green : Colors.grey,
+                Expanded(
+                  child: Text(
+                    isRunning
+                        ? 'Screen Control is active'
+                        : 'Screen Control is disabled',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: isRunning ? Colors.green : Colors.grey,
+                    ),
                   ),
                 ),
               ],
