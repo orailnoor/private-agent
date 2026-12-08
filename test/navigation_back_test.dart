@@ -12,7 +12,6 @@ import 'package:private_agent/models/persona_memory.dart';
 import 'package:private_agent/screens/onboarding_screen.dart';
 import 'package:private_agent/screens/settings_screen.dart';
 import 'package:private_agent/screens/skills_personas_screen.dart';
-import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
@@ -237,26 +236,45 @@ void main() {
         expect(find.text('Home Drawer'), findsNothing);
         expect(moveTaskToBackCalls, 0);
 
-        // 2. Push Settings -> TaskHistoryScreen, then back out via Android back button
+        // 2. Push Settings -> SkillsPersonasScreen -> New sheet -> PersonaEditorScreen,
+        //    then pop each layer via Android back button
         await tester.tap(find.text('Open Settings'));
         await tester.pumpAndSettle();
         expect(find.text('Settings'), findsOneWidget);
 
         await tester.scrollUntilVisible(
-          find.text('View Task History'),
+          find.text('Personas'),
           300,
           scrollable: find.byType(Scrollable).first,
         );
-        await tester.tap(find.text('View Task History'));
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
+        await tester.tap(find.text('Personas'));
         await tester.pumpAndSettle();
-        expect(find.text('Task History & Queue'), findsOneWidget);
+        expect(find.text('Personas & Skills Hub'), findsOneWidget);
+
+        // Open adaptive New sheet, dismiss via Android back
+        await tester.tap(find.text('New'));
+        await tester.pumpAndSettle();
+        expect(find.text('Create Manually'), findsOneWidget);
 
         await _simulateAndroidBack(tester);
-        expect(find.text('Task History & Queue'), findsNothing);
+        expect(find.text('Create Manually'), findsNothing);
+        expect(find.text('Personas & Skills Hub'), findsOneWidget);
+        expect(moveTaskToBackCalls, 0);
+
+        // Open Create Persona editor, pop back through Hub -> Settings -> Root
+        await tester.tap(find.text('New'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Create Manually'));
+        await tester.pumpAndSettle();
+        expect(find.text('Create Persona'), findsOneWidget);
+
+        await _simulateAndroidBack(tester);
+        expect(find.text('Create Persona'), findsNothing);
+        expect(find.text('Personas & Skills Hub'), findsOneWidget);
+        expect(moveTaskToBackCalls, 0);
+
+        await _simulateAndroidBack(tester);
+        expect(find.text('Personas & Skills Hub'), findsNothing);
         expect(find.text('Settings'), findsOneWidget);
         expect(moveTaskToBackCalls, 0);
 
