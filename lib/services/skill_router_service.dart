@@ -223,19 +223,22 @@ Which skill should handle this, and what are the extracted parameters?
             }
           }
 
-          final missingRequired = matchedSkill.parameters
+          final invalidRequired = matchedSkill.parameters
               .where(
                 (p) =>
                     p.isRequired &&
-                    (extracted[p.name] == null ||
-                        extracted[p.name]!.trim().isEmpty),
+                    _isMissingOrPlaceholderValue(
+                      p,
+                      extracted[p.name],
+                      userGoal,
+                    ),
               )
               .map((p) => p.name)
               .toList();
 
-          if (missingRequired.isNotEmpty) {
+          if (invalidRequired.isNotEmpty) {
             routerRejection =
-                'Rejected "${matchedSkill.name}": missing required parameter(s) ${missingRequired.join(', ')}.';
+                'Rejected "${matchedSkill.name}": missing or placeholder required parameter(s) ${invalidRequired.join(', ')}.';
             developer.log(routerRejection, name: 'SkillRouter');
           } else {
             developer.log(
@@ -316,5 +319,90 @@ Which skill should handle this, and what are the extracted parameters?
       ),
     );
     return null;
+  }
+
+  static bool _isMissingOrPlaceholderValue(
+    SkillParameter param,
+    String? rawValue,
+    String userGoal,
+  ) {
+    if (rawValue == null) return true;
+    final trimmed = rawValue.trim();
+    if (trimmed.isEmpty) return true;
+
+    final lower = trimmed.toLowerCase();
+    final lowerParam = param.name.toLowerCase();
+    if (lower == '{$lowerParam}' ||
+        (lower.startsWith('{') && lower.endsWith('}')) ||
+        (lower.startsWith('<') && lower.endsWith('>'))) {
+      return true;
+    }
+
+    const genericPlaceholders = {
+      'n/a',
+      'na',
+      'none',
+      'null',
+      'unknown',
+      'tbd',
+      'dynamic',
+      'varies',
+      'placeholder',
+    };
+    if (genericPlaceholders.contains(lower)) return true;
+
+    final isTargetRecipientParam = lowerParam.contains('recipient') ||
+        lowerParam.contains('contact') ||
+        lowerParam.contains('person') ||
+        lowerParam.contains('user') ||
+        lowerParam == 'to';
+    if (isTargetRecipientParam) {
+      const targetPlaceholders = {
+        'unread',
+        'unread chat',
+        'unread chats',
+        'unread message',
+        'unread messages',
+        'contact',
+        'contacts',
+        'anyone',
+        'everyone',
+        'someone',
+        'sender',
+        'recipient',
+        'chat',
+        'chats',
+        'people',
+      };
+      if (targetPlaceholders.contains(lower)) return true;
+    }
+
+    final lowerGoal = userGoal.toLowerCase();
+    final isOpenEndedScan = lowerGoal.contains('unread') ||
+        lowerGoal.contains('each chat') ||
+        lowerGoal.contains('each unread') ||
+        lowerGoal.contains('look for chats') ||
+        lowerGoal.contains('auto-respond') ||
+        lowerGoal.contains('auto responder') ||
+        lowerGoal.contains('auto reply');
+    final isMessageParam = lowerParam.contains('message') ||
+        lowerParam.contains('reply') ||
+        lowerParam.contains('body') ||
+        lowerParam == 'text';
+    if (isOpenEndedScan && isMessageParam) {
+      const messagePlaceholders = {
+        'polite reply',
+        'a polite reply',
+        'polite response',
+        'appropriate reply',
+        'contextual reply',
+        'reply',
+        'response',
+        'message',
+      };
+      if (messagePlaceholders.contains(lower)) return true;
+    }
+
+    return false;
   }
 }

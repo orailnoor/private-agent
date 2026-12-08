@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -29,14 +30,28 @@ import 'package:private_agent/services/telegram_service.dart';
 
 class _StubTraceAiService extends AiService {
   final List<({String systemPrompt, String prompt})> calls = [];
-  final String Function(String systemPrompt, String prompt, int callIndex)
-      responder;
+  final Future<String> Function(
+    String systemPrompt,
+    String prompt,
+    int callIndex,
+  ) _asyncResponder;
   bool verboseTraceFlag;
 
   _StubTraceAiService(
-    this.responder, {
+    String Function(String systemPrompt, String prompt, int callIndex)
+        responder, {
     this.verboseTraceFlag = false,
-  });
+  }) : _asyncResponder = ((sys, prompt, idx) async =>
+            responder(sys, prompt, idx));
+
+  _StubTraceAiService.async(
+    Future<String> Function(
+      String systemPrompt,
+      String prompt,
+      int callIndex,
+    ) responder, {
+    this.verboseTraceFlag = false,
+  }) : _asyncResponder = responder;
 
   @override
   bool get isConfigured => true;
@@ -53,7 +68,8 @@ class _StubTraceAiService extends AiService {
   }) async {
     final idx = calls.length;
     calls.add((systemPrompt: systemPrompt, prompt: prompt));
-    return AiResponse(responder(systemPrompt, prompt, idx), 120);
+    final content = await _asyncResponder(systemPrompt, prompt, idx);
+    return AiResponse(content, 120);
   }
 }
 
@@ -248,7 +264,60 @@ void main() {
       expect(capturedDiag!.offeredSkillNames, ['Send WhatsApp Message']);
       expect(
         capturedDiag!.rejectionReason,
-        contains('missing required parameter(s) recipient, message'),
+        contains('missing or placeholder required parameter(s) recipient, message'),
+      );
+    });
+
+    test('rejects whatsapp_send when router fills placeholder values on open-ended inbox routine', () async {
+      final sendSkill = CustomSkill(
+        id: 'whatsapp_send',
+        name: 'Send WhatsApp Message',
+        description: 'Sends a message to a specific recipient',
+        triggerKeywords: ['whatsapp', 'message'],
+        parameters: [
+          SkillParameter(
+            name: 'recipient',
+            description: 'Contact name',
+            isRequired: true,
+          ),
+          SkillParameter(
+            name: 'message',
+            description: 'Text to send',
+            isRequired: true,
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Type {recipient} and send {message}',
+            actionTypeHint: SkillActionTypes.typeText,
+          ),
+        ],
+      );
+
+      final ai = _StubTraceAiService((sys, prompt, _) {
+        return jsonEncode({
+          'matched_skill_id': 'whatsapp_send',
+          'confidence': 0.94,
+          'parameters': {
+            'recipient': 'unread',
+            'message': 'polite reply',
+          },
+        });
+      });
+
+      SkillRoutingDiagnostic? capturedDiag;
+      final match = await SkillRouterService(ai).routeTaskWithSkills(
+        'Open WhatsApp. Look for chats with unread messages and auto-respond politely.',
+        [sendSkill],
+        onDiagnostic: (d) => capturedDiag = d,
+      );
+
+      expect(match, isNull);
+      expect(capturedDiag, isNotNull);
+      expect(
+        capturedDiag!.rejectionReason,
+        contains('missing or placeholder required parameter(s) recipient, message'),
       );
     });
   });
@@ -501,6 +570,251 @@ void main() {
       final result = await executor.executeAutonomousRoutine(routine);
       expect(result, 'Completed after recovery.');
       expect(clickedTexts, ['Submit Report']);
+    });
+
+    test('logs Cancelled entry with partial steps and in-flight debug trace when stopped mid-LLM call', () async {
+      final sendSkill = CustomSkill(
+        id: 'daily_report_skill',
+        name: 'Submit Daily Report',
+        description: 'Taps Submit Report and types confirmation.',
+        triggerKeywords: ['daily report', 'submit report'],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Click "Submit Report".',
+            expectedElementHint: 'Submit Report',
+            actionTypeHint: SkillActionTypes.clickText,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction: 'Type "Done" in confirmation.',
+            actionTypeHint: SkillActionTypes.typeText,
+          ),
+        ],
+      );
+
+      CustomSkillService().configureForTest(
+        initialSkills: [sendSkill],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+      PersonaService().configureForTest(
+        initialPersonas: [
+          AgentPersona(
+            id: 'general_assistant',
+            name: 'General Assistant',
+            description: 'Default',
+            assignedSkillIds: ['daily_report_skill'],
+            isDefault: true,
+          ),
+        ],
+        activePersonaId: 'general_assistant',
+        isAutoPersonaMode: false,
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      final step2Started = Completer<void>();
+      final step2Gate = Completer<String>();
+      final ai = _StubTraceAiService.async((sys, prompt, idx) async {
+        if (idx == 0) {
+          return jsonEncode({
+            'matched_skill_id': 'daily_report_skill',
+            'confidence': 0.96,
+            'parameters': {},
+          });
+        }
+        if (idx == 1) {
+          return jsonEncode({
+            'action': 'click_text',
+            'params': {'text': 'Submit Report'},
+            'reasoning': 'Clicking Submit Report on step 1',
+          });
+        }
+        if (!step2Started.isCompleted) {
+          step2Started.complete();
+        }
+        return step2Gate.future;
+      }, verboseTraceFlag: true);
+
+      final executor = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      const routine = AutonomousRoutine(
+        id: 'cancel_mid_llm_test',
+        name: 'Cancel Mid-LLM Routine',
+        description: 'Verifies TaskHistory persistence when floating Stop hits mid-call',
+        personaId: 'general_assistant',
+        goalPrompt: 'Submit daily report now',
+        successCriteria: 'Report submitted',
+      );
+
+      final runFuture = executor.executeAutonomousRoutine(routine);
+      await step2Started.future;
+      executor.cancel();
+      final result = await runFuture;
+      if (!step2Gate.isCompleted) {
+        step2Gate.complete('{}');
+      }
+
+      expect(result, 'Routine cancelled.');
+      final history = await TaskHistoryLogger.readHistory();
+      expect(history.length, 1);
+      expect(history.first['status'], 'Cancelled');
+      expect(history.first['stepsTaken'], 1);
+
+      final trace = history.first['trace'] as List<dynamic>;
+      expect(
+        trace.any((t) => t is Map && t['step'] == 1 && t['status'] == 'success'),
+        isTrue,
+      );
+      final cancelEntry = trace.last as Map<String, dynamic>;
+      expect(cancelEntry['info'], contains('Routine stopped by user during step 2'));
+      final cancelDebug = cancelEntry['debug'] as Map<String, dynamic>?;
+      expect(cancelDebug, isNotNull);
+      expect(cancelDebug!['matched_skill_name'], 'Submit Daily Report');
+      expect(cancelDebug['prompt'], contains('[CURRENT] 2.'));
+      expect(cancelDebug['screen_dump'], contains('APP: com.example.target'));
+    });
+
+    test('does not advance recipe step on scroll and blocks identical repeated actions', () async {
+      final sendSkill = CustomSkill(
+        id: 'daily_report_skill',
+        name: 'Submit Daily Report',
+        description: 'Taps Submit Report then Confirm.',
+        triggerKeywords: ['daily report'],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction: 'Click "Submit Report".',
+            expectedElementHint: 'Submit Report',
+            actionTypeHint: SkillActionTypes.clickText,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction: 'Click "Confirm".',
+            expectedElementHint: 'Confirm',
+            actionTypeHint: SkillActionTypes.clickText,
+          ),
+        ],
+      );
+
+      CustomSkillService().configureForTest(
+        initialSkills: [sendSkill],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+      PersonaService().configureForTest(
+        initialPersonas: [
+          AgentPersona(
+            id: 'general_assistant',
+            name: 'General Assistant',
+            description: 'Default',
+            assignedSkillIds: ['daily_report_skill'],
+            isDefault: true,
+          ),
+        ],
+        activePersonaId: 'general_assistant',
+        isAutoPersonaMode: false,
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      int actionTurn = 0;
+      bool routed = false;
+      final ai = _StubTraceAiService((sys, prompt, idx) {
+        if (!routed) {
+          routed = true;
+          return jsonEncode({
+            'matched_skill_id': 'daily_report_skill',
+            'confidence': 0.95,
+            'parameters': {},
+          });
+        }
+        if (sys.contains('evaluation auditor')) {
+          return jsonEncode({
+            'criteria_met': false,
+            'reasoning': 'Not yet complete',
+          });
+        }
+        final turn = actionTurn++;
+        if (turn == 0) {
+          return jsonEncode({
+            'action': 'scroll',
+            'params': {'direction': 'down'},
+            'reasoning': 'Scroll to find button',
+          });
+        }
+        if (turn >= 1 && turn <= 4) {
+          return jsonEncode({
+            'action': 'click_text',
+            'params': {'text': 'Submit Report'},
+            'reasoning': 'Repeat clicking Submit Report',
+          });
+        }
+        return jsonEncode({
+          'action': 'done',
+          'is_complete': true,
+          'reasoning': 'Stopped repeating and finished',
+          'final_response': 'Completed after loop guard.',
+        });
+      });
+
+      final executor = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+
+      const routine = AutonomousRoutine(
+        id: 'recipe_guard_test',
+        name: 'Recipe & Loop Guard Routine',
+        description: 'Ensures scroll keeps recipe step 1 and 4th repeat is blocked',
+        personaId: 'general_assistant',
+        goalPrompt: 'Run daily report',
+        successCriteria: 'Done',
+      );
+
+      final result = await executor.executeAutonomousRoutine(routine);
+      expect(result, 'Completed after loop guard.');
+
+      final actionCalls = ai.calls
+          .where(
+            (c) =>
+                !c.systemPrompt.contains('Persona Memory Extractor') &&
+                !c.systemPrompt.contains('evaluation auditor'),
+          )
+          .toList();
+      // Call 2 (after scroll on step 1) must still target recipe step 1
+      expect(
+        actionCalls[2].prompt,
+        contains('[CURRENT] 1. Click "Submit Report".'),
+      );
+      // Call 3 (after matching click_text on step 1) advances to recipe step 2
+      expect(actionCalls[3].prompt, contains('[CURRENT] 2. Click "Confirm".'));
+      // Call 6 (after 4th identical click_text was blocked on step 5) warns LLM
+      expect(
+        actionCalls[6].prompt,
+        contains('WARNING: You have failed 3 times in a row'),
+      );
+
+      final history = await TaskHistoryLogger.readHistory();
+      expect(history.length, 1);
+      final trace = history.first['trace'] as List<dynamic>;
+      expect(
+        trace.any(
+          (t) =>
+              t is Map &&
+              (t['info']?.toString().contains('Blocked repeated click_text action') ??
+                  false),
+        ),
+        isTrue,
+      );
     });
   });
 

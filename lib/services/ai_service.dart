@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:http/http.dart' as http;
@@ -989,6 +990,17 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
   }
 
+  static const Object _cancelCheckZoneKey = #privateAgentAiCancelCheck;
+
+  /// Runs [body] with a cancellation predicate visible to [sendTaskMessage]
+  /// retry loops without altering subclass method signatures.
+  static R runWithCancellationCheck<R>(
+    bool Function() isCancelled,
+    R Function() body,
+  ) {
+    return runZoned(body, zoneValues: {_cancelCheckZoneKey: isCancelled});
+  }
+
   /// Send a stateless task execution or generation message.
   Future<AiResponse> sendTaskMessage(
     String systemPrompt,
@@ -1000,10 +1012,15 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
+    final isCancelled =
+        Zone.current[_cancelCheckZoneKey] as bool Function()?;
     int maxRetries = 4;
     int currentTry = 0;
 
     while (true) {
+      if (isCancelled?.call() == true) {
+        throw Exception('Task cancelled by user.');
+      }
       try {
         currentTry++;
         final messages = [
@@ -1096,6 +1113,9 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         }
         return AiResponse(content, tokens, finishReason: finishReason);
       } catch (e) {
+        if (isCancelled?.call() == true) {
+          rethrow;
+        }
         if (currentTry > maxRetries) {
           if (e is Exception) rethrow;
           throw Exception('Network error after $maxRetries retries: $e');
@@ -1105,7 +1125,12 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           'API call failed ($e), retrying $currentTry/$maxRetries in $delaySeconds seconds...',
           name: 'PrivateAgent',
         );
-        await Future.delayed(Duration(seconds: delaySeconds));
+        for (int s = 0; s < delaySeconds * 4; s++) {
+          if (isCancelled?.call() == true) {
+            throw Exception('Task cancelled by user.');
+          }
+          await Future.delayed(const Duration(milliseconds: 250));
+        }
       }
     }
   }
