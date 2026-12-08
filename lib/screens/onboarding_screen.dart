@@ -416,7 +416,20 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || _isValidating) return;
+        if (_currentStep > 0) {
+          _pageController.previousPage(
+            duration: const Duration(milliseconds: 400),
+            curve: Curves.easeOutCubic,
+          );
+        } else {
+          _screenAutomationService.moveTaskToBack();
+        }
+      },
+      child: Scaffold(
       backgroundColor: isDark
           ? const Color(0xFF0B0F19)
           : const Color(0xFFF8FAFC),
@@ -467,6 +480,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             ),
           ),
         ],
+      ),
       ),
     );
   }

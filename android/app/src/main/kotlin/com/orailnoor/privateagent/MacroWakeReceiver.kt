@@ -56,7 +56,7 @@ class MacroWakeReceiver : BroadcastReceiver() {
                 Log.d(TAG, "Triggering routine: $routineId (type=$triggerType)")
 
                 val policy = TriggerIndexPrefs.getRoutineActiveUserPolicy(context, routineId)
-                val userActive = AgentAccessibilityService.isUserActivelyInteracting(30_000L)
+                val userActive = AgentAccessibilityService.isUserActivelyInteracting(context, 30_000L)
 
                 if (userActive && policy == "postpone5m") {
                     Log.d(TAG, "User actively using phone. Postponing routine $routineId by 5 minutes (preserving payload)")
