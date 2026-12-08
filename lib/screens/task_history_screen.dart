@@ -926,9 +926,13 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     final rawRouter = debug['raw_router_response'];
     final tokens = debug['tokens'];
 
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
+    return Material(
+      type: MaterialType.transparency,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 4),
         childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
         dense: true,
@@ -1023,6 +1027,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
