@@ -55,6 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   double _temperature = 1.0;
   bool _useScreenCompression = true;
   bool _useSystemPrompt = true;
+  bool _enableVerbosePromptTrace = false;
   bool _floatingIconEnabled = false;
   bool _isOverlayPermissionGranted = false;
   bool _backgroundServiceEnabled = true;
@@ -100,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
     _useScreenCompression = widget.aiService.useScreenCompression;
     _useSystemPrompt = widget.aiService.useSystemPrompt;
+    _enableVerbosePromptTrace = widget.aiService.enableVerbosePromptTrace;
 
     // Auto-save listeners
     _apiKeyController.addListener(_autoSave);
@@ -287,6 +289,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       maxTokens: int.tryParse(_maxTokensController.text) ?? 1024,
       useScreenCompression: _useScreenCompression,
       useSystemPrompt: _useSystemPrompt,
+      enableVerbosePromptTrace: _enableVerbosePromptTrace,
     );
 
     SharedPreferences.getInstance().then((prefs) {
@@ -845,6 +848,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                 onChanged: (bool value) {
                   setState(() {
                     _useSystemPrompt = value;
+                  });
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
+              SwitchListTile(
+                title: const Text('Debug Prompt & Skill Trace'),
+                subtitle: const Text(
+                  'Record full prompts, skill directives, screen dumps, and raw AI outputs in Task History',
+                ),
+                value: _enableVerbosePromptTrace,
+                onChanged: (bool value) {
+                  setState(() {
+                    _enableVerbosePromptTrace = value;
                   });
                   _autoSave();
                 },

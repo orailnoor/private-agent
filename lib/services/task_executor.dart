@@ -223,6 +223,10 @@ Rules:
     results.add('Starting task: $userGoal');
     executionTrace.add({
       'info': 'Starting task: $userGoal',
+      'execution_mode': isSandboxMode ? 'sandbox_task' : 'direct_task',
+      'persona_id': effectivePersona.id,
+      'persona_name': effectivePersona.name,
+      'screen_compression': _aiService.useScreenCompression,
       'timestamp': DateTime.now().toIso8601String(),
     });
     _report('Starting task: $userGoal');
@@ -232,20 +236,8 @@ Rules:
     final isLockedInitially = await _screenService.isKeyguardLocked();
     if (!isInteractiveInitially || isLockedInitially) {
       _report('Device is asleep/locked. Waking and requesting keyguard dismissal...');
-      await _screenService.wakeScreen();
-      await _screenService.dismissKeyguard();
-      if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+      if (!await _wakeAndDismissKeyguardIfNeeded(postSwipeMs: 600)) {
         return 'Task cancelled.';
-      }
-      if (await _screenService.isKeyguardLocked()) {
-        await _screenService.setShowWhenLocked(false);
-        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
-          return 'Task cancelled.';
-        }
-        await _screenService.swipe(540, 1800, 540, 400);
-        if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
-          return 'Task cancelled.';
-        }
       }
     }
 
@@ -298,90 +290,28 @@ Rules:
     }
 
     // Check Custom Skill Recipes (Hybrid Workflow SOPs)
-    SkillMatchResult? matchedSkillResult;
-    if (sandboxSkill != null) {
-      if (sandboxParameters != null && sandboxParameters.isNotEmpty) {
-        matchedSkillResult = SkillMatchResult(
-          skill: sandboxSkill,
-          extractedParameters: Map<String, String>.from(sandboxParameters),
-          confidence: 1.0,
-          matchSource: 'direct_sandbox',
-        );
-      } else {
-        try {
-          final router = SkillRouterService(_aiService);
-          matchedSkillResult = await _raceWithCancel(
-            router
-                .routeTaskWithSkills(
-                  userGoal,
-                  [sandboxSkill],
-                  temperatureOverride: effectivePersona.temperatureOverride,
-                )
-                .timeout(const Duration(seconds: 25), onTimeout: () => null),
-          );
-        } catch (_) {}
-        if (_cancelled) return 'Task cancelled.';
-        matchedSkillResult ??= SkillMatchResult(
-          skill: sandboxSkill,
-          extractedParameters: const {},
-          confidence: 1.0,
-          matchSource: 'direct_sandbox',
-        );
-      }
-    } else {
-      try {
-        final router = SkillRouterService(_aiService);
-        final scoped = CustomSkillService().getSkillsByIds(
-          effectivePersona.assignedSkillIds,
-          includeDisabled: false,
-          includeDrafts: false,
-        );
-        matchedSkillResult = await _raceWithCancel(
-          router
-              .routeTaskWithSkills(
-                userGoal,
-                scoped,
-                temperatureOverride: effectivePersona.temperatureOverride,
-              )
-              .timeout(const Duration(seconds: 25), onTimeout: () => null),
-        );
-      } catch (e) {
-        developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
-      }
-      if (_cancelled) return 'Task cancelled.';
-    }
+    final skillSetup = await _resolveScopedSkillForExecution(
+      goal: userGoal,
+      routingInput: userGoal,
+      persona: effectivePersona,
+      executionMode: isSandboxMode ? 'sandbox_task' : 'direct_task',
+      executionTrace: executionTrace,
+      results: results,
+      sandboxSkill: sandboxSkill,
+      sandboxParameters: sandboxParameters,
+    );
+    if (_cancelled) return 'Task cancelled.';
 
-    final CustomSkill? activeRecipe = matchedSkillResult?.skill;
-    final List<ResolvedRecipeStep> expandedRecipeSteps = activeRecipe != null
-        ? CustomSkillService()
-            .resolveExpandedSteps(
-              activeRecipe,
-              parameters: matchedSkillResult?.extractedParameters ?? const {},
-            )
-            .steps
-        : const [];
+    final CustomSkill? activeRecipe = skillSetup.activeRecipe;
+    final List<ResolvedRecipeStep> expandedRecipeSteps = skillSetup.expandedSteps;
     int recipeStepIndex = 0;
     final Set<int> confirmedRecipeSteps = {};
     final List<String> executedActionHistory = [];
 
     if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
-      results.add('Matched Custom Skill: ${activeRecipe.name}');
-      executionTrace.add({
-        'info': 'Matched Custom Skill: ${activeRecipe.name}',
-        'matched_skill_id': activeRecipe.id,
-        'matched_skill_name': activeRecipe.name,
-        'persona_id': effectivePersona.id,
-        'timestamp': DateTime.now().toIso8601String(),
-      });
       _report(
         'Executing Skill Recipe: "${activeRecipe.name}" (${expandedRecipeSteps.length} steps)...',
       );
-    } else {
-      executionTrace.add({
-        'info': 'Active Persona: ${effectivePersona.name}',
-        'persona_id': effectivePersona.id,
-        'timestamp': DateTime.now().toIso8601String(),
-      });
     }
 
     // Smart pre-launch shortcuts: execute common sequences without LLM
@@ -485,31 +415,13 @@ Rules:
       final isLocked = await _screenService.isKeyguardLocked();
       if (!isInteractive || isLocked) {
         _report('Screen sleep/lock detected mid-execution. Restoring screen...');
-        await _screenService.wakeScreen();
-        await _screenService.dismissKeyguard();
-        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+        if (!await _wakeAndDismissKeyguardIfNeeded(postSwipeMs: 600)) {
           return 'Task cancelled.';
-        }
-        if (await _screenService.isKeyguardLocked()) {
-          await _screenService.swipe(540, 1800, 540, 400);
-          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
-            return 'Task cancelled.';
-          }
         }
       }
 
       // Adaptive delay: give Android apps time to transition screens, load data, or open keyboards
-      int delay = 1200; // Default 1.2s delay for most actions
-      if (lastAction == 'open_app') {
-        delay = 3000; // Apps need ~3 seconds to fully cold-start and render
-      } else if (lastAction == 'type_text') {
-        delay =
-            2000; // Typing involves keyboards and often triggers heavy network requests (search)
-      } else if (lastAction == 'click_text' || lastAction == 'click_at') {
-        delay = 1500; // Clicking usually triggers a screen transition
-      } else if (lastAction == 'scroll') {
-        delay = 1000; // Scrolling is relatively fast
-      }
+      final delay = _adaptiveStepDelayMs(lastAction);
       if (!await _cancellableDelay(Duration(milliseconds: delay))) {
         results.add('Task cancelled by user.');
         _report('Task cancelled.');
@@ -525,17 +437,13 @@ Rules:
       }
 
       // 1. Read the current screen text (cancellable)
-      final screenContent = await _raceWithCancel(
-        _aiService.useScreenCompression
-            ? _screenService.getCompressedScreenDescription(userGoal)
-            : _screenService.getScreenDescription(),
-      );
+      final screenContent = await _readScreenForTask(userGoal);
       if (screenContent == null || _cancelled) {
         return 'Task cancelled.';
       }
-      developer.log(
-        '=== SCREEN DUMP (Step ${step + 1}) ===\n$screenContent',
-        name: 'PrivateAgent',
+      await _logExecutionDiagnostic(
+        'SCREEN_DUMP_STEP_${step + 1}',
+        screenContent,
       );
 
       // Determine executed history & previous result string
@@ -554,40 +462,32 @@ Rules:
       }
 
       // Check recipe step and confirmation checkpoint
-      String recipeDirective = '';
       if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
-        if (recipeStepIndex < expandedRecipeSteps.length) {
-          final resolvedStep = expandedRecipeSteps[recipeStepIndex];
-          final currentRecipeStep = resolvedStep.step;
-          final instruction =
-              resolvedStep.applyParameters(currentRecipeStep.instruction);
-
-          // Prompt confirmation checkpoint at most once per step and race against cancel
-          if (currentRecipeStep.requiresConfirmation &&
-              onConfirmationRequired != null &&
-              confirmedRecipeSteps.add(recipeStepIndex)) {
-            final confirmPrompt = currentRecipeStep.confirmationMessage != null
-                ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
-                : 'The agent is ready to execute: "$instruction". Proceed?';
-            _report('Waiting for confirmation: $confirmPrompt');
-            final confirmed = await _raceWithCancel(
-              onConfirmationRequired!(confirmPrompt),
-            );
-            if (confirmed != true || _cancelled) {
-              results.add('Task cancelled by user at confirmation checkpoint.');
-              _report('Task cancelled by user.');
-              await _screenService.showToast('Task Cancelled');
-              return 'Task cancelled at confirmation checkpoint.';
-            }
-          }
-        }
-
-        recipeDirective = _buildRecipeDirective(
-          activeRecipe: activeRecipe,
+        final confirmed = await _confirmRecipeStepIfNeeded(
           expandedRecipeSteps: expandedRecipeSteps,
           recipeStepIndex: recipeStepIndex,
+          confirmedRecipeSteps: confirmedRecipeSteps,
         );
+        if (_cancelled) {
+          results.add('Task cancelled by user at confirmation checkpoint.');
+          _report('Task cancelled by user.');
+          await _screenService.showToast('Task Cancelled');
+          return 'Task cancelled at confirmation checkpoint.';
+        }
+        if (!confirmed) {
+          results.add('Task cancelled by user at confirmation checkpoint.');
+          _report('Task cancelled by user.');
+          await _screenService.showToast('Task Cancelled');
+          return 'Task cancelled at confirmation checkpoint.';
+        }
       }
+      final recipeDirective = activeRecipe != null && expandedRecipeSteps.isNotEmpty
+          ? _buildRecipeDirective(
+              activeRecipe: activeRecipe,
+              expandedRecipeSteps: expandedRecipeSteps,
+              recipeStepIndex: recipeStepIndex,
+            )
+          : '';
 
       // 2. Build dynamic Persona Memory + prompt (system prompt is sent separately via sendTaskMessage)
       final memoryLookupPersona = effectivePersona.isDraft &&
@@ -612,10 +512,11 @@ CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
 
-      developer.log('=== AI PROMPT ===\n$prompt', name: 'PrivateAgent');
+      await _logExecutionDiagnostic('AI_PROMPT_STEP_${step + 1}', prompt);
 
       // 3. Get AI response — races against cancel signal so Stop works immediately
       String response;
+      int stepTokens = 0;
       try {
         _cancelCompleter ??= Completer<void>();
         if (_cancelled) {
@@ -656,12 +557,10 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
         final aiResponse = result as AiResponse;
         response = aiResponse.content;
-        totalTokens += aiResponse.totalTokens;
+        stepTokens = aiResponse.totalTokens;
+        totalTokens += stepTokens;
 
-        developer.log(
-          '=== RAW AI RESPONSE ===\n$response',
-          name: 'PrivateAgent',
-        );
+        await _logExecutionDiagnostic('RAW_AI_RESPONSE_STEP_${step + 1}', response);
       } catch (e) {
         if (_cancelled) {
           results.add('Task cancelled by user.');
@@ -747,13 +646,15 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           if (retryResponse == null || _cancelled) {
             return 'Task cancelled.';
           }
+          stepTokens += retryResponse.totalTokens;
           totalTokens += retryResponse.totalTokens;
+          response = retryResponse.content;
           developer.log(
-            '=== RETRY AI RESPONSE ===\n${retryResponse.content}',
+            '=== RETRY AI RESPONSE ===\n$response',
             name: 'PrivateAgent',
           );
 
-          String jsonStr = _extractJson(retryResponse.content);
+          String jsonStr = _extractJson(response);
           actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
           parsedJsonStr = jsonStr;
         } catch (e) {
@@ -831,6 +732,23 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         continue;
       }
       lastAction = action; // Track for adaptive delay
+
+      final stepDebugPayload = _aiService.enableVerbosePromptTrace
+          ? _buildStepDebugPayload(
+              executionMode: isSandboxMode ? 'sandbox_task' : 'direct_task',
+              persona: effectivePersona,
+              matchedSkill: activeRecipe,
+              recipeStepIndex: recipeStepIndex,
+              hasPersonaModifier: personaModifier.isNotEmpty,
+              hasMemoryBlock: memoryBlock.isNotEmpty,
+              recipeDirective: recipeDirective,
+              hasHistoryBlock: historyBlock.isNotEmpty,
+              screenContent: screenContent,
+              prompt: prompt,
+              rawResponse: response,
+              tokens: stepTokens,
+            )
+          : null;
 
       // 5. Execute the action
       bool success = false;
@@ -916,6 +834,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               'reasoning': reasoning,
               'result': actionResult,
               'status': 'success',
+              if (stepDebugPayload != null) 'debug': stepDebugPayload,
               'timestamp': DateTime.now().toIso8601String(),
             });
             results.add('Step ${step + 1}: $actionResult ($reasoning)');
@@ -978,6 +897,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             'reasoning': reasoning,
             'result': doneSummary,
             'status': 'success',
+            if (stepDebugPayload != null) 'debug': stepDebugPayload,
             'timestamp': DateTime.now().toIso8601String(),
           });
           await TaskHistoryLogger.logTask(
@@ -1064,6 +984,16 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
         final recovery = await _recoveryEngine.diagnose(action, screenContent);
         _report('Recovering: ${recovery.description}');
+        executionTrace.add({
+          'step': step + 1,
+          'action': action,
+          'params': params,
+          'reasoning': reasoning,
+          'result': '$actionResult (Recovery: ${recovery.description})',
+          'status': 'failed',
+          if (stepDebugPayload != null) 'debug': stepDebugPayload,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
 
         if (recovery.action == 'wait') {
           await _cancellableDelay(const Duration(seconds: 2));
@@ -1110,6 +1040,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         'reasoning': reasoning,
         'result': actionResult,
         'status': success ? 'success' : 'failed',
+        if (stepDebugPayload != null) 'debug': stepDebugPayload,
         'timestamp': DateTime.now().toIso8601String(),
       });
       _recordObservation(
@@ -1592,15 +1523,23 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
   }
 
   /// Evaluates whether the screen state satisfies the routine's success criteria
-  Future<bool> _evaluateSuccessCriteria({
+  Future<
+      ({
+        bool criteriaMet,
+        String reasoning,
+        int tokens,
+        String prompt,
+        String rawResponse,
+      })> _evaluateSuccessCriteria({
     required String goal,
     required String criteria,
     required String screenContent,
     required String lastAction,
+    List<String> actionHistory = const [],
   }) async {
     const evalSystemPrompt = '''
 You are an autonomous agent task evaluation auditor.
-You are given a TASK GOAL, the SUCCESS CRITERIA, the LAST ACTION executed, and the CURRENT SCREEN DUMP.
+You are given a TASK GOAL, the SUCCESS CRITERIA, the RECENT ACTIONS TAKEN, the LAST ACTION executed, and the CURRENT SCREEN DUMP.
 Evaluate whether the success criteria has been completely fulfilled.
 
 Respond with ONLY a JSON object:
@@ -1610,10 +1549,14 @@ Respond with ONLY a JSON object:
 }
 ''';
 
+    final historySummary = actionHistory.isNotEmpty
+        ? '\nRECENT ACTIONS TAKEN:\n${actionHistory.skip(actionHistory.length > 6 ? actionHistory.length - 6 : 0).join('\n')}\n'
+        : '';
+
     final prompt = '''
 TASK GOAL: $goal
 SUCCESS CRITERIA: $criteria
-LAST ACTION TAKEN: $lastAction
+LAST ACTION TAKEN: $lastAction$historySummary
 
 CURRENT SCREEN:
 $screenContent
@@ -1625,19 +1568,43 @@ Has the success criteria been completely met?
       final res = await _raceWithCancel(
         _aiService.sendTaskMessage(evalSystemPrompt, prompt),
       );
-      if (res == null || _cancelled) return false;
+      if (res == null || _cancelled) {
+        return (
+          criteriaMet: false,
+          reasoning: 'Cancelled',
+          tokens: 0,
+          prompt: prompt,
+          rawResponse: '',
+        );
+      }
       final jsonStr = _extractJson(res.content);
       final decoded = jsonDecode(jsonStr);
-      return decoded['criteria_met'] == true;
+      final met = decoded is Map && decoded['criteria_met'] == true;
+      final reasoning = decoded is Map
+          ? (decoded['reasoning']?.toString() ?? '')
+          : '';
+      return (
+        criteriaMet: met,
+        reasoning: reasoning,
+        tokens: res.totalTokens,
+        prompt: prompt,
+        rawResponse: res.content,
+      );
     } catch (e) {
       developer.log('Success criteria evaluation error: $e',
           name: 'PrivateAgent');
-      return false;
+      return (
+        criteriaMet: false,
+        reasoning: 'Evaluator error: $e',
+        tokens: 0,
+        prompt: prompt,
+        rawResponse: '',
+      );
     }
   }
 
   /// Executes an AutonomousRoutine with iterative screen evaluation, bounded guardrails,
-  /// ledger deduplication, and optional supervised confirmation.
+  /// scoped custom skills, ledger deduplication, and optional supervised confirmation.
   Future<String> executeAutonomousRoutine(
     AutonomousRoutine routine, {
     bool wasLockedInitially = false,
@@ -1673,10 +1640,17 @@ Has the success criteria been completely met?
     if (_cancelled) {
       return 'Routine cancelled.';
     }
+
+    final isRunning = await _screenService.isServiceRunning();
+    if (!isRunning) {
+      return 'Failed: Accessibility service is not enabled. Go to Settings \u2192 Accessibility \u2192 PrivateAgent Screen Control and enable it.';
+    }
+
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
     final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+    final startedAt = DateTime.now();
 
     final TriggerEvent? triggerEvent =
         triggerType != null && triggerType.trim().isNotEmpty
@@ -1700,33 +1674,44 @@ Has the success criteria been completely met?
       triggerPayload,
     );
 
+    // Resolve Persona before starting so metadata & scoped skills are visible
+    final allPersonas = PersonaService().getAllPersonas();
+    final persona = allPersonas.firstWhere(
+      (p) => p.id == routine.personaId,
+      orElse: () => PersonaService().getActivePersona(),
+    );
+    final personaModifier = persona.systemPromptModifier.trim().isNotEmpty
+        ? '\nPERSONA INSTRUCTIONS (${persona.name}):\n${persona.systemPromptModifier.trim()}\n'
+        : '';
+
     _report('Starting autonomous routine: "${routine.name}"...');
     executionTrace.add({
-      'info': 'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun}${triggerType != null ? ', Trigger: $triggerType' : ''})',
+      'info':
+          'Starting routine "${routine.name}" (Mode: ${routine.executionMode.name}, Max Steps: ${routine.guardrails.maxStepsPerRun}${triggerType != null ? ', Trigger: $triggerType' : ''})',
+      'execution_mode': 'autonomous_routine',
+      'routine_id': routine.id,
+      'routine_name': routine.name,
+      'persona_id': persona.id,
+      'persona_name': persona.name,
+      'screen_compression': _aiService.useScreenCompression,
       if (triggerType != null) 'trigger_type': triggerType,
       if (auditFields['sender']!.isNotEmpty || auditFields['snippet']!.isNotEmpty)
         'trigger_summary': '${auditFields['sender']}: ${auditFields['snippet']}'.trim(),
       'timestamp': DateTime.now().toIso8601String(),
     });
+    await _logExecutionDiagnostic(
+      'ROUTINE_START',
+      'Routine="${routine.name}" Persona="${persona.name}" Trigger=${triggerType ?? "none"} Goal="$effectiveGoal"',
+    );
 
     // 1. If screen was locked initially, attempt unlock routine
     if (wasLockedInitially) {
       _report('Screen was locked. Waking device and requesting keyguard dismissal...');
-      await _screenService.wakeScreen();
-      await _screenService.dismissKeyguard();
-      if (!await _cancellableDelay(const Duration(milliseconds: 500))) {
+      if (!await _wakeAndDismissKeyguardIfNeeded(
+        setShowWhenLockedOnSwipe: true,
+        postSwipeMs: 1000,
+      )) {
         return 'Routine cancelled.';
-      }
-      if (await _screenService.isKeyguardLocked()) {
-        // Temporarily uncover system lockscreen underneath MainActivity so swipe/PIN reaches OS lockscreen
-        await _screenService.setShowWhenLocked(false);
-        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
-          return 'Routine cancelled.';
-        }
-        await _screenService.swipe(540, 1800, 540, 400);
-        if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
-          return 'Routine cancelled.';
-        }
       }
 
       if (routine.unlockSkillId != null) {
@@ -1734,13 +1719,34 @@ Has the success criteria been completely met?
         final unlockSkill =
             CustomSkillService().getSkillById(routine.unlockSkillId!);
         if (unlockSkill != null && unlockSkill.steps.isNotEmpty) {
-          for (final step in unlockSkill.steps) {
+          final expandedUnlock =
+              CustomSkillService().resolveExpandedSteps(unlockSkill);
+          for (final resolved in expandedUnlock.steps) {
             if (_cancelled) break;
-            if (step.actionTypeHint == 'click_text' &&
+            final step = resolved.step;
+            final actionType = step.actionTypeHint;
+            if (actionType == SkillActionTypes.clickText &&
                 step.expectedElementHint != null) {
-              await _screenService.clickByText(step.expectedElementHint!);
-            } else if (step.actionTypeHint == 'swipe') {
-              await _screenService.swipe(540, 1800, 540, 400);
+              await _executeActionCommand(
+                'click_text',
+                {'text': resolved.applyParameters(step.expectedElementHint!)},
+              );
+            } else if (actionType == SkillActionTypes.typeText) {
+              final text = resolved.applyParameters(
+                step.expectedElementHint ?? step.instruction,
+              );
+              await _executeActionCommand('type_text', {'text': text});
+            } else if (actionType == SkillActionTypes.pressEnter) {
+              await _executeActionCommand('press_enter', const {});
+            } else if (actionType == SkillActionTypes.swipe) {
+              await _executeActionCommand(
+                'swipe',
+                {'startX': 540, 'startY': 1800, 'endX': 540, 'endY': 400},
+              );
+            } else if (actionType == SkillActionTypes.scroll) {
+              await _executeActionCommand('scroll', {'direction': 'down'});
+            } else if (actionType == SkillActionTypes.wait) {
+              await _executeActionCommand('wait', const {});
             }
             if (!await _cancellableDelay(const Duration(milliseconds: 1000))) {
               break;
@@ -1761,15 +1767,32 @@ Has the success criteria been completely met?
       }
     }
 
-    // 2. Resolve Persona system prompt modifier
-    final allPersonas = PersonaService().getAllPersonas();
-    final persona = allPersonas.firstWhere(
-      (p) => p.id == routine.personaId,
-      orElse: () => PersonaService().getActivePersona(),
+    // 2. Match Persona-scoped Custom Skill Recipes (same pipeline as direct tasks)
+    final routingInput = triggerContextBlock.isNotEmpty
+        ? '$effectiveGoal\n$triggerContextBlock'
+        : effectiveGoal;
+    final skillSetup = await _resolveScopedSkillForExecution(
+      goal: effectiveGoal,
+      routingInput: routingInput,
+      persona: persona,
+      executionMode: 'autonomous_routine',
+      executionTrace: executionTrace,
+      results: results,
     );
-    final personaModifier = persona.systemPromptModifier.isNotEmpty
-        ? '\nPERSONA INSTRUCTIONS (${persona.name}):\n${persona.systemPromptModifier}\n'
-        : '';
+    if (_cancelled) return 'Routine cancelled.';
+
+    final CustomSkill? activeRecipe = skillSetup.activeRecipe;
+    final List<ResolvedRecipeStep> expandedRecipeSteps = skillSetup.expandedSteps;
+    int recipeStepIndex = 0;
+    final Set<int> confirmedRecipeSteps = {};
+    final List<String> executedActionHistory = [];
+    final List<ActionStep> executedSteps = [];
+
+    if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
+      _report(
+        'Routine matched Skill Recipe: "${activeRecipe.name}" (${expandedRecipeSteps.length} steps)...',
+      );
+    }
 
     // 3. Resolve recent ledger context for anti-looping / deduplication
     final ledgerEntries = RoutineLedgerService().getRecentEntries(
@@ -1788,9 +1811,11 @@ Has the success criteria been completely met?
     }
 
     final maxSteps = routine.guardrails.maxStepsPerRun;
+    final maxDurationSeconds = routine.guardrails.maxDurationSeconds;
     String lastAction = '';
     int sameActionCount = 0;
     int consecutiveFailures = 0;
+    String lastFailedAction = '';
 
     // If currently inside PrivateAgent app, navigate to home first
     final currentPkg = await _screenService.getCurrentPackage();
@@ -1821,34 +1846,37 @@ Has the success criteria been completely met?
         return 'Routine cancelled.';
       }
 
+      if (maxDurationSeconds > 0 &&
+          DateTime.now().difference(startedAt).inSeconds >= maxDurationSeconds) {
+        final timeoutMsg =
+            'Routine timeout reached (${maxDurationSeconds}s) before fulfilling success criteria.';
+        _report(timeoutMsg);
+        results.add(timeoutMsg);
+        executionTrace.add({
+          'info': timeoutMsg,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        await TaskHistoryLogger.logTask(
+          effectiveGoal,
+          'Timeout',
+          totalTokens,
+          step,
+          executionTrace,
+        );
+        return timeoutMsg;
+      }
+
       // Verify screen is still active & unlocked mid-routine
       final isInteractive = await _screenService.isScreenInteractive();
       final isLocked = await _screenService.isKeyguardLocked();
       if (!isInteractive || isLocked) {
         _report('Screen sleep/lock detected mid-routine. Restoring screen...');
-        await _screenService.wakeScreen();
-        await _screenService.dismissKeyguard();
-        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+        if (!await _wakeAndDismissKeyguardIfNeeded(postSwipeMs: 600)) {
           return 'Routine cancelled.';
-        }
-        if (await _screenService.isKeyguardLocked()) {
-          await _screenService.swipe(540, 1800, 540, 400);
-          if (!await _cancellableDelay(const Duration(milliseconds: 600))) {
-            return 'Routine cancelled.';
-          }
         }
       }
 
-      int delay = 1200;
-      if (lastAction == 'open_app') {
-        delay = 3000;
-      } else if (lastAction == 'type_text') {
-        delay = 2000;
-      } else if (lastAction == 'click_text' || lastAction == 'click_at') {
-        delay = 1500;
-      } else if (lastAction == 'scroll') {
-        delay = 1000;
-      }
+      final delay = _adaptiveStepDelayMs(lastAction);
       if (!await _cancellableDelay(Duration(milliseconds: delay))) {
         _report('Routine cancelled by user.');
         results.add('Routine cancelled by user.');
@@ -1866,32 +1894,57 @@ Has the success criteria been completely met?
         return 'Routine cancelled.';
       }
 
-      // Read screen
-      final screenContent = await _screenService.getScreenDescription();
+      // Read screen using shared compression setting
+      final screenContent = await _readScreenForTask(effectiveGoal);
+      if (screenContent == null || _cancelled) {
+        return 'Routine cancelled.';
+      }
+      await _logExecutionDiagnostic(
+        'ROUTINE_SCREEN_STEP_${step + 1}',
+        screenContent,
+      );
 
-      // Check success criteria evaluation after step 1
-      if (step > 0 && lastAction.isNotEmpty) {
+      // Check success criteria evaluation after step 1 (skip mid-recipe until steps finish)
+      final recipeInProgress = activeRecipe != null &&
+          expandedRecipeSteps.isNotEmpty &&
+          recipeStepIndex < expandedRecipeSteps.length;
+      if (step > 0 && lastAction.isNotEmpty && !recipeInProgress) {
         _report('Evaluating screen against success criteria...');
-        final criteriaMet = await _evaluateSuccessCriteria(
+        final evalResult = await _evaluateSuccessCriteria(
           goal: effectiveGoal,
           criteria: effectiveCriteria,
           screenContent: screenContent,
           lastAction: lastAction,
+          actionHistory: executedActionHistory,
         );
+        totalTokens += evalResult.tokens;
         if (_cancelled) {
           return 'Routine cancelled.';
         }
 
-        if (criteriaMet) {
+        if (evalResult.criteriaMet) {
           _report('Success criteria met! Routine complete.');
           results.add('Success criteria verified by evaluator.');
           executionTrace.add({
             'step': step + 1,
             'action': 'evaluator_check',
             'intent': 'Evaluate screen against success criteria',
-            'reasoning': 'Evaluator verified success criteria met: "$effectiveCriteria"',
+            'reasoning': evalResult.reasoning.isNotEmpty
+                ? evalResult.reasoning
+                : 'Evaluator verified success criteria met: "$effectiveCriteria"',
             'result': 'Success criteria satisfied',
             'status': 'success',
+            if (_aiService.enableVerbosePromptTrace)
+              'debug': {
+                'execution_mode': 'autonomous_routine',
+                'persona_id': persona.id,
+                'persona_name': persona.name,
+                'injected_sections': const ['evaluator'],
+                'screen_dump': _capTraceText(screenContent, maxChars: 16000),
+                'prompt': _capTraceText(evalResult.prompt, maxChars: 20000),
+                'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 8000),
+                'tokens': evalResult.tokens,
+              },
             'timestamp': DateTime.now().toIso8601String(),
           });
           await _notificationService.showTaskCompleteNotification(
@@ -1915,9 +1968,23 @@ Has the success criteria been completely met?
             observations: memoryObservations,
           ));
           return 'Done.';
+        } else if (_aiService.enableVerbosePromptTrace) {
+          executionTrace.add({
+            'info':
+                'Evaluator Step ${step + 1}: criteria not yet met (${evalResult.reasoning})',
+            'debug': {
+              'prompt': _capTraceText(evalResult.prompt, maxChars: 12000),
+              'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 4000),
+              'tokens': evalResult.tokens,
+            },
+            'timestamp': DateTime.now().toIso8601String(),
+          });
         }
       }
 
+      final historyBlock = executedActionHistory.isNotEmpty
+          ? '\nEXECUTED ACTIONS SO FAR:\n${executedActionHistory.skip(executedActionHistory.length > 6 ? executedActionHistory.length - 6 : 0).join('\n')}\n'
+          : '';
       final prevResultStr = step > 0 && results.isNotEmpty
           ? '\nPREVIOUS ACTION RESULT: ${results.last}\n'
           : '';
@@ -1925,11 +1992,42 @@ Has the success criteria been completely met?
       String failureHint = '';
       if (consecutiveFailures >= 3) {
         failureHint =
-            '\n\nWARNING: You have failed $consecutiveFailures times in a row. Try a different approach.';
+            '\n\nWARNING: You have failed $consecutiveFailures times in a row with the same approach. You MUST try a completely different action. If open_app failed, try press_home and look for the app icon on the home screen instead. If click_text failed, use click_at with coordinates. Do NOT repeat the same failed action.';
       }
 
+      if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
+        final confirmed = await _confirmRecipeStepIfNeeded(
+          expandedRecipeSteps: expandedRecipeSteps,
+          recipeStepIndex: recipeStepIndex,
+          confirmedRecipeSteps: confirmedRecipeSteps,
+        );
+        if (_cancelled || !confirmed) {
+          results.add('Routine cancelled at confirmation checkpoint.');
+          _report('Routine cancelled at confirmation checkpoint.');
+          await TaskHistoryLogger.logTask(
+            effectiveGoal,
+            'Cancelled',
+            totalTokens,
+            step,
+            executionTrace,
+          );
+          return 'Routine cancelled.';
+        }
+      }
+      final recipeDirective = activeRecipe != null && expandedRecipeSteps.isNotEmpty
+          ? _buildRecipeDirective(
+              activeRecipe: activeRecipe,
+              expandedRecipeSteps: expandedRecipeSteps,
+              recipeStepIndex: recipeStepIndex,
+            )
+          : '';
+
+      final memoryLookupPersona =
+          persona.isDraft && persona.draftOfPersonaId != null
+              ? persona.copyWith(id: persona.draftOfPersonaId)
+              : persona;
       final memoryContext = await _personaMemory.buildPromptContext(
-        persona,
+        memoryLookupPersona,
         queryText: effectiveGoal,
         screenContent: screenContent,
       );
@@ -1938,13 +2036,16 @@ Has the success criteria been completely met?
       final prompt = '''
 ROUTINE GOAL: $effectiveGoal
 SUCCESS CRITERIA: $effectiveCriteria
-$triggerContextBlock$personaModifier$memoryBlock$ledgerContext
+$triggerContextBlock$personaModifier$memoryBlock$recipeDirective$ledgerContext$historyBlock
 CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
-Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next action to make progress toward the success criteria?
+Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the single next action to make progress toward the success criteria?
 ''';
 
+      await _logExecutionDiagnostic('ROUTINE_PROMPT_STEP_${step + 1}', prompt);
+
       String response;
+      int stepTokens = 0;
       try {
         _cancelCompleter ??= Completer<void>();
         if (_cancelled) {
@@ -1966,10 +2067,19 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
 
         final aiResponse = result as AiResponse;
         response = aiResponse.content;
-        totalTokens += aiResponse.totalTokens;
+        stepTokens = aiResponse.totalTokens;
+        totalTokens += stepTokens;
+        await _logExecutionDiagnostic(
+          'ROUTINE_RAW_RESPONSE_STEP_${step + 1}',
+          response,
+        );
       } catch (e) {
         if (_cancelled) return 'Routine cancelled.';
         results.add('LLM Error: $e');
+        executionTrace.add({
+          'info': 'Step ${step + 1} LLM error: $e',
+          'timestamp': DateTime.now().toIso8601String(),
+        });
         consecutiveFailures++;
         continue;
       }
@@ -1978,18 +2088,92 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       try {
         final jsonStr = _extractJson(response);
         actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
-      } catch (e) {
-        results.add('Failed to parse AI action: $e');
-        consecutiveFailures++;
-        continue;
+      } catch (firstError) {
+        developer.log(
+          '=== ROUTINE JSON PARSE FAILED, RETRYING ===\nError: $firstError\nRaw: $response',
+          name: 'PrivateAgent',
+        );
+        _report('Retrying routine step ${step + 1}...');
+        if (!await _cancellableDelay(const Duration(seconds: 2))) {
+          return 'Routine cancelled.';
+        }
+        try {
+          final retryResponse = await _raceWithCancel(
+            _aiService.sendTaskMessage(
+              _taskSystemPrompt,
+              prompt,
+              temperatureOverride: persona.temperatureOverride,
+            ),
+          );
+          if (retryResponse == null || _cancelled) {
+            return 'Routine cancelled.';
+          }
+          stepTokens += retryResponse.totalTokens;
+          totalTokens += retryResponse.totalTokens;
+          response = retryResponse.content;
+          final jsonStr = _extractJson(response);
+          actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
+        } catch (e) {
+          if (_cancelled) return 'Routine cancelled.';
+          results.add('Failed to parse AI action: $e');
+          executionTrace.add({
+            'info': 'Step ${step + 1} JSON parse failed after retry: $e',
+            if (_aiService.enableVerbosePromptTrace)
+              'debug': {
+                'prompt': _capTraceText(prompt, maxChars: 12000),
+                'raw_response': _capTraceText(response, maxChars: 8000),
+              },
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          consecutiveFailures++;
+          continue;
+        }
       }
 
-      final action = actionJson['action'] as String? ?? '';
+      final rawAction = actionJson['action'] as String? ?? '';
       final params = (actionJson['params'] as Map<String, dynamic>?) ?? {};
       final isComplete = actionJson['is_complete'] as bool? ?? false;
       final reasoning = actionJson['reasoning'] as String? ?? '';
+      final finalResponse =
+          (actionJson['final_response']?.toString() ??
+                  params['final_response']?.toString() ??
+                  params['summary']?.toString() ??
+                  '')
+              .trim();
+      final isDuplicatePostRecipeSend = activeRecipe != null &&
+          expandedRecipeSteps.isNotEmpty &&
+          recipeStepIndex >= expandedRecipeSteps.length &&
+          _isDuplicatePostRecipeTerminalClick(
+            activeRecipe: activeRecipe,
+            expandedSteps: expandedRecipeSteps,
+            executedSteps: executedSteps,
+            action: rawAction,
+            params: params,
+          );
+      final action = isDuplicatePostRecipeSend ? 'done' : rawAction;
+
+      final stepDebugPayload = _aiService.enableVerbosePromptTrace
+          ? _buildStepDebugPayload(
+              executionMode: 'autonomous_routine',
+              persona: persona,
+              matchedSkill: activeRecipe,
+              recipeStepIndex: recipeStepIndex,
+              hasPersonaModifier: personaModifier.isNotEmpty,
+              hasMemoryBlock: memoryBlock.isNotEmpty,
+              recipeDirective: recipeDirective,
+              hasTriggerBlock: triggerContextBlock.isNotEmpty,
+              hasLedgerBlock: ledgerContext.isNotEmpty,
+              hasHistoryBlock: historyBlock.isNotEmpty,
+              screenContent: screenContent,
+              prompt: prompt,
+              rawResponse: response,
+              tokens: stepTokens,
+            )
+          : null;
 
       if (action == 'done' || isComplete) {
+        final doneMessage =
+            finalResponse.isNotEmpty ? finalResponse : 'Done.';
         _report('Routine signaled done.');
         results.add('Routine completed.');
         executionTrace.add({
@@ -1997,8 +2181,11 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           'action': 'done',
           'intent': reasoning.isNotEmpty ? reasoning : 'Routine completed',
           'reasoning': reasoning,
-          'result': 'Routine finished successfully',
+          'result': finalResponse.isNotEmpty
+              ? finalResponse
+              : 'Routine finished successfully',
           'status': 'success',
+          if (stepDebugPayload != null) 'debug': stepDebugPayload,
           'timestamp': DateTime.now().toIso8601String(),
         });
         _recordObservation(
@@ -2024,11 +2211,33 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           source: 'routine',
           goalOrQuery: effectiveGoal,
           outcome: 'success',
-          finalReply: reasoning.trim().isEmpty ? 'Done.' : reasoning.trim(),
+          finalReply: finalResponse.isNotEmpty
+              ? finalResponse
+              : (reasoning.trim().isEmpty ? 'Done.' : reasoning.trim()),
           observations: memoryObservations,
         ));
-        return 'Done.';
+        return doneMessage;
       }
+
+      sameActionCount = action == lastAction ? sameActionCount + 1 : 1;
+      final repeatLimit = action == 'press_enter'
+          ? 2
+          : (action == 'scroll' || action == 'swipe' ? 3 : 1000);
+      if (sameActionCount > repeatLimit) {
+        final blockedResult =
+            'Blocked repeated $action action. Use a different action on the visible screen.';
+        results.add(blockedResult);
+        _report(blockedResult);
+        executionTrace.add({
+          'info': blockedResult,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        consecutiveFailures = 3;
+        lastFailedAction = action;
+        lastAction = action;
+        continue;
+      }
+      lastAction = action;
 
       // Check Supervised approval gate if typing text / sending message
       if (action == 'type_text') {
@@ -2053,6 +2262,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
               'reasoning': 'Action requires supervised user confirmation',
               'result': 'Rejected by user during supervised checkpoint',
               'status': 'rejected',
+              if (stepDebugPayload != null) 'debug': stepDebugPayload,
               'timestamp': DateTime.now().toIso8601String(),
             });
             _report('Message skipped (rejected by user).');
@@ -2065,6 +2275,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       _report('Action (${step + 1}/$maxSteps): $action $params');
       final success = await _executeActionCommand(action, params);
       final actionDesc = _formatActionDescription(action, params);
+      await _logExecutionDiagnostic(
+        'ROUTINE_RESULT_STEP_${step + 1}',
+        '$actionDesc -> ${success ? "success" : "failed"}',
+      );
 
       executionTrace.add({
         'step': step + 1,
@@ -2073,6 +2287,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
         'reasoning': reasoning,
         'result': success ? '$actionDesc succeeded' : '$actionDesc failed',
         'status': success ? 'success' : 'failed',
+        if (stepDebugPayload != null) 'debug': stepDebugPayload,
         'timestamp': DateTime.now().toIso8601String(),
       });
       _recordObservation(
@@ -2108,13 +2323,36 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       }
 
       if (success) {
-        results.add('$action: success');
+        results.add('Step ${step + 1}: $actionDesc succeeded ($reasoning)');
         consecutiveFailures = 0;
+        lastFailedAction = '';
+        executedSteps.add(ActionStep(action: action, params: params));
+        executedActionHistory.add(
+          'Step ${step + 1}: $actionDesc -> succeeded',
+        );
 
-        // Record message in ledger if typing text
+        final currentRecipeStep =
+            activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length
+                ? expandedRecipeSteps[recipeStepIndex].step
+                : null;
+
+        if (activeRecipe != null && recipeStepIndex < expandedRecipeSteps.length) {
+          recipeStepIndex++;
+          if (recipeStepIndex >= expandedRecipeSteps.length) {
+            _report('Routine skill recipe finished all planned steps.');
+          }
+        }
+
+        // Record message in ledger only when replying in a messaging context (never search fields)
         if (action == 'type_text') {
           final sentText = params['text'] as String? ?? '';
-          if (sentText.isNotEmpty) {
+          if (sentText.isNotEmpty &&
+              _shouldRecordRoutineLedgerEntry(
+                routine: routine,
+                auditFields: auditFields,
+                params: params,
+                currentRecipeStep: currentRecipeStep,
+              )) {
             final ledgerPkg = auditFields['package'] != 'unknown'
                 ? auditFields['package']!
                 : (currentPkg ?? 'unknown');
@@ -2135,24 +2373,51 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
           }
         }
       } else {
-        results.add('$action: failed');
-        consecutiveFailures++;
-      }
+        results.add('Step ${step + 1}: $actionDesc failed ($reasoning)');
+        executedActionHistory.add(
+          'Step ${step + 1}: $actionDesc -> failed',
+        );
+        if (action == lastFailedAction) {
+          consecutiveFailures++;
+        } else {
+          consecutiveFailures = 1;
+          lastFailedAction = action;
+        }
 
-      if (action == lastAction) {
-        sameActionCount++;
-        if (sameActionCount >= 3) {
-          results.add('Loop detected: repeated $action 3 times.');
+        if (consecutiveFailures >= 5) {
+          final stuckMsg =
+              'Failed: Routine stopped after $consecutiveFailures consecutive failures.';
+          results.add(stuckMsg);
           executionTrace.add({
-            'info': 'Loop detected: repeated $action 3 times. Pressed Back.',
+            'info': stuckMsg,
             'timestamp': DateTime.now().toIso8601String(),
           });
-          await _screenService.pressBack();
-          sameActionCount = 0;
+          _report(stuckMsg);
+          await TaskHistoryLogger.logTask(
+            effectiveGoal,
+            'Failed',
+            totalTokens,
+            step + 1,
+            executionTrace,
+          );
+          if (memoryObservations.isNotEmpty) {
+            unawaited(_personaMemory.recordExecution(
+              persona: persona,
+              aiService: _aiService,
+              source: 'routine',
+              goalOrQuery: effectiveGoal,
+              outcome: 'failed',
+              finalReply: stuckMsg,
+              observations: memoryObservations,
+            ));
+          }
+          return stuckMsg;
         }
-      } else {
-        sameActionCount = 1;
-        lastAction = action;
+
+        final recovery = await _recoveryEngine.diagnose(action, screenContent);
+        _report('Recovering: ${recovery.description}');
+        await _executeActionCommand(recovery.action, recovery.params);
+        results.add('Recovery step: ${recovery.description}');
       }
     }
 
@@ -2181,6 +2446,295 @@ Step ${step + 1}/$maxSteps. Look at the text dump. What is the single next actio
       ));
     }
     return 'Max steps reached.';
+  }
+
+  int _adaptiveStepDelayMs(String lastAction) {
+    if (lastAction == 'open_app') {
+      return 3000;
+    } else if (lastAction == 'type_text') {
+      return 2000;
+    } else if (lastAction == 'click_text' || lastAction == 'click_at') {
+      return 1500;
+    } else if (lastAction == 'scroll') {
+      return 1000;
+    }
+    return 1200;
+  }
+
+  Future<String?> _readScreenForTask(String goalQuery) {
+    return _raceWithCancel(
+      _aiService.useScreenCompression
+          ? _screenService.getCompressedScreenDescription(goalQuery)
+          : _screenService.getScreenDescription(),
+    );
+  }
+
+  Future<bool> _wakeAndDismissKeyguardIfNeeded({
+    bool setShowWhenLockedOnSwipe = false,
+    int postSwipeMs = 600,
+  }) async {
+    await _screenService.wakeScreen();
+    await _screenService.dismissKeyguard();
+    if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+      return false;
+    }
+    if (await _screenService.isKeyguardLocked()) {
+      if (setShowWhenLockedOnSwipe) {
+        await _screenService.setShowWhenLocked(false);
+        if (!await _cancellableDelay(const Duration(milliseconds: 400))) {
+          return false;
+        }
+      }
+      await _screenService.swipe(540, 1800, 540, 400);
+      if (!await _cancellableDelay(Duration(milliseconds: postSwipeMs))) {
+        return false;
+      }
+    }
+    return !_cancelled;
+  }
+
+  Future<
+      ({
+        CustomSkill? activeRecipe,
+        List<ResolvedRecipeStep> expandedSteps,
+      })> _resolveScopedSkillForExecution({
+    required String goal,
+    required String routingInput,
+    required AgentPersona persona,
+    required String executionMode,
+    required List<dynamic> executionTrace,
+    required List<String> results,
+    CustomSkill? sandboxSkill,
+    Map<String, String>? sandboxParameters,
+  }) async {
+    SkillMatchResult? matchedSkillResult;
+    SkillRoutingDiagnostic? diagnostic;
+    List<CustomSkill> scoped = const [];
+
+    if (sandboxSkill != null) {
+      scoped = [sandboxSkill];
+      if (sandboxParameters != null && sandboxParameters.isNotEmpty) {
+        matchedSkillResult = SkillMatchResult(
+          skill: sandboxSkill,
+          extractedParameters: Map<String, String>.from(sandboxParameters),
+          confidence: 1.0,
+          matchSource: 'direct_sandbox',
+        );
+      } else {
+        try {
+          final router = SkillRouterService(_aiService);
+          matchedSkillResult = await _raceWithCancel(
+            router
+                .routeTaskWithSkills(
+                  routingInput,
+                  [sandboxSkill],
+                  temperatureOverride: persona.temperatureOverride,
+                  onDiagnostic: (d) => diagnostic = d,
+                )
+                .timeout(const Duration(seconds: 25), onTimeout: () => null),
+          );
+        } catch (_) {}
+        if (_cancelled) {
+          return (activeRecipe: null, expandedSteps: const <ResolvedRecipeStep>[]);
+        }
+        matchedSkillResult ??= SkillMatchResult(
+          skill: sandboxSkill,
+          extractedParameters: const {},
+          confidence: 1.0,
+          matchSource: 'direct_sandbox',
+        );
+      }
+    } else {
+      scoped = CustomSkillService().getSkillsByIds(
+        persona.assignedSkillIds,
+        includeDisabled: false,
+        includeDrafts: false,
+      );
+      if (scoped.isNotEmpty) {
+        try {
+          final router = SkillRouterService(_aiService);
+          matchedSkillResult = await _raceWithCancel(
+            router
+                .routeTaskWithSkills(
+                  routingInput,
+                  scoped,
+                  temperatureOverride: persona.temperatureOverride,
+                  onDiagnostic: (d) => diagnostic = d,
+                )
+                .timeout(const Duration(seconds: 25), onTimeout: () => null),
+          );
+        } catch (e) {
+          developer.log('Skill routing check skipped: $e', name: 'PrivateAgent');
+        }
+        if (_cancelled) {
+          return (activeRecipe: null, expandedSteps: const <ResolvedRecipeStep>[]);
+        }
+      } else {
+        diagnostic = const SkillRoutingDiagnostic(
+          offeredSkillIds: [],
+          offeredSkillNames: [],
+          rejectionReason: 'No enabled non-draft skills assigned to persona.',
+        );
+      }
+    }
+
+    final CustomSkill? activeRecipe = matchedSkillResult?.skill;
+    final List<ResolvedRecipeStep> expandedRecipeSteps = activeRecipe != null
+        ? CustomSkillService()
+            .resolveExpandedSteps(
+              activeRecipe,
+              parameters: matchedSkillResult?.extractedParameters ?? const {},
+            )
+            .steps
+        : const [];
+
+    if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
+      results.add('Matched Custom Skill: ${activeRecipe.name}');
+      executionTrace.add({
+        'info':
+            'Matched Custom Skill: ${activeRecipe.name} (${matchedSkillResult!.matchSource}, ${expandedRecipeSteps.length} steps)',
+        'execution_mode': executionMode,
+        'matched_skill_id': activeRecipe.id,
+        'matched_skill_name': activeRecipe.name,
+        'match_source': matchedSkillResult.matchSource,
+        'skill_confidence': matchedSkillResult.confidence,
+        if (matchedSkillResult.extractedParameters.isNotEmpty)
+          'extracted_parameters': matchedSkillResult.extractedParameters,
+        'recipe_step_count': expandedRecipeSteps.length,
+        'scoped_skill_count': scoped.length,
+        'persona_id': persona.id,
+        'persona_name': persona.name,
+        if (_aiService.enableVerbosePromptTrace && diagnostic != null)
+          'debug': diagnostic!.toDebugMap(),
+        'timestamp': DateTime.now().toIso8601String(),
+      });
+    } else {
+      executionTrace.add({
+        'info': scoped.isEmpty
+            ? 'Active Persona: ${persona.name} (0 scoped skills assigned)'
+            : 'Active Persona: ${persona.name} — no scoped skill matched (${scoped.length} checked)',
+        'execution_mode': executionMode,
+        'skill_match_status': scoped.isEmpty ? 'no_scoped_skills' : 'none',
+        'scoped_skill_count': scoped.length,
+        'scoped_skills': scoped.map((s) => s.name).toList(),
+        'persona_id': persona.id,
+        'persona_name': persona.name,
+        if (_aiService.enableVerbosePromptTrace && diagnostic != null)
+          'debug': diagnostic!.toDebugMap(),
+        'timestamp': DateTime.now().toIso8601String(),
+      });
+    }
+
+    return (activeRecipe: activeRecipe, expandedSteps: expandedRecipeSteps);
+  }
+
+  Future<bool> _confirmRecipeStepIfNeeded({
+    required List<ResolvedRecipeStep> expandedRecipeSteps,
+    required int recipeStepIndex,
+    required Set<int> confirmedRecipeSteps,
+  }) async {
+    if (recipeStepIndex >= expandedRecipeSteps.length) return true;
+    final resolvedStep = expandedRecipeSteps[recipeStepIndex];
+    final currentRecipeStep = resolvedStep.step;
+    if (!currentRecipeStep.requiresConfirmation ||
+        onConfirmationRequired == null ||
+        !confirmedRecipeSteps.add(recipeStepIndex)) {
+      return true;
+    }
+    final instruction =
+        resolvedStep.applyParameters(currentRecipeStep.instruction);
+    final confirmPrompt = currentRecipeStep.confirmationMessage != null
+        ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
+        : 'The agent is ready to execute: "$instruction". Proceed?';
+    _report('Waiting for confirmation: $confirmPrompt');
+    final confirmed = await _raceWithCancel(
+      onConfirmationRequired!(confirmPrompt),
+    );
+    return confirmed == true && !_cancelled;
+  }
+
+  bool _shouldRecordRoutineLedgerEntry({
+    required AutonomousRoutine routine,
+    required Map<String, String> auditFields,
+    required Map<String, dynamic> params,
+    RecipeStep? currentRecipeStep,
+  }) {
+    final fieldHint = (params['field_hint'] as String? ?? '').toLowerCase();
+    final stepText =
+        '${currentRecipeStep?.instruction ?? ''} ${currentRecipeStep?.expectedElementHint ?? ''}'
+            .toLowerCase();
+    if (fieldHint.contains('search') || stepText.contains('search')) {
+      return false;
+    }
+    if (auditFields['sender']!.isNotEmpty) {
+      return true;
+    }
+    final corpus =
+        '${routine.name} ${routine.description} ${routine.goalPrompt}'
+            .toLowerCase();
+    return corpus.contains('whatsapp') ||
+        corpus.contains('unread') ||
+        corpus.contains('reply') ||
+        corpus.contains('respond') ||
+        corpus.contains('message') ||
+        corpus.contains('sms') ||
+        corpus.contains('chat');
+  }
+
+  Map<String, dynamic> _buildStepDebugPayload({
+    required String executionMode,
+    required AgentPersona persona,
+    required CustomSkill? matchedSkill,
+    required int recipeStepIndex,
+    required bool hasPersonaModifier,
+    required bool hasMemoryBlock,
+    required String recipeDirective,
+    bool hasTriggerBlock = false,
+    bool hasLedgerBlock = false,
+    required bool hasHistoryBlock,
+    required String screenContent,
+    required String prompt,
+    required String rawResponse,
+    required int tokens,
+  }) {
+    final injectedSections = <String>[
+      if (hasTriggerBlock) 'trigger_event',
+      if (hasPersonaModifier) 'persona',
+      if (hasMemoryBlock) 'persona_memory',
+      if (recipeDirective.trim().isNotEmpty) 'skill_recipe',
+      if (hasLedgerBlock) 'routine_ledger',
+      if (hasHistoryBlock) 'action_history',
+    ];
+    return {
+      'execution_mode': executionMode,
+      'persona_id': persona.id,
+      'persona_name': persona.name,
+      if (matchedSkill != null) 'matched_skill_id': matchedSkill.id,
+      if (matchedSkill != null) 'matched_skill_name': matchedSkill.name,
+      if (matchedSkill != null) 'recipe_step_index': recipeStepIndex,
+      'screen_compression': _aiService.useScreenCompression,
+      'injected_sections': injectedSections,
+      if (recipeDirective.trim().isNotEmpty)
+        'recipe_directive': _capTraceText(recipeDirective.trim(), maxChars: 8000),
+      'screen_dump': _capTraceText(screenContent, maxChars: 16000),
+      'prompt': _capTraceText(prompt, maxChars: 20000),
+      'raw_response': _capTraceText(rawResponse, maxChars: 8000),
+      'tokens': tokens,
+    };
+  }
+
+  static String _capTraceText(String value, {int maxChars = 16000}) {
+    if (value.length <= maxChars) return value;
+    return '${value.substring(0, maxChars)}\n...[truncated ${value.length - maxChars} chars]';
+  }
+
+  Future<void> _logExecutionDiagnostic(String tag, String message) async {
+    developer.log('=== $tag ===\n$message', name: 'PrivateAgent');
+    if (_aiService.enableVerbosePromptTrace) {
+      await ScreenAutomationService.logToNative(
+        '[$tag] ${_capTraceText(message, maxChars: 2000)}',
+      );
+    }
   }
 
   Future<bool> _executeActionCommand(

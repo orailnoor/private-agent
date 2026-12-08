@@ -5,6 +5,46 @@ import 'ai_service.dart';
 import 'custom_skill_service.dart';
 import 'persona_service.dart';
 
+class SkillRoutingDiagnostic {
+  final List<String> offeredSkillIds;
+  final List<String> offeredSkillNames;
+  final String? matchedSkillId;
+  final String? matchedSkillName;
+  final double confidence;
+  final String matchSource;
+  final Map<String, String> extractedParameters;
+  final String? rejectionReason;
+  final String? catalogSummary;
+  final Map<String, dynamic>? rawRouterResponse;
+
+  const SkillRoutingDiagnostic({
+    required this.offeredSkillIds,
+    required this.offeredSkillNames,
+    this.matchedSkillId,
+    this.matchedSkillName,
+    this.confidence = 0.0,
+    this.matchSource = 'none',
+    this.extractedParameters = const {},
+    this.rejectionReason,
+    this.catalogSummary,
+    this.rawRouterResponse,
+  });
+
+  Map<String, dynamic> toDebugMap() => {
+        'offered_skill_ids': offeredSkillIds,
+        'offered_skills': offeredSkillNames,
+        if (matchedSkillId != null) 'matched_skill_id': matchedSkillId,
+        if (matchedSkillName != null) 'matched_skill_name': matchedSkillName,
+        'confidence': confidence,
+        'match_source': matchSource,
+        if (extractedParameters.isNotEmpty)
+          'extracted_parameters': extractedParameters,
+        if (rejectionReason != null) 'rejection_reason': rejectionReason,
+        if (rawRouterResponse != null) 'raw_router_response': rawRouterResponse,
+        if (catalogSummary != null) 'catalog': catalogSummary,
+      };
+}
+
 class SkillMatchResult {
   final CustomSkill skill;
   final Map<String, String> extractedParameters;
@@ -57,8 +97,16 @@ class SkillRouterService {
     String userGoal,
     List<CustomSkill> availableSkills, {
     double? temperatureOverride,
+    void Function(SkillRoutingDiagnostic diagnostic)? onDiagnostic,
   }) async {
     if (availableSkills.isEmpty) {
+      onDiagnostic?.call(
+        const SkillRoutingDiagnostic(
+          offeredSkillIds: [],
+          offeredSkillNames: [],
+          rejectionReason: 'No enabled non-draft skills assigned to persona.',
+        ),
+      );
       return null;
     }
 
@@ -67,6 +115,8 @@ class SkillRouterService {
       ...availableSkills.where((s) => !s.isSystemTemplate),
       ...availableSkills.where((s) => s.isSystemTemplate),
     ];
+    final offeredIds = orderedSkills.map((s) => s.id).toList();
+    final offeredNames = orderedSkills.map((s) => s.name).toList();
 
     // Fast-path keyword check for deterministic fallback if LLM fails
     final lowerGoal = userGoal.toLowerCase();
@@ -104,6 +154,7 @@ class SkillRouterService {
     const systemPrompt = '''
 You are a precise task intent router. Analyze the user request against the available skills catalog.
 If the user request can be accomplished by one of the skills, return a JSON object with the matched skill ID and extracted parameters.
+Only match a skill if ALL of its is_required parameters can be extracted cleanly from the request (or have a default_value) and the skill matches the whole task intent (do not force a single-target send skill onto open-ended monitoring or checking requests without concrete target values).
 If both a user-created custom skill (is_custom: true) and a built-in system template fit the request, prefer the custom skill.
 If no skill matches, return {"matched_skill_id": null}.
 
@@ -117,17 +168,21 @@ RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
 }
 ''';
 
+    final encodedCatalog = jsonEncode(skillsSchema);
     final prompt = '''
 USER REQUEST: "$userGoal"
 
 AVAILABLE SKILLS CATALOG:
-${jsonEncode(skillsSchema)}
+$encodedCatalog
 
 Which skill should handle this, and what are the extracted parameters?
 ''';
 
+    Map<String, dynamic>? parsed;
+    String? routerRejection;
+
     try {
-      final parsed = await _aiService.sendStructuredJsonRequest(
+      parsed = await _aiService.sendStructuredJsonRequest(
         systemPrompt: systemPrompt,
         prompt: prompt,
         minMaxTokens: 1024,
@@ -168,20 +223,56 @@ Which skill should handle this, and what are the extracted parameters?
             }
           }
 
-          developer.log(
-            'Skill Matched: ${matchedSkill.name} with params $extracted',
-            name: 'SkillRouter',
-          );
-          return SkillMatchResult(
-            skill: matchedSkill,
-            extractedParameters: extracted,
-            confidence: confidence,
-            matchSource: 'llm',
-          );
+          final missingRequired = matchedSkill.parameters
+              .where(
+                (p) =>
+                    p.isRequired &&
+                    (extracted[p.name] == null ||
+                        extracted[p.name]!.trim().isEmpty),
+              )
+              .map((p) => p.name)
+              .toList();
+
+          if (missingRequired.isNotEmpty) {
+            routerRejection =
+                'Rejected "${matchedSkill.name}": missing required parameter(s) ${missingRequired.join(', ')}.';
+            developer.log(routerRejection, name: 'SkillRouter');
+          } else {
+            developer.log(
+              'Skill Matched: ${matchedSkill.name} with params $extracted',
+              name: 'SkillRouter',
+            );
+            onDiagnostic?.call(
+              SkillRoutingDiagnostic(
+                offeredSkillIds: offeredIds,
+                offeredSkillNames: offeredNames,
+                matchedSkillId: matchedSkill.id,
+                matchedSkillName: matchedSkill.name,
+                confidence: confidence,
+                matchSource: 'llm',
+                extractedParameters: extracted,
+                catalogSummary: encodedCatalog,
+                rawRouterResponse: parsed,
+              ),
+            );
+            return SkillMatchResult(
+              skill: matchedSkill,
+              extractedParameters: extracted,
+              confidence: confidence,
+              matchSource: 'llm',
+            );
+          }
+        } else {
+          routerRejection = 'Router returned unknown skill ID "$matchedId".';
         }
+      } else {
+        routerRejection = matchedId == null || matchedId == 'null'
+            ? 'Router returned matched_skill_id: null (confidence=${confidence.toStringAsFixed(2)}).'
+            : 'Router confidence ${confidence.toStringAsFixed(2)} below 0.70 threshold for "$matchedId".';
       }
     } catch (e) {
-      developer.log('Skill routing LLM error: $e', name: 'SkillRouter');
+      routerRejection = 'Skill routing LLM error: $e';
+      developer.log(routerRejection, name: 'SkillRouter');
     }
 
     if (keywordCandidate != null &&
@@ -192,6 +283,20 @@ Which skill should handle this, and what are the extracted parameters?
           defaults[p.name] = p.defaultValue!;
         }
       }
+      onDiagnostic?.call(
+        SkillRoutingDiagnostic(
+          offeredSkillIds: offeredIds,
+          offeredSkillNames: offeredNames,
+          matchedSkillId: keywordCandidate.id,
+          matchedSkillName: keywordCandidate.name,
+          confidence: 0.75,
+          matchSource: 'keyword_fallback',
+          extractedParameters: defaults,
+          rejectionReason: routerRejection,
+          catalogSummary: encodedCatalog,
+          rawRouterResponse: parsed,
+        ),
+      );
       return SkillMatchResult(
         skill: keywordCandidate,
         extractedParameters: defaults,
@@ -200,6 +305,16 @@ Which skill should handle this, and what are the extracted parameters?
       );
     }
 
+    onDiagnostic?.call(
+      SkillRoutingDiagnostic(
+        offeredSkillIds: offeredIds,
+        offeredSkillNames: offeredNames,
+        rejectionReason:
+            routerRejection ?? 'No skill matched and no keyword fallback applied.',
+        catalogSummary: encodedCatalog,
+        rawRouterResponse: parsed,
+      ),
+    );
     return null;
   }
 }
