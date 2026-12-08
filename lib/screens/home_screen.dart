@@ -41,6 +41,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final AgentRuntimeService _runtime = AgentRuntimeService();
@@ -633,11 +634,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) {
+        if (didPop) return;
+        if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+          _scaffoldKey.currentState?.closeDrawer();
+        } else {
           ScreenAutomationService().moveTaskToBack();
         }
       },
       child: Scaffold(
+      key: _scaffoldKey,
       backgroundColor: isDark
           ? const Color(0xFF0C0A15)
           : const Color(0xFFFFFFFF),

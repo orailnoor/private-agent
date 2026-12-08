@@ -139,10 +139,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        moveTaskToBack(true)
-    }
+    // Let FlutterActivity forward back button / gesture events to Flutter's Navigator & PopScope.
+    // Root screens (HomeScreen, OnboardingScreen) handle minimizing via moveTaskToBack.
 
     private fun handleIntent(intent: Intent?) {
         val routineId = intent?.getStringExtra("trigger_routine_id")

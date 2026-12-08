@@ -297,16 +297,27 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
 
     // Show loading
-    showDialog(
+    bool isLoadingDialogOpen = true;
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(child: CircularProgressIndicator()),
-    );
+      builder: (context) => const PopScope(
+        canPop: false,
+        child: Center(child: CircularProgressIndicator()),
+      ),
+    ).whenComplete(() {
+      isLoadingDialogOpen = false;
+    });
 
-    final models = await widget.aiService.fetchAvailableModels(baseUrl, apiKey);
-
-    // Hide loading
-    if (mounted) Navigator.pop(context);
+    final List<String> models;
+    try {
+      models = await widget.aiService.fetchAvailableModels(baseUrl, apiKey);
+    } finally {
+      // Hide loading without ever popping SettingsScreen itself
+      if (isLoadingDialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
 
     if (models.isEmpty) {
       if (mounted) {
