@@ -681,6 +681,16 @@ class MacroForegroundService : Service() {
         }
 
         Log.d(TAG, "Incoming Telegram callback (updateId=$updateId): data='$data' from chat $chatId")
+        if (chatId.isNotEmpty()) {
+            getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .edit()
+                .putString("flutter.telegram_last_chat_id", chatId)
+                .apply()
+            getSharedPreferences("PrivateAgentPrefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("telegram_last_chat_id", chatId)
+                .apply()
+        }
         acquireLocks()
         AgentEngineManager.ensureEngineRunningAsync(applicationContext)
         answerCallbackQueryDirectly(token, callbackId)

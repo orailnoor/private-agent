@@ -6,6 +6,7 @@ import '../models/autonomous_routine.dart';
 import '../models/routine_trigger.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
+import 'task_executor.dart';
 import 'task_queue_service.dart';
 import 'telegram_service.dart';
 import 'trigger_registry.dart';
@@ -23,6 +24,9 @@ class RoutineSchedulerService {
   bool _initialized = false;
   bool _isRoutineRunning = false;
   String? _activeRunningRoutineId;
+  bool _activeRunIsManual = false;
+  String? _activeRunTriggerType;
+  Map<String, dynamic>? _activeRunTriggerPayload;
 
   final Map<String, DateTime> _lastTriggeredAt = {};
   final Set<String> _seenEventIds = {};
@@ -556,6 +560,27 @@ class RoutineSchedulerService {
     );
   }
 
+  /// Forwards structured step progress to Telegram when triggered by an
+  /// automated trigger or Telegram `/run` command.
+  void emitRoutineProgress(
+    AutonomousRoutine routine,
+    RoutineProgressUpdate update,
+  ) {
+    if (_activeRunIsManual && _activeRunTriggerType != 'telegram') {
+      return;
+    }
+    final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
+    if (latestRoutine.telegramNotifyLevel == RoutineTelegramNotifyLevel.off) {
+      return;
+    }
+    unawaited(TelegramService.notifyRoutineProgress(
+      routine: latestRoutine,
+      update: update,
+      triggerType: _activeRunTriggerType,
+      triggerPayload: _activeRunTriggerPayload,
+    ));
+  }
+
   Future<String> _executeQueuedRoutine(
     AutonomousRoutine routine, {
     bool isManual = false,
@@ -576,13 +601,16 @@ class RoutineSchedulerService {
               status: 'postponed',
               failureReason: 'Postponed due to active user interaction',
             );
-            unawaited(TelegramService.notifyRoutineActivity(
-              routineName: routine.name,
-              event: 'postponed',
-              reason: 'User is actively interacting with the device',
-              triggerType: triggerType,
-              triggerPayload: triggerPayload,
-            ));
+            if (routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
+              unawaited(TelegramService.notifyRoutineActivity(
+                routineName: routine.name,
+                event: 'postponed',
+                notifyLevel: routine.telegramNotifyLevel,
+                reason: 'User is actively interacting with the device',
+                triggerType: triggerType,
+                triggerPayload: triggerPayload,
+              ));
+            }
             await _screenService.scheduleRoutineAlarm(
               routineId: routine.id,
               delaySeconds: 300,
@@ -609,10 +637,12 @@ class RoutineSchedulerService {
       }
     }
 
-    if (!isManual) {
+    if (!isManual &&
+        routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
       unawaited(TelegramService.notifyRoutineActivity(
         routineName: routine.name,
         event: 'triggered',
+        notifyLevel: routine.telegramNotifyLevel,
         goalPrompt: routine.goalPrompt,
         triggerType: triggerType,
         triggerPayload: triggerPayload,
@@ -621,6 +651,9 @@ class RoutineSchedulerService {
 
     _isRoutineRunning = true;
     _activeRunningRoutineId = routine.id;
+    _activeRunIsManual = isManual;
+    _activeRunTriggerType = triggerType;
+    _activeRunTriggerPayload = triggerPayload;
 
     bool wasLockedInitially = false;
 
@@ -678,13 +711,16 @@ class RoutineSchedulerService {
       final wasAutoPaused =
           wasEnabledBeforeRun && updatedRoutine != null && !updatedRoutine.isEnabled;
 
-      if (!isManual) {
+      final effectiveNotifyLevel =
+          (updatedRoutine ?? routine).telegramNotifyLevel;
+      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
         final telegramEvent = outcomeStatus == 'cancelled'
             ? 'cancelled'
             : (isSuccess ? 'completed' : 'failed');
         unawaited(TelegramService.notifyRoutineActivity(
           routineName: routine.name,
           event: telegramEvent,
+          notifyLevel: effectiveNotifyLevel,
           result: result,
           reason: outcomeStatus == 'cancelled' ? result : null,
           triggerType: triggerType,
@@ -694,6 +730,7 @@ class RoutineSchedulerService {
           unawaited(TelegramService.notifyRoutineActivity(
             routineName: routine.name,
             event: 'paused',
+            notifyLevel: effectiveNotifyLevel,
             reason:
                 'Paused automatically after ${updatedRoutine.consecutiveFailures} consecutive failures. Last result: $result',
             triggerType: triggerType,
@@ -716,10 +753,13 @@ class RoutineSchedulerService {
       final updatedRoutine = _routineService.getRoutineById(routine.id);
       final wasAutoPaused =
           wasEnabledBeforeRun && updatedRoutine != null && !updatedRoutine.isEnabled;
-      if (!isManual) {
+      final effectiveNotifyLevel =
+          (updatedRoutine ?? routine).telegramNotifyLevel;
+      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
         unawaited(TelegramService.notifyRoutineActivity(
           routineName: routine.name,
           event: 'failed',
+          notifyLevel: effectiveNotifyLevel,
           reason: e.toString(),
           triggerType: triggerType,
           triggerPayload: triggerPayload,
@@ -728,6 +768,7 @@ class RoutineSchedulerService {
           unawaited(TelegramService.notifyRoutineActivity(
             routineName: routine.name,
             event: 'paused',
+            notifyLevel: effectiveNotifyLevel,
             reason:
                 'Paused automatically after ${updatedRoutine.consecutiveFailures} consecutive failures: $e',
             triggerType: triggerType,
@@ -758,6 +799,9 @@ class RoutineSchedulerService {
 
       _isRoutineRunning = false;
       _activeRunningRoutineId = null;
+      _activeRunIsManual = false;
+      _activeRunTriggerType = null;
+      _activeRunTriggerPayload = null;
 
       // 8. Reschedule next recurring interval & sync trigger index (reflecting auto-pause if any)
       final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;

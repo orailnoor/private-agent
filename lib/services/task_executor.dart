@@ -21,6 +21,34 @@ import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
 import 'trigger_registry.dart';
 
+/// Structured progress update emitted while executing an autonomous routine.
+class RoutineProgressUpdate {
+  final int step;
+  final int maxSteps;
+
+  /// One of `'skill_matched'`, `'phase'`, `'action'`, `'evaluator'`,
+  /// `'recovery'`, or `'blocked'`.
+  final String kind;
+  final String message;
+  final String? action;
+  final Map<String, dynamic>? params;
+  final String? reasoning;
+  final bool? success;
+  final int? llmDurationMs;
+
+  const RoutineProgressUpdate({
+    required this.step,
+    required this.maxSteps,
+    required this.kind,
+    required this.message,
+    this.action,
+    this.params,
+    this.reasoning,
+    this.success,
+    this.llmDurationMs,
+  });
+}
+
 /// Executes multi-step UI automation tasks using LLM-guided screen reading.
 ///
 /// Flow: User gives high-level goal → LLM reads screen → decides next action →
@@ -37,6 +65,9 @@ class TaskExecutor {
 
   /// Callback to report progress messages to the UI
   final void Function(String message)? onProgress;
+
+  /// Callback to emit structured progress updates during autonomous routines.
+  final void Function(RoutineProgressUpdate update)? onRoutineProgress;
 
   /// Callback to request user confirmation at sensitive checkpoints
   final Future<bool> Function(String prompt)? onConfirmationRequired;
@@ -56,6 +87,7 @@ class TaskExecutor {
     required ShizukuService shizukuService,
     PersonaMemoryService? personaMemoryService,
     this.onProgress,
+    this.onRoutineProgress,
     this.onConfirmationRequired,
   }) : _aiService = aiService,
        _screenService = screenService,
@@ -1933,6 +1965,13 @@ Has the success criteria been completely met?
       _report(
         'Routine matched Skill Recipe: "${activeRecipe.name}" (${expandedRecipeSteps.length} steps)...',
       );
+      onRoutineProgress?.call(RoutineProgressUpdate(
+        step: 0,
+        maxSteps: routine.guardrails.maxStepsPerRun,
+        kind: 'skill_matched',
+        message:
+            'Matched skill "${activeRecipe.name}" (${expandedRecipeSteps.length} steps)',
+      ));
     }
 
     // 3. Resolve recent ledger context for anti-looping / deduplication
@@ -2062,6 +2101,15 @@ Has the success criteria been completely met?
 
         if (evalResult.criteriaMet) {
           _report('Success criteria met! Routine complete.');
+          onRoutineProgress?.call(RoutineProgressUpdate(
+            step: step + 1,
+            maxSteps: maxSteps,
+            kind: 'evaluator',
+            message: 'Success criteria verified by evaluator',
+            reasoning: evalResult.reasoning,
+            success: true,
+            llmDurationMs: evalResult.durationMs,
+          ));
           results.add('Success criteria verified by evaluator.');
           executionTrace.add({
             'step': step + 1,
@@ -2101,18 +2149,28 @@ Has the success criteria been completely met?
             observations: memoryObservations,
           ));
           return 'Done.';
-        } else if (_aiService.enableVerbosePromptTrace) {
-          executionTrace.add({
-            'info':
-                'Evaluator Step ${step + 1}: criteria not yet met (${evalResult.reasoning})',
-            'debug': {
-              'prompt': _capTraceText(evalResult.prompt, maxChars: 12000),
-              'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 4000),
-              'tokens': evalResult.tokens,
-              'llm_duration_ms': evalResult.durationMs,
-            },
-            'timestamp': DateTime.now().toIso8601String(),
-          });
+        } else {
+          onRoutineProgress?.call(RoutineProgressUpdate(
+            step: step + 1,
+            maxSteps: maxSteps,
+            kind: 'evaluator',
+            message: 'Evaluator check: success criteria not yet met',
+            reasoning: evalResult.reasoning,
+            llmDurationMs: evalResult.durationMs,
+          ));
+          if (_aiService.enableVerbosePromptTrace) {
+            executionTrace.add({
+              'info':
+                  'Evaluator Step ${step + 1}: criteria not yet met (${evalResult.reasoning})',
+              'debug': {
+                'prompt': _capTraceText(evalResult.prompt, maxChars: 12000),
+                'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 4000),
+                'tokens': evalResult.tokens,
+                'llm_duration_ms': evalResult.durationMs,
+              },
+              'timestamp': DateTime.now().toIso8601String(),
+            });
+          }
         }
       }
 
@@ -2206,6 +2264,12 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           return 'Routine cancelled.';
         }
         _report('Step ${step + 1}/$maxSteps: Asking AI...');
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'phase',
+          message: 'Asking AI for next action',
+        ));
         final aiFuture = AiService.runWithCancellationCheck(
           () => _cancelled,
           () => _aiService.sendTaskMessage(
@@ -2249,6 +2313,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         }
         if (_cancelled) return 'Routine cancelled.';
         results.add('LLM Error: $e');
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'blocked',
+          message: 'LLM request error: $e',
+          success: false,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
         executionTrace.add({
           'info': 'Step ${step + 1} LLM error: $e',
           if (inFlightStepDebug != null) 'debug': inFlightStepDebug,
@@ -2269,6 +2341,12 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           name: 'PrivateAgent',
         );
         _report('Retrying routine step ${step + 1}...');
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'phase',
+          message: 'Retrying AI step after parse error',
+        ));
         if (!await _cancellableDelay(const Duration(seconds: 2))) {
           return 'Routine cancelled.';
         }
@@ -2310,6 +2388,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           }
           if (_cancelled) return 'Routine cancelled.';
           results.add('Failed to parse AI action: $e');
+          onRoutineProgress?.call(RoutineProgressUpdate(
+            step: step + 1,
+            maxSteps: maxSteps,
+            kind: 'blocked',
+            message: 'Failed to parse AI action after retry: $e',
+            success: false,
+            llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+          ));
           executionTrace.add({
             'info': 'Step ${step + 1} JSON parse failed after retry: $e',
             if (_aiService.enableVerbosePromptTrace)
@@ -2375,6 +2461,16 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         final doneMessage =
             finalResponse.isNotEmpty ? finalResponse : 'Done.';
         _report('Routine signaled done.');
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'action',
+          message: doneMessage,
+          action: 'done',
+          reasoning: reasoning,
+          success: true,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
         results.add('Routine completed.');
         executionTrace.add({
           'step': step + 1,
@@ -2427,6 +2523,16 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
             'Blocked repeated $action action. Use a different action on the visible screen.';
         results.add(blockedResult);
         _report(blockedResult);
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'blocked',
+          message: blockedResult,
+          action: action,
+          params: params,
+          success: false,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
         executionTrace.add({
           'info': blockedResult,
           'timestamp': DateTime.now().toIso8601String(),
@@ -2467,6 +2573,16 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
             });
             inFlightStepDebug = null;
             _report('Message skipped (rejected by user).');
+            onRoutineProgress?.call(RoutineProgressUpdate(
+              step: step + 1,
+              maxSteps: maxSteps,
+              kind: 'blocked',
+              message: 'Supervised checkpoint rejected typing "$textToType"',
+              action: action,
+              params: params,
+              success: false,
+              llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+            ));
             continue;
           }
         }
@@ -2476,6 +2592,17 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       _report('Action (${step + 1}/$maxSteps): $action $params');
       final success = await _executeActionCommand(action, params);
       final actionDesc = _formatActionDescription(action, params);
+      onRoutineProgress?.call(RoutineProgressUpdate(
+        step: step + 1,
+        maxSteps: maxSteps,
+        kind: 'action',
+        message: '$actionDesc -> ${success ? "succeeded" : "failed"}',
+        action: action,
+        params: params,
+        reasoning: reasoning,
+        success: success,
+        llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+      ));
       await _logExecutionDiagnostic(
         'ROUTINE_RESULT_STEP_${step + 1}',
         '$actionDesc -> ${success ? "success" : "failed"}',
@@ -2611,6 +2738,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
 
         final recovery = await _recoveryEngine.diagnose(action, screenContent);
         _report('Recovering: ${recovery.description}');
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'recovery',
+          message: 'Recovering: ${recovery.description}',
+          action: recovery.action,
+          params: recovery.params,
+        ));
         await _executeActionCommand(recovery.action, recovery.params);
         results.add('Recovery step: ${recovery.description}');
       }

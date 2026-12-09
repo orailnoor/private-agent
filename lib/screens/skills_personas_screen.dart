@@ -2191,6 +2191,25 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       fg: palette.accentFg,
                       bg: palette.accentBg,
                     ),
+                    MicroMetaPill(
+                      icon: routine.telegramNotifyLevel ==
+                              RoutineTelegramNotifyLevel.off
+                          ? Icons.notifications_off_outlined
+                          : Icons.send_outlined,
+                      label: 'TG: ${routine.telegramNotifyLevel.shortLabel}',
+                      fg: routine.telegramNotifyLevel ==
+                              RoutineTelegramNotifyLevel.off
+                          ? palette.textSecondary
+                          : palette.infoFg,
+                      bg: routine.telegramNotifyLevel ==
+                              RoutineTelegramNotifyLevel.off
+                          ? palette.neutralChipBg
+                          : palette.infoBg,
+                      borderColor: routine.telegramNotifyLevel ==
+                              RoutineTelegramNotifyLevel.off
+                          ? palette.borderSubtle
+                          : null,
+                    ),
                     if (routine.lastRunStatus != null)
                       _buildLastRunStatusPill(routine, palette),
                     if (!routine.isEnabled && routine.consecutiveFailures > 0)

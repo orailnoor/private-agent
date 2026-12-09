@@ -7,6 +7,60 @@ enum RoutineExecutionMode {
   supervised,
 }
 
+enum RoutineTelegramNotifyLevel {
+  off,
+  basic,
+  important,
+  detailed;
+
+  String get label {
+    switch (this) {
+      case RoutineTelegramNotifyLevel.off:
+        return 'Off';
+      case RoutineTelegramNotifyLevel.basic:
+        return 'Basic';
+      case RoutineTelegramNotifyLevel.important:
+        return 'Important Actions';
+      case RoutineTelegramNotifyLevel.detailed:
+        return 'Detailed Steps';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case RoutineTelegramNotifyLevel.off:
+        return 'Off';
+      case RoutineTelegramNotifyLevel.basic:
+        return 'Basic';
+      case RoutineTelegramNotifyLevel.important:
+        return 'Important';
+      case RoutineTelegramNotifyLevel.detailed:
+        return 'Detailed';
+    }
+  }
+
+  String get description {
+    switch (this) {
+      case RoutineTelegramNotifyLevel.off:
+        return 'No Telegram execution updates for this routine';
+      case RoutineTelegramNotifyLevel.basic:
+        return 'Start, completed, failed, stopped, paused, and postponed summary';
+      case RoutineTelegramNotifyLevel.important:
+        return 'Basic updates plus skill match, key actions, recovery, and failures';
+      case RoutineTelegramNotifyLevel.detailed:
+        return 'Every AI step, decision reasoning, latency, evaluator check, and action';
+    }
+  }
+
+  static RoutineTelegramNotifyLevel fromName(dynamic raw) {
+    final normalized = raw?.toString().trim().toLowerCase() ?? '';
+    for (final value in RoutineTelegramNotifyLevel.values) {
+      if (value.name == normalized) return value;
+    }
+    return RoutineTelegramNotifyLevel.basic;
+  }
+}
+
 enum ScheduleType {
   interval,
   dailyTime,
@@ -199,6 +253,7 @@ class AutonomousRoutine {
   final RoutineActiveUserPolicy activeUserPolicy;
   final RoutineSchedule? _legacySchedule;
   final RoutineGuardrails guardrails;
+  final RoutineTelegramNotifyLevel telegramNotifyLevel;
   final bool isEnabled;
   final DateTime? lastRunTime;
   final String? lastRunStatus; // 'success', 'failed', 'postponed', 'skipped', 'cancelled'
@@ -218,6 +273,7 @@ class AutonomousRoutine {
     this.activeUserPolicy = RoutineActiveUserPolicy.postpone5m,
     RoutineSchedule? schedule,
     this.guardrails = const RoutineGuardrails(),
+    this.telegramNotifyLevel = RoutineTelegramNotifyLevel.basic,
     this.isEnabled = true,
     this.lastRunTime,
     this.lastRunStatus,
@@ -272,6 +328,7 @@ class AutonomousRoutine {
         'triggers': effectiveTriggers.map((t) => t.toJson()).toList(),
         'active_user_policy': activeUserPolicy.name,
         'guardrails': guardrails.toJson(),
+        'telegram_notify_level': telegramNotifyLevel.name,
         'is_enabled': isEnabled,
         'last_run_time': lastRunTime?.toIso8601String(),
         'last_run_status': lastRunStatus,
@@ -320,6 +377,9 @@ class AutonomousRoutine {
               Map<String, dynamic>.from(json['guardrails'] as Map),
             )
           : const RoutineGuardrails(),
+      telegramNotifyLevel: RoutineTelegramNotifyLevel.fromName(
+        json['telegram_notify_level'],
+      ),
       isEnabled: JsonHelpers.asBool(json['is_enabled'], fallback: true),
       lastRunTime: json['last_run_time'] != null
           ? DateTime.tryParse(json['last_run_time'].toString())
@@ -346,6 +406,7 @@ class AutonomousRoutine {
     RoutineActiveUserPolicy? activeUserPolicy,
     RoutineSchedule? schedule,
     RoutineGuardrails? guardrails,
+    RoutineTelegramNotifyLevel? telegramNotifyLevel,
     bool? isEnabled,
     DateTime? lastRunTime,
     String? lastRunStatus,
@@ -375,6 +436,7 @@ class AutonomousRoutine {
       triggers: resolvedTriggers,
       activeUserPolicy: activeUserPolicy ?? this.activeUserPolicy,
       guardrails: guardrails ?? this.guardrails,
+      telegramNotifyLevel: telegramNotifyLevel ?? this.telegramNotifyLevel,
       isEnabled: isEnabled ?? this.isEnabled,
       lastRunTime: lastRunTime ?? this.lastRunTime,
       lastRunStatus: lastRunStatus ?? this.lastRunStatus,

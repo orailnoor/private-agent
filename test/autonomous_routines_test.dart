@@ -168,6 +168,37 @@ void main() {
       expect(routine.consecutiveFailures, 3);
     });
 
+    test('RoutineTelegramNotifyLevel serializes, defaults safely, and updates via copyWith', () {
+      final legacy = AutonomousRoutine.fromJson({
+        'id': 'legacy_notify',
+        'name': 'Legacy Notify',
+        'description': '',
+        'persona_id': 'general_assistant',
+        'goal_prompt': 'Check inbox',
+        'success_criteria': 'Done',
+      });
+      expect(legacy.telegramNotifyLevel, RoutineTelegramNotifyLevel.basic);
+
+      final invalid = AutonomousRoutine.fromJson({
+        'id': 'invalid_notify',
+        'name': 'Invalid Notify',
+        'description': '',
+        'persona_id': 'general_assistant',
+        'goal_prompt': 'Check inbox',
+        'success_criteria': 'Done',
+        'telegram_notify_level': 'unknown_value',
+      });
+      expect(invalid.telegramNotifyLevel, RoutineTelegramNotifyLevel.basic);
+
+      for (final level in RoutineTelegramNotifyLevel.values) {
+        final updated = legacy.copyWith(telegramNotifyLevel: level);
+        final jsonMap = updated.toJson();
+        expect(jsonMap['telegram_notify_level'], level.name);
+        final roundtrip = AutonomousRoutine.fromJson(jsonMap);
+        expect(roundtrip.telegramNotifyLevel, level);
+      }
+    });
+
     test('calculateNextTriggerDelaySeconds returns interval seconds when within window', () {
       const schedule = RoutineSchedule(
         type: ScheduleType.interval,

@@ -45,6 +45,8 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   String _selectedPersonaId = 'general_assistant';
   String? _selectedUnlockSkillId;
   RoutineExecutionMode _executionMode = RoutineExecutionMode.autonomous;
+  RoutineTelegramNotifyLevel _telegramNotifyLevel =
+      RoutineTelegramNotifyLevel.basic;
   RoutineActiveUserPolicy _activeUserPolicy = RoutineActiveUserPolicy.postpone5m;
   List<RoutineTrigger> _triggers = [];
   int _maxSteps = 10;
@@ -192,6 +194,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       _selectedPersonaId = r.personaId;
       _selectedUnlockSkillId = r.unlockSkillId;
       _executionMode = r.executionMode;
+      _telegramNotifyLevel = r.telegramNotifyLevel;
       _activeUserPolicy = r.activeUserPolicy;
       _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
       _maxSteps = r.guardrails.maxStepsPerRun.clamp(
@@ -284,6 +287,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
           _selectedPersonaId = r.personaId;
           _selectedUnlockSkillId = r.unlockSkillId;
           _executionMode = r.executionMode;
+          _telegramNotifyLevel = r.telegramNotifyLevel;
           _activeUserPolicy = r.activeUserPolicy;
           _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
           _maxSteps = r.guardrails.maxStepsPerRun.clamp(
@@ -326,6 +330,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
         maxDurationSeconds: _timeoutMinutes * 60,
         pauseOnConsecutiveFailures: _pauseOnFailures,
       ),
+      telegramNotifyLevel: _telegramNotifyLevel,
       isEnabled: widget.routineToEdit?.isEnabled ?? true,
       lastRunTime: widget.routineToEdit?.lastRunTime,
       lastRunStatus: widget.routineToEdit?.lastRunStatus,
@@ -707,6 +712,50 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               onSelectionChanged: (val) {
                 setState(() => _executionMode = val.first);
               },
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Telegram Execution Updates',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: RoutineTelegramNotifyLevel.values.map((level) {
+              final selected = _telegramNotifyLevel == level;
+              return ChoiceChip(
+                label: Text(level.shortLabel),
+                selected: selected,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                labelStyle: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? palette.accentFg : palette.textPrimary,
+                ),
+                selectedColor: palette.accentBg,
+                backgroundColor: palette.neutralChipBg,
+                side: BorderSide(
+                  color: selected ? palette.accentFg : palette.borderSubtle,
+                ),
+                onSelected: (_) {
+                  setState(() => _telegramNotifyLevel = level);
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _telegramNotifyLevel.description,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: palette.textSecondary,
             ),
           ),
         ],

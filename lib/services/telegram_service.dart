@@ -18,6 +18,7 @@ import 'persona_service.dart';
 import 'routine_scheduler_service.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
+import 'task_executor.dart';
 import 'task_history_logger.dart';
 import 'task_queue_service.dart';
 import 'trigger_registry.dart';
@@ -26,6 +27,36 @@ import '../models/routine_trigger.dart';
 class TelegramService {
   static const int maxMessageChars = 4096;
   static const int maxUploadBytes = 50 * 1024 * 1024; // 50MB Bot API cap
+  static const Set<String> _importantProgressActions = {
+    'open_app',
+    'type_text',
+    'click_text',
+    'click_at',
+    'long_press',
+    'lock_screen',
+  };
+
+  static TelegramService? _activeInstance;
+
+  @visibleForTesting
+  static http.Client Function()? routineNotifyClientFactoryForTest;
+
+  @visibleForTesting
+  static Duration routineNotifyRetryDelay = const Duration(milliseconds: 1500);
+
+  static Future<void> _routineNotifyQueue = Future<void>.value();
+
+  @visibleForTesting
+  static void resetRoutineNotificationsForTest() {
+    _activeInstance = null;
+    routineNotifyClientFactoryForTest = null;
+    routineNotifyRetryDelay = const Duration(milliseconds: 1500);
+    _routineNotifyQueue = Future<void>.value();
+  }
+
+  @visibleForTesting
+  static Future<void> flushRoutineNotificationQueueForTest() =>
+      _routineNotifyQueue;
 
   final ActionHandler _actionHandler;
   final AiService _aiService;
@@ -65,6 +96,7 @@ class TelegramService {
   })  : _clientFactory = clientFactory ?? http.Client.new,
         _confirmationTimeout =
             confirmationTimeout ?? const Duration(minutes: 2) {
+    _activeInstance = this;
     _ensureStopObserverRegistered();
   }
 
@@ -131,6 +163,7 @@ class TelegramService {
     bool attachScreenshotOnTask = false,
     bool isExecutingCommand = false,
   }) {
+    _activeInstance = this;
     _botToken = botToken;
     _isEnabled = isEnabled;
     _lastActiveChatId = lastActiveChatId;
@@ -284,6 +317,7 @@ class TelegramService {
   }
 
   Future<void> init() async {
+    _activeInstance = this;
     _ensureStopObserverRegistered();
     final prefs = await SharedPreferences.getInstance();
     _botToken = prefs.getString('telegram_bot_token') ?? '';
@@ -340,14 +374,17 @@ class TelegramService {
     required String botToken,
     required bool isEnabled,
     String? chatId,
+    bool clearChatId = false,
     bool? autoProceedOnPersonaTimeout,
     bool? attachScreenshotOnTaskComplete,
   }) async {
     final credentialsChanged = _botToken != botToken || _isEnabled != isEnabled;
     _botToken = botToken;
     _isEnabled = isEnabled;
-    if (chatId != null && chatId.isNotEmpty) {
-      _lastActiveChatId = chatId;
+    if (clearChatId) {
+      _lastActiveChatId = null;
+    } else if (chatId != null && chatId.trim().isNotEmpty) {
+      _lastActiveChatId = chatId.trim();
     }
     if (autoProceedOnPersonaTimeout != null) {
       _autoProceedOnPersonaTimeout = autoProceedOnPersonaTimeout;
@@ -359,8 +396,10 @@ class TelegramService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('telegram_bot_token', _botToken);
     await prefs.setBool('telegram_enabled', _isEnabled);
-    if (_lastActiveChatId != null) {
+    if (_lastActiveChatId != null && _lastActiveChatId!.isNotEmpty) {
       await prefs.setString('telegram_last_chat_id', _lastActiveChatId!);
+    } else if (clearChatId) {
+      await prefs.remove('telegram_last_chat_id');
     }
     if (autoProceedOnPersonaTimeout != null) {
       await prefs.setBool(
@@ -465,6 +504,12 @@ class TelegramService {
     }
 
     _lastActiveChatId = chatId;
+    if (chatId.isNotEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('telegram_last_chat_id', chatId);
+      } catch (_) {}
+    }
     unawaited(answerCallbackQuery(callbackId));
 
     final parts = data.split(':');
@@ -1830,84 +1875,408 @@ class TelegramService {
     }
   }
 
+  static Future<void> _enqueueRoutineNotification(
+    Future<void> Function() action,
+  ) {
+    final next = _routineNotifyQueue.then((_) => action()).catchError((Object e) {
+      developer.log(
+        'Routine notification queue error: $e',
+        name: 'TelegramService',
+      );
+    });
+    _routineNotifyQueue = next;
+    return next;
+  }
+
+  static Future<
+      ({
+        bool isEnabled,
+        String botToken,
+        String chatId,
+      })> _resolveRoutineNotificationTarget({
+    String? botTokenOverride,
+    String? chatIdOverride,
+  }) async {
+    bool isEnabled = _activeInstance?._isEnabled ?? false;
+    String botToken = (botTokenOverride ?? _activeInstance?._botToken ?? '').trim();
+    String chatId = (chatIdOverride ?? _activeInstance?._lastActiveChatId ?? '').trim();
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      try {
+        await prefs.reload();
+      } catch (_) {}
+
+      final prefEnabled = prefs.getBool('telegram_enabled');
+      if (prefEnabled != null) {
+        isEnabled = prefEnabled;
+      }
+
+      if (botTokenOverride == null) {
+        final prefToken = (prefs.getString('telegram_bot_token') ?? '').trim();
+        if (prefToken.isNotEmpty) {
+          botToken = prefToken;
+        }
+      }
+
+      if (chatIdOverride == null) {
+        final prefChatId = (prefs.getString('telegram_last_chat_id') ?? '').trim();
+        if (prefChatId.isNotEmpty) {
+          chatId = prefChatId;
+        }
+      }
+    } catch (e) {
+      developer.log(
+        'Failed to read SharedPreferences for Telegram notification: $e',
+        name: 'TelegramService',
+      );
+    }
+
+    return (
+      isEnabled: isEnabled,
+      botToken: botToken,
+      chatId: chatId,
+    );
+  }
+
+  static Future<({bool ok, String statusMessage})> _postRoutineNotificationText({
+    required String botToken,
+    required String chatId,
+    required String message,
+  }) async {
+    final clientFactory =
+        routineNotifyClientFactoryForTest ??
+            _activeInstance?._clientFactory ??
+            http.Client.new;
+    final url = Uri.parse('https://api.telegram.org/bot$botToken/sendMessage');
+    final chunks = chunkMessage(message);
+
+    for (final chunk in chunks) {
+      bool delivered = false;
+      String lastError = 'Unknown error';
+
+      for (var attempt = 0; attempt < 2 && !delivered; attempt++) {
+        final client = clientFactory();
+        try {
+          final resp = await client
+              .post(
+                url,
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({'chat_id': chatId, 'text': chunk}),
+              )
+              .timeout(const Duration(seconds: 15));
+
+          if (resp.statusCode == 200) {
+            final decoded = jsonDecode(resp.body);
+            if (decoded is Map && decoded['ok'] == true) {
+              delivered = true;
+              break;
+            }
+            lastError = 'Telegram API rejected payload: ${resp.body}';
+          } else {
+            lastError = 'HTTP ${resp.statusCode}: ${resp.body}';
+            final shouldRetry =
+                attempt == 0 && (resp.statusCode >= 500 || resp.statusCode == 429);
+            if (shouldRetry) {
+              await Future.delayed(routineNotifyRetryDelay);
+              continue;
+            }
+          }
+          break;
+        } catch (e) {
+          lastError = '$e';
+          if (attempt == 0) {
+            await Future.delayed(routineNotifyRetryDelay);
+          }
+        } finally {
+          client.close();
+        }
+      }
+
+      if (!delivered) {
+        final detail =
+            'Telegram routine notification delivery failed (chat=$chatId): $lastError';
+        developer.log(detail, name: 'TelegramService');
+        unawaited(ScreenAutomationService.logToNative('[TelegramService] $detail'));
+        return (ok: false, statusMessage: detail);
+      }
+    }
+
+    return (ok: true, statusMessage: 'Sent to chat $chatId.');
+  }
+
+  /// Sends a test notification to verify bot token and linked chat ID from Settings.
+  static Future<({bool ok, String statusMessage})> sendRoutineTestMessage({
+    String? botTokenOverride,
+    String? chatIdOverride,
+  }) {
+    return _enqueueRoutineNotificationFuture(() async {
+      final target = await _resolveRoutineNotificationTarget(
+        botTokenOverride: botTokenOverride,
+        chatIdOverride: chatIdOverride,
+      );
+      if (target.botToken.isEmpty) {
+        return (
+          ok: false,
+          statusMessage: 'Enter your Telegram Bot Token first.',
+        );
+      }
+      if (target.chatId.isEmpty) {
+        return (
+          ok: false,
+          statusMessage:
+              'No Telegram Chat ID linked yet. Send any message (e.g. /start) to your bot in Telegram or paste your Chat ID above.',
+        );
+      }
+
+      return _postRoutineNotificationText(
+        botToken: target.botToken,
+        chatId: target.chatId,
+        message:
+            '✅ PrivateAgent routine notifications are connected!\n'
+            '📱 Chat ID: ${target.chatId}\n'
+            '🤖 Enabled in Settings: ${target.isEnabled ? "Yes" : "Not yet — turn on Enable Telegram Bot"}',
+      );
+    });
+  }
+
+  static Future<T> _enqueueRoutineNotificationFuture<T>(
+    Future<T> Function() action,
+  ) {
+    final completer = Completer<T>();
+    final next = _routineNotifyQueue.then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (e, st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
+    });
+    _routineNotifyQueue = next.catchError((_) {});
+    return completer.future;
+  }
+
+  /// Returns true if [update] should be delivered to Telegram under [level].
+  static bool shouldEmitProgressForLevel(
+    RoutineTelegramNotifyLevel level,
+    RoutineProgressUpdate update,
+  ) {
+    switch (level) {
+      case RoutineTelegramNotifyLevel.off:
+      case RoutineTelegramNotifyLevel.basic:
+        return false;
+      case RoutineTelegramNotifyLevel.important:
+        if (update.kind == 'skill_matched' ||
+            update.kind == 'blocked' ||
+            update.kind == 'recovery') {
+          return true;
+        }
+        if (update.kind == 'action') {
+          if (update.action == 'done') return false;
+          if (update.success == false) return true;
+          return _importantProgressActions.contains(update.action);
+        }
+        return false;
+      case RoutineTelegramNotifyLevel.detailed:
+        return true;
+    }
+  }
+
+  static String _formatProgressActionLine(RoutineProgressUpdate update) {
+    final action = update.action ?? '';
+    final params = update.params ?? const <String, dynamic>{};
+    switch (action) {
+      case 'open_app':
+        final target =
+            (params['app_name'] ?? params['package'] ?? params['name'] ?? '')
+                .toString()
+                .trim();
+        return target.isEmpty ? 'Open app' : 'Open app "$target"';
+      case 'type_text':
+        final text = (params['text'] ?? '').toString();
+        return 'Type "${_truncate(text, 70)}"';
+      case 'click_text':
+        final target = (params['text'] ?? '').toString();
+        return 'Tap "${_truncate(target, 60)}"';
+      case 'click_at':
+        return 'Tap (${params['x']}, ${params['y']})';
+      case 'long_press':
+        return 'Long press (${params['x']}, ${params['y']})';
+      case 'scroll':
+        return 'Scroll ${params['direction'] ?? 'down'}';
+      case 'swipe':
+        return 'Swipe screen';
+      case 'press_back':
+        return 'Press Back';
+      case 'press_home':
+        return 'Press Home';
+      case 'press_enter':
+        return 'Press Enter';
+      case 'wait':
+        return 'Wait';
+      case 'lock_screen':
+        return 'Lock screen';
+      case 'done':
+        return 'Signal done: ${_truncate(update.message, 120)}';
+      default:
+        return update.message;
+    }
+  }
+
+  /// Sends step-level routine progress to Telegram according to [routine.telegramNotifyLevel].
+  static Future<void> notifyRoutineProgress({
+    required AutonomousRoutine routine,
+    required RoutineProgressUpdate update,
+    String? triggerType,
+    Map<String, dynamic>? triggerPayload,
+  }) {
+    if (!shouldEmitProgressForLevel(routine.telegramNotifyLevel, update)) {
+      return Future<void>.value();
+    }
+
+    final isDetailed =
+        routine.telegramNotifyLevel == RoutineTelegramNotifyLevel.detailed;
+    final stepBadge = update.maxSteps > 0 && update.step > 0
+        ? ' [Step ${update.step}/${update.maxSteps}]'
+        : '';
+    final llmBadge = isDetailed && (update.llmDurationMs ?? 0) > 0
+        ? ' (${(update.llmDurationMs! / 1000).toStringAsFixed(1)}s LLM)'
+        : '';
+
+    String message;
+    switch (update.kind) {
+      case 'skill_matched':
+        message = '🧩 ${routine.name}$stepBadge\n• ${update.message}';
+        break;
+      case 'recovery':
+        message = '🛟 ${routine.name}$stepBadge\n• ${update.message}';
+        break;
+      case 'blocked':
+        message = '⚠️ ${routine.name}$stepBadge\n• ${update.message}';
+        break;
+      case 'evaluator':
+        final reasonLine =
+            isDetailed && (update.reasoning ?? '').trim().isNotEmpty
+                ? '\n💭 ${_truncate(update.reasoning!, 140)}'
+                : '';
+        message =
+            '🔎 ${routine.name}$stepBadge$llmBadge\n• ${update.message}$reasonLine';
+        break;
+      case 'phase':
+        message = '🤖 ${routine.name}$stepBadge\n• ${update.message}';
+        break;
+      case 'action':
+      default:
+        final icon = update.success == false ? '❌' : '▶️';
+        final actionLine = _formatProgressActionLine(update);
+        final statusSuffix =
+            update.success == false ? ' — FAILED' : (isDetailed ? ' — ok' : '');
+        final reasonLine =
+            isDetailed && (update.reasoning ?? '').trim().isNotEmpty
+                ? '\n💭 ${_truncate(update.reasoning!, 140)}'
+                : '';
+        message =
+            '$icon ${routine.name}$stepBadge$llmBadge\n• $actionLine$statusSuffix$reasonLine';
+        break;
+    }
+
+    return _enqueueRoutineNotification(() async {
+      final target = await _resolveRoutineNotificationTarget();
+      if (!target.isEnabled ||
+          target.botToken.isEmpty ||
+          target.chatId.isEmpty) {
+        return;
+      }
+      await _postRoutineNotificationText(
+        botToken: target.botToken,
+        chatId: target.chatId,
+        message: message,
+      );
+    });
+  }
+
   /// Notify the user via Telegram about autonomous routine activities
   static Future<void> notifyRoutineActivity({
     required String routineName,
     required String event, // 'triggered', 'postponed', 'completed', 'failed'
+    RoutineTelegramNotifyLevel? notifyLevel,
     String? goalPrompt,
     String? reason,
     String? result,
     String? triggerType,
     Map<String, dynamic>? triggerPayload,
-  }) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final isEnabled = prefs.getBool('telegram_enabled') ?? false;
-      final botToken = prefs.getString('telegram_bot_token') ?? '';
-      final chatId = prefs.getString('telegram_last_chat_id');
+  }) {
+    if (notifyLevel == RoutineTelegramNotifyLevel.off) {
+      return Future<void>.value();
+    }
 
-      if (!isEnabled || botToken.isEmpty || chatId == null || chatId.isEmpty) {
+    final label = _triggerLabel(triggerType);
+    final audit = TriggerRegistry.extractAuditFields(triggerType, triggerPayload);
+    final eventContext = (audit['sender']!.isNotEmpty || audit['snippet']!.isNotEmpty)
+        ? '\n🔎 Event: ${_truncate([audit['sender']!, audit['snippet']!].where((s) => s.isNotEmpty).join(' — '), 120)}'
+        : '';
+
+    String message;
+    switch (event) {
+      case 'triggered':
+        message = '$label Triggered\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            '🎯 Goal: ${goalPrompt ?? "Autonomous routine"}\n'
+            '⏳ Status: Executing in background...';
+        break;
+      case 'postponed':
+        message = '⏳ $label Postponed\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            '⚠️ Reason: ${reason ?? "User is actively using the screen."}\n'
+            '🔁 Will retry in 5 minutes.';
+        break;
+      case 'completed':
+        message = '✅ $label Completed\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            '🏁 Result: ${result ?? "Done."}';
+        break;
+      case 'failed':
+        message = '❌ $label Failed\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            '⚠️ Details: ${reason ?? result ?? "Routine did not complete."}';
+        break;
+      case 'cancelled':
+        message = '🛑 $label Stopped\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            'ℹ️ Status: ${reason ?? result ?? "Cancelled by user."}';
+        break;
+      case 'paused':
+        message = '⏸️ Routine Auto-Paused\n\n'
+            '📌 Routine: $routineName$eventContext\n'
+            '⚠️ Reason: ${reason ?? "Reached consecutive failure limit."}';
+        break;
+      default:
+        message = '🤖 Routine Update: $routineName ($event)';
+    }
+
+    return _enqueueRoutineNotification(() async {
+      final target = await _resolveRoutineNotificationTarget();
+      if (!target.isEnabled ||
+          target.botToken.isEmpty ||
+          target.chatId.isEmpty) {
+        final missing = !target.isEnabled
+            ? 'telegram_enabled=false'
+            : (target.botToken.isEmpty ? 'missing bot_token' : 'missing chat_id');
+        final skipMsg =
+            'Skipped Telegram "$event" update for "$routineName" ($missing).';
+        developer.log(skipMsg, name: 'TelegramService');
+        unawaited(
+          ScreenAutomationService.logToNative('[TelegramService] $skipMsg'),
+        );
         return;
       }
 
-      final label = _triggerLabel(triggerType);
-      final audit = TriggerRegistry.extractAuditFields(triggerType, triggerPayload);
-      final eventContext = (audit['sender']!.isNotEmpty || audit['snippet']!.isNotEmpty)
-          ? '\n🔎 Event: ${_truncate([audit['sender']!, audit['snippet']!].where((s) => s.isNotEmpty).join(' — '), 120)}'
-          : '';
-
-      String message;
-      switch (event) {
-        case 'triggered':
-          message = '$label Triggered\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              '🎯 Goal: ${goalPrompt ?? "Autonomous routine"}\n'
-              '⏳ Status: Executing in background...';
-          break;
-        case 'postponed':
-          message = '⏳ $label Postponed\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              '⚠️ Reason: ${reason ?? "User is actively using the screen."}\n'
-              '🔁 Will retry in 5 minutes.';
-          break;
-        case 'completed':
-          message = '✅ $label Completed\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              '🏁 Result: ${result ?? "Done."}';
-          break;
-        case 'failed':
-          message = '❌ $label Failed\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              '⚠️ Details: ${reason ?? result ?? "Routine did not complete."}';
-          break;
-        case 'cancelled':
-          message = '🛑 $label Stopped\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              'ℹ️ Status: ${reason ?? result ?? "Cancelled by user."}';
-          break;
-        case 'paused':
-          message = '⏸️ Routine Auto-Paused\n\n'
-              '📌 Routine: $routineName$eventContext\n'
-              '⚠️ Reason: ${reason ?? "Reached consecutive failure limit."}';
-          break;
-        default:
-          message = '🤖 Routine Update: $routineName ($event)';
-      }
-
-      final url = Uri.parse('https://api.telegram.org/bot$botToken/sendMessage');
-      for (final chunk in chunkMessage(message)) {
-        await http.post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'chat_id': chatId, 'text': chunk}),
-        );
-      }
-    } catch (e) {
-      developer.log(
-        'Failed to send Telegram routine notification: $e',
-        name: 'TelegramService',
+      await _postRoutineNotificationText(
+        botToken: target.botToken,
+        chatId: target.chatId,
+        message: message,
       );
-    }
+    });
   }
 
   static String _truncate(String text, int maxLen) {
@@ -1917,6 +2286,9 @@ class TelegramService {
   }
 
   void dispose() {
+    if (identical(_activeInstance, this)) {
+      _activeInstance = null;
+    }
     _stopObserverDisposer?.call();
     _stopObserverDisposer = null;
     stopPolling();

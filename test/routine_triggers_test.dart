@@ -1329,5 +1329,75 @@ void main() {
       expect(saved.guardrails.maxStepsPerRun, 100);
       expect(saved.guardrails.maxDurationSeconds, 3600);
     });
+
+    testWidgets(
+      'RoutineEditorScreen selects Telegram notification level and persists choice',
+      (WidgetTester tester) async {
+        const existing = AutonomousRoutine(
+          id: 'ui_tg_notify_level',
+          name: 'Notify Level Routine',
+          description: 'Verifies Telegram notification granularity chips',
+          personaId: 'general_assistant',
+          goalPrompt: 'Check unread notifications',
+          successCriteria: 'Done',
+          telegramNotifyLevel: RoutineTelegramNotifyLevel.important,
+        );
+        RoutineService().configureForTest(
+          initialRoutines: const [existing],
+          directoryProvider: () async => tempDir,
+          skipDiskIo: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.push(
+                        ctx,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const RoutineEditorScreen(routineToEdit: existing),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Editor'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Editor'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Telegram Execution Updates'), findsOneWidget);
+        expect(find.text('Off'), findsOneWidget);
+        expect(find.text('Basic'), findsOneWidget);
+        expect(find.text('Important'), findsOneWidget);
+        expect(find.text('Detailed'), findsOneWidget);
+        expect(
+          find.text(RoutineTelegramNotifyLevel.important.description),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Detailed'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Detailed'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(RoutineTelegramNotifyLevel.detailed.description),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        final saved = RoutineService().getRoutineById('ui_tg_notify_level')!;
+        expect(saved.telegramNotifyLevel, RoutineTelegramNotifyLevel.detailed);
+      },
+    );
   });
 }
