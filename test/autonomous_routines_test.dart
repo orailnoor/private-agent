@@ -82,10 +82,66 @@ void main() {
 
       await RoutineService().recordRunResult('neutral_test', status: 'postponed');
       await RoutineService().recordRunResult('neutral_test', status: 'skipped');
+      await RoutineService().recordRunResult('neutral_test', status: 'cancelled');
+      await RoutineService().recordRunResult('neutral_test', status: 'max_steps');
       final routine = RoutineService().getRoutineById('neutral_test')!;
       expect(routine.consecutiveFailures, 0);
       expect(routine.isEnabled, isTrue);
-      expect(routine.lastRunStatus, 'skipped');
+      expect(routine.lastRunStatus, 'max_steps');
+    });
+
+    test('RoutineService.toggleRoutine resets consecutiveFailures when re-enabled and allowAutoPause=false preserves active state', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 're_enable_test',
+            name: 'Re-enable Reset Routine',
+            description: 'Should not immediately re-pause after being enabled again',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check WhatsApp',
+            successCriteria: 'Done',
+            isEnabled: false,
+            consecutiveFailures: 3,
+            lastRunStatus: 'failed',
+            lastFailureReason: 'Old error',
+            guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 3),
+          ),
+        ],
+        skipDiskIo: true,
+      );
+
+      // Re-enabling must clear stale failure counter and failure reason
+      await RoutineService().toggleRoutine('re_enable_test', true);
+      var routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 0);
+      expect(routine.lastFailureReason, isNull);
+
+      // Manual runs (allowAutoPause: false) must never disable or bump auto-pause counter
+      for (int i = 0; i < 4; i++) {
+        await RoutineService().recordRunResult(
+          're_enable_test',
+          status: 'failed',
+          failureReason: 'Manual test failed',
+          allowAutoPause: false,
+        );
+      }
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 0);
+      expect(routine.lastRunStatus, 'failed');
+
+      // Only 3 genuine automated failures should auto-pause
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 2);
+
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isFalse);
+      expect(routine.consecutiveFailures, 3);
     });
 
     test('calculateNextTriggerDelaySeconds returns interval seconds when within window', () {

@@ -341,6 +341,7 @@ class AutonomousRoutine {
     String? lastRunStatus,
     int? consecutiveFailures,
     String? lastFailureReason,
+    bool clearLastFailureReason = false,
   }) {
     final resolvedTriggers = triggers ??
         (schedule != null
@@ -368,7 +369,9 @@ class AutonomousRoutine {
       lastRunTime: lastRunTime ?? this.lastRunTime,
       lastRunStatus: lastRunStatus ?? this.lastRunStatus,
       consecutiveFailures: consecutiveFailures ?? this.consecutiveFailures,
-      lastFailureReason: lastFailureReason ?? this.lastFailureReason,
+      lastFailureReason: clearLastFailureReason
+          ? null
+          : (lastFailureReason ?? this.lastFailureReason),
     );
   }
 

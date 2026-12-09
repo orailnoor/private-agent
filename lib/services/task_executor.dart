@@ -45,6 +45,10 @@ class TaskExecutor {
   bool _cancelled = false;
   Completer<void>? _cancelCompleter;
 
+  /// Explicit outcome status of the latest [executeAutonomousRoutine] invocation:
+  /// `'success'`, `'failed'`, `'cancelled'`, `'timeout'`, or `'max_steps'`.
+  String? lastRoutineOutcomeStatus;
+
   TaskExecutor({
     required AiService aiService,
     required ScreenAutomationService screenService,
@@ -1636,9 +1640,11 @@ Has the success criteria been completely met?
     Map<String, dynamic>? triggerPayload,
   }) async {
     _cancelled = false;
+    lastRoutineOutcomeStatus = null;
     _cancelCompleter = Completer<void>();
     await _screenService.setTaskKeepAwake(true, owner: 'routine_executor');
     if (_cancelled) {
+      lastRoutineOutcomeStatus = 'cancelled';
       await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
       return 'Routine cancelled.';
     }
@@ -1650,6 +1656,7 @@ Has the success criteria been completely met?
         triggerPayload: triggerPayload,
       );
     } finally {
+      lastRoutineOutcomeStatus ??= (_cancelled ? 'cancelled' : 'failed');
       await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
     }
   }
@@ -1662,11 +1669,13 @@ Has the success criteria been completely met?
   }) async {
     _cancelCompleter ??= Completer<void>();
     if (_cancelled) {
+      lastRoutineOutcomeStatus = 'cancelled';
       return 'Routine cancelled.';
     }
 
     final isRunning = await _screenService.isServiceRunning();
     if (!isRunning) {
+      lastRoutineOutcomeStatus = 'failed';
       return 'Failed: Accessibility service is not enabled. Go to Settings \u2192 Accessibility \u2192 PrivateAgent Screen Control and enable it.';
     }
 
@@ -1702,7 +1711,12 @@ Has the success criteria been completely met?
       triggerPayload,
     );
 
-    Future<void> logTerminalHistory(String status, int stepsTaken) async {
+    Future<void> logTerminalHistory(
+      String status,
+      int stepsTaken, {
+      String? routineOutcome,
+    }) async {
+      lastRoutineOutcomeStatus ??= (routineOutcome ?? status.toLowerCase());
       if (historyLogged) return;
       historyLogged = true;
       await TaskHistoryLogger.logTask(
@@ -2485,7 +2499,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       'info': 'Reached maximum step limit ($maxSteps) without fulfilling success criteria.',
       'timestamp': DateTime.now().toIso8601String(),
     });
-    await logTerminalHistory('Timeout', maxSteps);
+    await logTerminalHistory('Timeout', maxSteps, routineOutcome: 'max_steps');
     if (memoryObservations.isNotEmpty) {
       unawaited(_personaMemory.recordExecution(
         persona: persona,

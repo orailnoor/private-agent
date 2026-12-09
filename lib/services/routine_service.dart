@@ -21,11 +21,12 @@ class RoutineService {
     List<AutonomousRoutine>? initialRoutines,
     Future<Directory> Function()? directoryProvider,
     bool skipDiskIo = false,
+    bool isLoaded = true,
   }) {
     _routines = initialRoutines != null ? List.from(initialRoutines) : [];
     _directoryProvider = directoryProvider;
     _skipDiskIoForTest = skipDiskIo;
-    _isLoaded = true;
+    _isLoaded = isLoaded;
     routinesChangedNotifier.value++;
   }
 
@@ -57,6 +58,24 @@ class RoutineService {
     if (_routines.isEmpty) {
       _routines = _getDefaultRoutines();
       await _saveAll();
+    } else {
+      // Heal previously persisted routines that were manually re-enabled while
+      // carrying stale consecutiveFailures at/above the auto-pause threshold.
+      bool healed = false;
+      for (int i = 0; i < _routines.length; i++) {
+        final r = _routines[i];
+        final threshold = r.guardrails.pauseOnConsecutiveFailures;
+        if (r.isEnabled && threshold > 0 && r.consecutiveFailures >= threshold) {
+          _routines[i] = r.copyWith(
+            consecutiveFailures: 0,
+            clearLastFailureReason: true,
+          );
+          healed = true;
+        }
+      }
+      if (healed) {
+        await _saveAll();
+      }
     }
 
     _isLoaded = true;
@@ -89,10 +108,21 @@ class RoutineService {
   Future<void> saveRoutine(AutonomousRoutine routine) async {
     await init();
     final idx = _routines.indexWhere((r) => r.id == routine.id);
+    final existing = idx >= 0 ? _routines[idx] : null;
+    final threshold = routine.guardrails.pauseOnConsecutiveFailures;
+    final reEnabledOrStale = routine.isEnabled &&
+        ((existing != null && !existing.isEnabled) ||
+            (threshold > 0 && routine.consecutiveFailures >= threshold));
+    final normalized = reEnabledOrStale
+        ? routine.copyWith(
+            consecutiveFailures: 0,
+            clearLastFailureReason: true,
+          )
+        : routine;
     if (idx >= 0) {
-      _routines[idx] = routine;
+      _routines[idx] = normalized;
     } else {
-      _routines.add(routine);
+      _routines.add(normalized);
     }
     await _saveAll();
     routinesChangedNotifier.value++;
@@ -109,7 +139,11 @@ class RoutineService {
     await init();
     final idx = _routines.indexWhere((r) => r.id == id);
     if (idx >= 0) {
-      _routines[idx] = _routines[idx].copyWith(isEnabled: isEnabled);
+      _routines[idx] = _routines[idx].copyWith(
+        isEnabled: isEnabled,
+        consecutiveFailures: isEnabled ? 0 : null,
+        clearLastFailureReason: isEnabled,
+      );
       await _saveAll();
       routinesChangedNotifier.value++;
     }
@@ -119,25 +153,40 @@ class RoutineService {
     String id, {
     required String status,
     String? failureReason,
+    bool allowAutoPause = true,
   }) async {
     await init();
     final idx = _routines.indexWhere((r) => r.id == id);
     if (idx >= 0) {
       final routine = _routines[idx];
-      final isNeutral = status == 'postponed' || status == 'skipped';
+      final isNeutral = status == 'postponed' ||
+          status == 'skipped' ||
+          status == 'cancelled' ||
+          status == 'max_steps';
       final isSuccess = status == 'success';
-      final newFailures = isNeutral
-          ? routine.consecutiveFailures
-          : (isSuccess ? 0 : routine.consecutiveFailures + 1);
-      final shouldPause = !isNeutral &&
+      final threshold = routine.guardrails.pauseOnConsecutiveFailures;
+
+      final int newFailures;
+      if (isSuccess) {
+        newFailures = 0;
+      } else if (isNeutral || !allowAutoPause) {
+        newFailures = routine.consecutiveFailures;
+      } else {
+        newFailures = routine.consecutiveFailures + 1;
+      }
+
+      final shouldPause = allowAutoPause &&
+          !isNeutral &&
           !isSuccess &&
-          newFailures >= routine.guardrails.pauseOnConsecutiveFailures;
+          threshold > 0 &&
+          newFailures >= threshold;
 
       _routines[idx] = routine.copyWith(
         lastRunTime: DateTime.now(),
         lastRunStatus: status,
         consecutiveFailures: newFailures,
         lastFailureReason: failureReason,
+        clearLastFailureReason: isSuccess,
         isEnabled: shouldPause ? false : routine.isEnabled,
       );
       await _saveAll();

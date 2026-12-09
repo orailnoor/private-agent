@@ -72,6 +72,7 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     _tabController.addListener(_handleTabChange);
     _memoryService.memoryChangedNotifier.addListener(_handleMemoryChanged);
     _personaService.autoPersonaModeNotifier.addListener(_handleAutoModeChanged);
+    _routineService.routinesChangedNotifier.addListener(_handleRoutinesChanged);
     _loadData();
   }
 
@@ -81,6 +82,14 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
 
   void _handleMemoryChanged() {
     if (mounted) _loadData();
+  }
+
+  void _handleRoutinesChanged() {
+    if (mounted) {
+      setState(() {
+        _routines = _routineService.getAllRoutines();
+      });
+    }
   }
 
   void _handleAutoModeChanged() {
@@ -124,6 +133,8 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     _memoryService.memoryChangedNotifier.removeListener(_handleMemoryChanged);
     _personaService.autoPersonaModeNotifier
         .removeListener(_handleAutoModeChanged);
+    _routineService.routinesChangedNotifier
+        .removeListener(_handleRoutinesChanged);
     _personaSearchCtrl.dispose();
     _skillSearchCtrl.dispose();
     _routineSearchCtrl.dispose();
@@ -2135,9 +2146,14 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                         onChanged: (val) async {
                           await _routineService.toggleRoutine(routine.id, val);
                           if (val) {
-                            await _schedulerService.scheduleRoutine(
-                              routine.copyWith(isEnabled: true),
-                            );
+                            final refreshed =
+                                _routineService.getRoutineById(routine.id) ??
+                                    routine.copyWith(
+                                      isEnabled: true,
+                                      consecutiveFailures: 0,
+                                      clearLastFailureReason: true,
+                                    );
+                            await _schedulerService.scheduleRoutine(refreshed);
                           } else {
                             await _schedulerService.cancelRoutine(routine.id);
                           }
@@ -2176,17 +2192,14 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                       bg: palette.accentBg,
                     ),
                     if (routine.lastRunStatus != null)
+                      _buildLastRunStatusPill(routine, palette),
+                    if (!routine.isEnabled && routine.consecutiveFailures > 0)
                       MicroMetaPill(
-                        icon: routine.lastRunStatus == 'success'
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.error_outline_rounded,
-                        label: 'Last: ${routine.lastRunStatus}',
-                        fg: routine.lastRunStatus == 'success'
-                            ? palette.successFg
-                            : palette.dangerFg,
-                        bg: routine.lastRunStatus == 'success'
-                            ? palette.successBg
-                            : palette.dangerBg,
+                        icon: Icons.pause_circle_outline_rounded,
+                        label:
+                            'Auto-paused (${routine.consecutiveFailures} failures)',
+                        fg: palette.warningFg,
+                        bg: palette.warningBg,
                       ),
                   ],
                 ),
@@ -2250,6 +2263,31 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildLastRunStatusPill(AutonomousRoutine routine, HubPalette palette) {
+    final status = routine.lastRunStatus ?? '';
+    final bool isOk = status == 'success' || status == 'max_steps';
+    final bool isNeutral = status == 'cancelled' ||
+        status == 'postponed' ||
+        status == 'skipped';
+    final IconData icon = isOk
+        ? Icons.check_circle_outline_rounded
+        : (isNeutral
+            ? Icons.pause_circle_outline_rounded
+            : Icons.error_outline_rounded);
+    final Color fg = isOk
+        ? palette.successFg
+        : (isNeutral ? palette.textSecondary : palette.dangerFg);
+    final Color bg = isOk
+        ? palette.successBg
+        : (isNeutral ? palette.neutralChipBg : palette.dangerBg);
+    return MicroMetaPill(
+      icon: icon,
+      label: 'Last: $status',
+      fg: fg,
+      bg: bg,
     );
   }
 }

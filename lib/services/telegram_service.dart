@@ -1880,6 +1880,16 @@ class TelegramService {
               '📌 Routine: $routineName$eventContext\n'
               '⚠️ Details: ${reason ?? result ?? "Routine did not complete."}';
           break;
+        case 'cancelled':
+          message = '🛑 $label Stopped\n\n'
+              '📌 Routine: $routineName$eventContext\n'
+              'ℹ️ Status: ${reason ?? result ?? "Cancelled by user."}';
+          break;
+        case 'paused':
+          message = '⏸️ Routine Auto-Paused\n\n'
+              '📌 Routine: $routineName$eventContext\n'
+              '⚠️ Reason: ${reason ?? "Reached consecutive failure limit."}';
+          break;
         default:
           message = '🤖 Routine Update: $routineName ($event)';
       }

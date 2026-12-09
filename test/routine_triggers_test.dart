@@ -891,6 +891,102 @@ void main() {
       expect(skippedState.consecutiveFailures, 0);
       expect(skippedState.isEnabled, isTrue);
     });
+
+    test('heals stale consecutiveFailures on disk load and keeps routine active after manual runs, cancellations, and LLM prose mentioning failed', () async {
+      // Simulate autonomous_routines.json already on disk with enabled routine + stale failure count >= threshold
+      final routinesFile = File('${tempDir.path}/autonomous_routines.json');
+      await routinesFile.writeAsString(jsonEncode([
+        const AutonomousRoutine(
+          id: 'r_persist',
+          name: 'WhatsApp Check',
+          description: 'Must stay enabled after completion and manual tests',
+          personaId: 'general_assistant',
+          goalPrompt: 'Check WhatsApp unread chats',
+          successCriteria: 'Done',
+          isEnabled: true,
+          consecutiveFailures: 3,
+          lastRunStatus: 'failed',
+          lastFailureReason: 'Previous run error',
+          triggers: [
+            RoutineTrigger(
+              id: 't_interval',
+              type: BuiltinTriggerTypes.timeInterval,
+              config: {'interval_minutes': 30},
+            ),
+          ],
+          guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 3),
+        ).toJson(),
+      ]));
+
+      RoutineService().configureForTest(
+        directoryProvider: () async => tempDir,
+        skipDiskIo: false,
+        isLoaded: false,
+      );
+      await RoutineService().init();
+
+      // 1. Stale counter on an active routine must be healed automatically
+      var current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.consecutiveFailures, 0);
+      expect(current.lastFailureReason, isNull);
+
+      int callNum = 0;
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          callNum++;
+          if (callNum == 1) {
+            // Normal completion whose LLM summary contains words like "failed" and "cancelled"
+            return 'Checked WhatsApp; zero failed chats and 1 meeting cancelled notice found.';
+          }
+          if (callNum == 2) {
+            return 'Routine cancelled.';
+          }
+          return 'Failed: Accessibility test error';
+        },
+      );
+
+      // 2. Triggered completion mentioning "failed"/"cancelled" stays enabled and counts as success
+      await RoutineSchedulerService().triggerRoutine(
+        'r_persist',
+        isManual: false,
+        triggerType: BuiltinTriggerTypes.timeInterval,
+      );
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'success');
+      expect(current.consecutiveFailures, 0);
+
+      // 3. Triggered run stopped/cancelled stays enabled and does not increment failures
+      await RoutineSchedulerService().triggerRoutine(
+        'r_persist',
+        isManual: false,
+        triggerType: BuiltinTriggerTypes.timeInterval,
+      );
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'cancelled');
+      expect(current.consecutiveFailures, 0);
+
+      // 4. Manual executions that fail repeatedly never auto-disable the routine
+      for (int i = 0; i < 4; i++) {
+        await RoutineSchedulerService().triggerRoutine(
+          'r_persist',
+          isManual: true,
+        );
+      }
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'failed');
+      expect(current.consecutiveFailures, 0);
+      // Native trigger index must still keep time/active triggers registered
+      expect(syncedIndexes.last['has_active_triggers'], isTrue);
+    });
   });
 
   group('TaskExecutor Trigger Context Injection & Ledger Audit', () {
@@ -941,6 +1037,7 @@ void main() {
       );
 
       expect(result, 'Done.');
+      expect(executor.lastRoutineOutcomeStatus, 'success');
       expect(stubAi.capturedPrompts.isNotEmpty, isTrue);
       final firstPrompt = stubAi.capturedPrompts.first;
       expect(firstPrompt, contains('Reply to Mom (+15550199) who wrote "Call me at 5pm".'));

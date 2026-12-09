@@ -143,6 +143,8 @@ class AgentRuntimeService {
         onCancelExecution: () {
           activeRoutineExecutor?.cancel();
         },
+        onGetLastRoutineOutcome: () =>
+            activeRoutineExecutor?.lastRoutineOutcomeStatus,
       );
     } catch (e) {
       developer.log('RoutineSchedulerService init error: $e', name: 'PrivateAgent');
