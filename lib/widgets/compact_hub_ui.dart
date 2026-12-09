@@ -771,47 +771,16 @@ class CompactStepperField extends StatelessWidget {
     BuildContext context,
     int currentValue,
   ) async {
-    final controller = TextEditingController(text: currentValue.toString());
     final typed = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Set $label'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(
-            labelText: 'Value ($min–$max$suffix)',
-            suffixText: suffix.trim().isEmpty ? null : suffix.trim(),
-          ),
-          onSubmitted: (raw) {
-            final parsed = int.tryParse(raw.trim());
-            Navigator.pop(
-              ctx,
-              parsed != null ? parsed.clamp(min, max) : null,
-            );
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parsed = int.tryParse(controller.text.trim());
-              Navigator.pop(
-                ctx,
-                parsed != null ? parsed.clamp(min, max) : null,
-              );
-            },
-            child: const Text('Apply'),
-          ),
-        ],
+      builder: (_) => _StepperInputDialog(
+        label: label,
+        initialValue: currentValue,
+        min: min,
+        max: max,
+        suffix: suffix,
       ),
     );
-    controller.dispose();
     if (typed != null) {
       onChanged(typed.clamp(min, max));
     }
@@ -845,6 +814,78 @@ class CompactStepperField extends StatelessWidget {
               : palette.textSecondary.withValues(alpha: 0.45),
         ),
       ),
+    );
+  }
+}
+
+class _StepperInputDialog extends StatefulWidget {
+  final String label;
+  final int initialValue;
+  final int min;
+  final int max;
+  final String suffix;
+
+  const _StepperInputDialog({
+    required this.label,
+    required this.initialValue,
+    required this.min,
+    required this.max,
+    required this.suffix,
+  });
+
+  @override
+  State<_StepperInputDialog> createState() => _StepperInputDialogState();
+}
+
+class _StepperInputDialogState extends State<_StepperInputDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue.toString());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = int.tryParse(_controller.text.trim());
+    Navigator.pop(
+      context,
+      parsed != null ? parsed.clamp(widget.min, widget.max) : null,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmedSuffix = widget.suffix.trim();
+    return AlertDialog(
+      title: Text('Set ${widget.label}'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: InputDecoration(
+          labelText: 'Value (${widget.min}–${widget.max}${widget.suffix})',
+          suffixText: trimmedSuffix.isEmpty ? null : trimmedSuffix,
+        ),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Apply'),
+        ),
+      ],
     );
   }
 }
