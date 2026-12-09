@@ -826,6 +826,11 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     int? scopedCount;
     String? triggerType;
     bool? screenCompression;
+    num? runDurationMs;
+    num? totalLlmDurationMs;
+    double stepLlmSumMs = 0;
+    int stepLlmCount = 0;
+    double maxStepLlmMs = 0;
 
     for (final entry in trace) {
       if (entry is! Map) continue;
@@ -841,6 +846,21 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
       triggerType ??= entry['trigger_type']?.toString();
       if (screenCompression == null && entry['screen_compression'] is bool) {
         screenCompression = entry['screen_compression'] as bool;
+      }
+      if (runDurationMs == null && entry['run_duration_ms'] is num) {
+        runDurationMs = entry['run_duration_ms'] as num;
+      }
+      if (totalLlmDurationMs == null && entry['total_llm_duration_ms'] is num) {
+        totalLlmDurationMs = entry['total_llm_duration_ms'] as num;
+      }
+      if (entry['debug'] is Map) {
+        final d = entry['debug'] as Map;
+        if (d['llm_duration_ms'] is num) {
+          final ms = (d['llm_duration_ms'] as num).toDouble();
+          stepLlmSumMs += ms;
+          stepLlmCount++;
+          if (ms > maxStepLlmMs) maxStepLlmMs = ms;
+        }
       }
     }
 
@@ -880,6 +900,24 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
         context,
         screenCompression ? 'Screen: Compressed' : 'Screen: Full Tree',
         Colors.blueGrey,
+      ));
+    }
+    if (runDurationMs != null && runDurationMs > 0) {
+      chips.add(
+        _metaPill(context, 'Run: ${_formatDurationMs(runDurationMs)}', Colors.blue),
+      );
+    }
+    final effectiveLlmTotal =
+        totalLlmDurationMs ?? (stepLlmCount > 0 ? stepLlmSumMs : null);
+    if (effectiveLlmTotal != null &&
+        (effectiveLlmTotal > 0 || stepLlmCount > 0)) {
+      final detail = stepLlmCount > 0
+          ? ' (avg ${_formatDurationMs(stepLlmSumMs / stepLlmCount)}, max ${_formatDurationMs(maxStepLlmMs)})'
+          : '';
+      chips.add(_metaPill(
+        context,
+        'LLM: ${_formatDurationMs(effectiveLlmTotal)}$detail',
+        Colors.deepOrange,
       ));
     }
 
@@ -925,6 +963,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     final extractedParams = debug['extracted_parameters'];
     final rawRouter = debug['raw_router_response'];
     final tokens = debug['tokens'];
+    final llmDurationMs = debug['llm_duration_ms'];
 
     return Material(
       type: MaterialType.transparency,
@@ -955,6 +994,24 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                 ),
               ),
             ),
+            if (llmDurationMs is num) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.deepOrange.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'LLM ${_formatDurationMs(llmDurationMs)}',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.deepOrange,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
             if (tokens is num && tokens > 0)
               Text(
                 '${tokens.toInt()} tok',
@@ -1030,6 +1087,15 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
       ),
       ),
     );
+  }
+
+  static String _formatDurationMs(num ms) {
+    final rounded = ms.round();
+    if (rounded < 1000) return '${rounded}ms';
+    if (rounded < 60000) return '${(rounded / 1000).toStringAsFixed(2)}s';
+    final minutes = rounded ~/ 60000;
+    final remSeconds = ((rounded % 60000) / 1000).toStringAsFixed(1);
+    return '${minutes}m ${remSeconds}s';
   }
 
   Widget _buildDebugBlock(BuildContext context, String label, String content) {

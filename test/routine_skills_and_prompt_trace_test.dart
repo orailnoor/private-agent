@@ -482,12 +482,20 @@ void main() {
       final history = await TaskHistoryLogger.readHistory();
       expect(history.length, 1);
       final trace = history.first['trace'] as List<dynamic>;
+      final startEntry = trace.first as Map<String, dynamic>;
+      expect(startEntry['run_duration_ms'], isA<int>());
+      expect(startEntry['total_llm_duration_ms'], isA<int>());
+
       final routerEntry = trace.firstWhere(
         (t) => t is Map && t['matched_skill_id'] == 'daily_report_skill',
       ) as Map<String, dynamic>;
       expect(routerEntry['execution_mode'], 'autonomous_routine');
       expect(routerEntry['matched_skill_name'], 'Submit Daily Report');
       expect(routerEntry['debug'], isA<Map>());
+      expect(
+        (routerEntry['debug'] as Map<String, dynamic>)['llm_duration_ms'],
+        isA<int>(),
+      );
 
       final step1Entry = trace.firstWhere(
         (t) => t is Map && t['step'] == 1,
@@ -497,9 +505,18 @@ void main() {
       expect(step1Debug['recipe_directive'], contains('Submit Daily Report'));
       expect(step1Debug['screen_dump'], contains('APP: com.example.target'));
       expect(step1Debug['raw_response'], contains('click_text'));
+      expect(step1Debug['llm_duration_ms'], isA<int>());
       expect(
         step1Debug['injected_sections'],
         containsAll(['persona', 'skill_recipe']),
+      );
+
+      final evalEntry = trace.firstWhere(
+        (t) => t is Map && t['action'] == 'evaluator_check',
+      ) as Map<String, dynamic>;
+      expect(
+        (evalEntry['debug'] as Map<String, dynamic>)['llm_duration_ms'],
+        isA<int>(),
       );
     });
 
@@ -679,6 +696,7 @@ void main() {
       expect(cancelDebug!['matched_skill_name'], 'Submit Daily Report');
       expect(cancelDebug['prompt'], contains('[CURRENT] 2.'));
       expect(cancelDebug['screen_dump'], contains('APP: com.example.target'));
+      expect(cancelDebug['llm_duration_ms'], isA<int>());
     });
 
     test('does not advance recipe step on scroll and blocks identical repeated actions', () async {
@@ -908,9 +926,12 @@ void main() {
             'match_source': 'llm',
             'scoped_skill_count': 1,
             'screen_compression': true,
+            'run_duration_ms': 4200,
+            'total_llm_duration_ms': 1850,
             'debug': {
               'offered_skills': ['Submit Daily Report'],
               'extracted_parameters': {'report_tag': 'EOD-Ops'},
+              'llm_duration_ms': 430,
             },
             'timestamp': '2026-12-08T12:00:00.000Z',
           },
@@ -928,6 +949,7 @@ void main() {
               'screen_dump': 'APP: com.example.target',
               'raw_response': '{"action":"click_text"}',
               'tokens': 120,
+              'llm_duration_ms': 1420,
             },
             'timestamp': '2026-12-08T12:00:02.000Z',
           },
@@ -956,6 +978,10 @@ void main() {
       expect(find.text('Autonomous Routine'), findsOneWidget);
       expect(find.text('Persona: Ops Specialist'), findsOneWidget);
       expect(find.text('Skill: Submit Daily Report (llm)'), findsOneWidget);
+      expect(find.text('Run: 4.20s'), findsOneWidget);
+      expect(find.text('LLM: 1.85s (avg 925ms, max 1.42s)'), findsOneWidget);
+      expect(find.text('LLM 430ms'), findsOneWidget);
+      expect(find.text('LLM 1.42s'), findsOneWidget);
 
       // Expand step diagnostics
       final diagFinder = find.text('Prompt, Skill & Screen Diagnostics');

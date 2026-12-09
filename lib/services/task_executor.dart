@@ -225,13 +225,29 @@ Rules:
     final executionTrace = <dynamic>[];
     final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+    int totalLlmDurationMs = 0;
     int currentStepNumber = 0;
     bool historyLogged = false;
     Map<String, dynamic>? inFlightStepDebug;
+    Stopwatch? activeLlmStopwatch;
+    final runStopwatch = Stopwatch()..start();
 
     Future<void> logTerminalHistory(String status, int stepsTaken) async {
       if (historyLogged) return;
       historyLogged = true;
+      runStopwatch.stop();
+      if (activeLlmStopwatch != null) {
+        activeLlmStopwatch!.stop();
+        final partialMs = activeLlmStopwatch!.elapsedMilliseconds;
+        totalLlmDurationMs += partialMs;
+        inFlightStepDebug?['llm_duration_ms'] ??= partialMs;
+        activeLlmStopwatch = null;
+      }
+      if (executionTrace.isNotEmpty && executionTrace.first is Map) {
+        final summary = executionTrace.first as Map<String, dynamic>;
+        summary['run_duration_ms'] = runStopwatch.elapsedMilliseconds;
+        summary['total_llm_duration_ms'] = totalLlmDurationMs;
+      }
       await TaskHistoryLogger.logTask(
         userGoal,
         status,
@@ -315,6 +331,7 @@ Rules:
         results: results,
         sandboxSkill: sandboxSkill,
         sandboxParameters: sandboxParameters,
+        onLlmDurationMeasured: (ms) => totalLlmDurationMs += ms,
       );
       if (_cancelled) return 'Task cancelled.';
 
@@ -552,9 +569,14 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         // 3. Get AI response — races against cancel signal so Stop works immediately
         String response;
         int stepTokens = 0;
+        int stepLlmDurationMs = 0;
+        final llmStopwatch = Stopwatch()..start();
+        activeLlmStopwatch = llmStopwatch;
         try {
           _cancelCompleter ??= Completer<void>();
           if (_cancelled) {
+            llmStopwatch.stop();
+            activeLlmStopwatch = null;
             results.add('Task cancelled by user.');
             _report('Task cancelled.');
             await _screenService.showToast('Task Cancelled');
@@ -576,6 +598,13 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             _cancelCompleter!.future.then((_) => null),
           ]);
 
+          llmStopwatch.stop();
+          final elapsedMs = llmStopwatch.elapsedMilliseconds;
+          stepLlmDurationMs += elapsedMs;
+          totalLlmDurationMs += elapsedMs;
+          activeLlmStopwatch = null;
+          inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+
           if (result == null || _cancelled) {
             results.add('Task cancelled by user.');
             _report('Task cancelled.');
@@ -592,8 +621,19 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           stepTokens = aiResponse.totalTokens;
           totalTokens += stepTokens;
 
-          await _logExecutionDiagnostic('RAW_AI_RESPONSE_STEP_${step + 1}', response);
+          await _logExecutionDiagnostic(
+            'RAW_AI_RESPONSE_STEP_${step + 1}',
+            '(${elapsedMs}ms)\n$response',
+          );
         } catch (e) {
+          llmStopwatch.stop();
+          if (activeLlmStopwatch == llmStopwatch) {
+            final elapsedMs = llmStopwatch.elapsedMilliseconds;
+            stepLlmDurationMs += elapsedMs;
+            totalLlmDurationMs += elapsedMs;
+            inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+            activeLlmStopwatch = null;
+          }
           if (_cancelled) {
             results.add('Task cancelled by user.');
             _report('Task cancelled.');
@@ -647,6 +687,8 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           if (!await _cancellableDelay(const Duration(seconds: 2))) {
             return 'Task cancelled.';
           }
+          final retryStopwatch = Stopwatch()..start();
+          activeLlmStopwatch = retryStopwatch;
           try {
             final retryResponse = await _raceWithCancel(
               AiService.runWithCancellationCheck(
@@ -658,6 +700,12 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
                 ),
               ),
             );
+            retryStopwatch.stop();
+            final retryMs = retryStopwatch.elapsedMilliseconds;
+            stepLlmDurationMs += retryMs;
+            totalLlmDurationMs += retryMs;
+            activeLlmStopwatch = null;
+            inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
             if (retryResponse == null || _cancelled) {
               return 'Task cancelled.';
             }
@@ -665,7 +713,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             totalTokens += retryResponse.totalTokens;
             response = retryResponse.content;
             developer.log(
-              '=== RETRY AI RESPONSE ===\n$response',
+              '=== RETRY AI RESPONSE (${retryMs}ms) ===\n$response',
               name: 'PrivateAgent',
             );
 
@@ -673,6 +721,14 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
             parsedJsonStr = jsonStr;
           } catch (e) {
+            retryStopwatch.stop();
+            if (activeLlmStopwatch == retryStopwatch) {
+              final retryMs = retryStopwatch.elapsedMilliseconds;
+              stepLlmDurationMs += retryMs;
+              totalLlmDurationMs += retryMs;
+              inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+              activeLlmStopwatch = null;
+            }
             if (_cancelled) return 'Task cancelled.';
             results.add('Step ${step + 1}: Error after retry: $e');
 
@@ -766,6 +822,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
                 prompt: prompt,
                 rawResponse: response,
                 tokens: stepTokens,
+                llmDurationMs: stepLlmDurationMs,
               )
             : null;
         inFlightStepDebug = stepDebugPayload;
@@ -1555,6 +1612,7 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
         int tokens,
         String prompt,
         String rawResponse,
+        int durationMs,
       })> _evaluateSuccessCriteria({
     required String goal,
     required String criteria,
@@ -1589,6 +1647,7 @@ $screenContent
 Has the success criteria been completely met?
 ''';
 
+    final evalStopwatch = Stopwatch()..start();
     try {
       final res = await _raceWithCancel(
         AiService.runWithCancellationCheck(
@@ -1596,6 +1655,8 @@ Has the success criteria been completely met?
           () => _aiService.sendTaskMessage(evalSystemPrompt, prompt),
         ),
       );
+      evalStopwatch.stop();
+      final elapsedMs = evalStopwatch.elapsedMilliseconds;
       if (res == null || _cancelled) {
         return (
           criteriaMet: false,
@@ -1603,6 +1664,7 @@ Has the success criteria been completely met?
           tokens: 0,
           prompt: prompt,
           rawResponse: '',
+          durationMs: elapsedMs,
         );
       }
       final jsonStr = _extractJson(res.content);
@@ -1617,8 +1679,10 @@ Has the success criteria been completely met?
         tokens: res.totalTokens,
         prompt: prompt,
         rawResponse: res.content,
+        durationMs: elapsedMs,
       );
     } catch (e) {
+      evalStopwatch.stop();
       developer.log('Success criteria evaluation error: $e',
           name: 'PrivateAgent');
       return (
@@ -1627,6 +1691,7 @@ Has the success criteria been completely met?
         tokens: 0,
         prompt: prompt,
         rawResponse: '',
+        durationMs: evalStopwatch.elapsedMilliseconds,
       );
     }
   }
@@ -1683,10 +1748,12 @@ Has the success criteria been completely met?
     final List<dynamic> executionTrace = [];
     final List<Map<String, dynamic>> memoryObservations = [];
     int totalTokens = 0;
+    int totalLlmDurationMs = 0;
     int currentStepNumber = 0;
     bool inStepLoop = false;
     bool historyLogged = false;
     Map<String, dynamic>? inFlightStepDebug;
+    Stopwatch? activeLlmStopwatch;
     final startedAt = DateTime.now();
 
     final TriggerEvent? triggerEvent =
@@ -1719,6 +1786,19 @@ Has the success criteria been completely met?
       lastRoutineOutcomeStatus ??= (routineOutcome ?? status.toLowerCase());
       if (historyLogged) return;
       historyLogged = true;
+      if (activeLlmStopwatch != null) {
+        activeLlmStopwatch!.stop();
+        final partialMs = activeLlmStopwatch!.elapsedMilliseconds;
+        totalLlmDurationMs += partialMs;
+        inFlightStepDebug?['llm_duration_ms'] ??= partialMs;
+        activeLlmStopwatch = null;
+      }
+      if (executionTrace.isNotEmpty && executionTrace.first is Map) {
+        final summary = executionTrace.first as Map<String, dynamic>;
+        summary['run_duration_ms'] =
+            DateTime.now().difference(startedAt).inMilliseconds;
+        summary['total_llm_duration_ms'] = totalLlmDurationMs;
+      }
       await TaskHistoryLogger.logTask(
         effectiveGoal,
         status,
@@ -1838,6 +1918,7 @@ Has the success criteria been completely met?
       executionMode: 'autonomous_routine',
       executionTrace: executionTrace,
       results: results,
+      onLlmDurationMeasured: (ms) => totalLlmDurationMs += ms,
     );
     if (_cancelled) return 'Routine cancelled.';
 
@@ -1974,6 +2055,7 @@ Has the success criteria been completely met?
           actionHistory: executedActionHistory,
         );
         totalTokens += evalResult.tokens;
+        totalLlmDurationMs += evalResult.durationMs;
         if (_cancelled) {
           return 'Routine cancelled.';
         }
@@ -2000,6 +2082,7 @@ Has the success criteria been completely met?
                 'prompt': _capTraceText(evalResult.prompt, maxChars: 20000),
                 'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 8000),
                 'tokens': evalResult.tokens,
+                'llm_duration_ms': evalResult.durationMs,
               },
             'timestamp': DateTime.now().toIso8601String(),
           });
@@ -2026,6 +2109,7 @@ Has the success criteria been completely met?
               'prompt': _capTraceText(evalResult.prompt, maxChars: 12000),
               'raw_response': _capTraceText(evalResult.rawResponse, maxChars: 4000),
               'tokens': evalResult.tokens,
+              'llm_duration_ms': evalResult.durationMs,
             },
             'timestamp': DateTime.now().toIso8601String(),
           });
@@ -2111,9 +2195,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
 
       String response;
       int stepTokens = 0;
+      int stepLlmDurationMs = 0;
+      final llmStopwatch = Stopwatch()..start();
+      activeLlmStopwatch = llmStopwatch;
       try {
         _cancelCompleter ??= Completer<void>();
         if (_cancelled) {
+          llmStopwatch.stop();
+          activeLlmStopwatch = null;
           return 'Routine cancelled.';
         }
         _report('Step ${step + 1}/$maxSteps: Asking AI...');
@@ -2130,6 +2219,13 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           _cancelCompleter!.future.then((_) => null),
         ]);
 
+        llmStopwatch.stop();
+        final elapsedMs = llmStopwatch.elapsedMilliseconds;
+        stepLlmDurationMs += elapsedMs;
+        totalLlmDurationMs += elapsedMs;
+        activeLlmStopwatch = null;
+        inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+
         if (result == null || _cancelled) {
           return 'Routine cancelled.';
         }
@@ -2140,9 +2236,17 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         totalTokens += stepTokens;
         await _logExecutionDiagnostic(
           'ROUTINE_RAW_RESPONSE_STEP_${step + 1}',
-          response,
+          '(${elapsedMs}ms)\n$response',
         );
       } catch (e) {
+        llmStopwatch.stop();
+        if (activeLlmStopwatch == llmStopwatch) {
+          final elapsedMs = llmStopwatch.elapsedMilliseconds;
+          stepLlmDurationMs += elapsedMs;
+          totalLlmDurationMs += elapsedMs;
+          inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+          activeLlmStopwatch = null;
+        }
         if (_cancelled) return 'Routine cancelled.';
         results.add('LLM Error: $e');
         executionTrace.add({
@@ -2168,6 +2272,8 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         if (!await _cancellableDelay(const Duration(seconds: 2))) {
           return 'Routine cancelled.';
         }
+        final retryStopwatch = Stopwatch()..start();
+        activeLlmStopwatch = retryStopwatch;
         try {
           final retryResponse = await _raceWithCancel(
             AiService.runWithCancellationCheck(
@@ -2179,6 +2285,12 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               ),
             ),
           );
+          retryStopwatch.stop();
+          final retryMs = retryStopwatch.elapsedMilliseconds;
+          stepLlmDurationMs += retryMs;
+          totalLlmDurationMs += retryMs;
+          activeLlmStopwatch = null;
+          inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
           if (retryResponse == null || _cancelled) {
             return 'Routine cancelled.';
           }
@@ -2188,6 +2300,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           final jsonStr = _extractJson(response);
           actionJson = jsonDecode(jsonStr) as Map<String, dynamic>;
         } catch (e) {
+          retryStopwatch.stop();
+          if (activeLlmStopwatch == retryStopwatch) {
+            final retryMs = retryStopwatch.elapsedMilliseconds;
+            stepLlmDurationMs += retryMs;
+            totalLlmDurationMs += retryMs;
+            inFlightStepDebug?['llm_duration_ms'] = stepLlmDurationMs;
+            activeLlmStopwatch = null;
+          }
           if (_cancelled) return 'Routine cancelled.';
           results.add('Failed to parse AI action: $e');
           executionTrace.add({
@@ -2196,6 +2316,8 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               'debug': {
                 'prompt': _capTraceText(prompt, maxChars: 12000),
                 'raw_response': _capTraceText(response, maxChars: 8000),
+                'tokens': stepTokens,
+                'llm_duration_ms': stepLlmDurationMs,
               },
             'timestamp': DateTime.now().toIso8601String(),
           });
@@ -2243,6 +2365,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               prompt: prompt,
               rawResponse: response,
               tokens: stepTokens,
+              llmDurationMs: stepLlmDurationMs,
             )
           : null;
 
@@ -2627,6 +2750,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     required List<String> results,
     CustomSkill? sandboxSkill,
     Map<String, String>? sandboxParameters,
+    void Function(int durationMs)? onLlmDurationMeasured,
   }) async {
     SkillMatchResult? matchedSkillResult;
     SkillRoutingDiagnostic? diagnostic;
@@ -2752,6 +2876,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       });
     }
 
+    if (diagnostic?.llmDurationMs != null) {
+      onLlmDurationMeasured?.call(diagnostic!.llmDurationMs!);
+    }
+
     return (activeRecipe: activeRecipe, expandedSteps: expandedRecipeSteps);
   }
 
@@ -2823,6 +2951,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     required String prompt,
     required String rawResponse,
     required int tokens,
+    int? llmDurationMs,
   }) {
     final injectedSections = <String>[
       if (hasTriggerBlock) 'trigger_event',
@@ -2847,6 +2976,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       'prompt': _capTraceText(prompt, maxChars: 20000),
       'raw_response': _capTraceText(rawResponse, maxChars: 8000),
       'tokens': tokens,
+      if (llmDurationMs != null) 'llm_duration_ms': llmDurationMs,
     };
   }
 

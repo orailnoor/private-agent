@@ -16,6 +16,7 @@ class SkillRoutingDiagnostic {
   final String? rejectionReason;
   final String? catalogSummary;
   final Map<String, dynamic>? rawRouterResponse;
+  final int? llmDurationMs;
 
   const SkillRoutingDiagnostic({
     required this.offeredSkillIds,
@@ -28,6 +29,7 @@ class SkillRoutingDiagnostic {
     this.rejectionReason,
     this.catalogSummary,
     this.rawRouterResponse,
+    this.llmDurationMs,
   });
 
   Map<String, dynamic> toDebugMap() => {
@@ -42,6 +44,7 @@ class SkillRoutingDiagnostic {
         if (rejectionReason != null) 'rejection_reason': rejectionReason,
         if (rawRouterResponse != null) 'raw_router_response': rawRouterResponse,
         if (catalogSummary != null) 'catalog': catalogSummary,
+        if (llmDurationMs != null) 'llm_duration_ms': llmDurationMs,
       };
 }
 
@@ -180,6 +183,7 @@ Which skill should handle this, and what are the extracted parameters?
 
     Map<String, dynamic>? parsed;
     String? routerRejection;
+    final routerStopwatch = Stopwatch()..start();
 
     try {
       parsed = await _aiService.sendStructuredJsonRequest(
@@ -188,6 +192,7 @@ Which skill should handle this, and what are the extracted parameters?
         minMaxTokens: 1024,
         temperatureOverride: temperatureOverride ?? 0.2,
       );
+      routerStopwatch.stop();
 
       final matchedId = parsed['matched_skill_id'] is bool
           ? null
@@ -256,6 +261,7 @@ Which skill should handle this, and what are the extracted parameters?
                 extractedParameters: extracted,
                 catalogSummary: encodedCatalog,
                 rawRouterResponse: parsed,
+                llmDurationMs: routerStopwatch.elapsedMilliseconds,
               ),
             );
             return SkillMatchResult(
@@ -274,9 +280,12 @@ Which skill should handle this, and what are the extracted parameters?
             : 'Router confidence ${confidence.toStringAsFixed(2)} below 0.70 threshold for "$matchedId".';
       }
     } catch (e) {
+      routerStopwatch.stop();
       routerRejection = 'Skill routing LLM error: $e';
       developer.log(routerRejection, name: 'SkillRouter');
     }
+
+    final elapsedMs = routerStopwatch.elapsedMilliseconds;
 
     if (keywordCandidate != null &&
         keywordCandidate.parameters.every((p) => !p.isRequired)) {
@@ -298,6 +307,7 @@ Which skill should handle this, and what are the extracted parameters?
           rejectionReason: routerRejection,
           catalogSummary: encodedCatalog,
           rawRouterResponse: parsed,
+          llmDurationMs: elapsedMs,
         ),
       );
       return SkillMatchResult(
@@ -316,6 +326,7 @@ Which skill should handle this, and what are the extracted parameters?
             routerRejection ?? 'No skill matched and no keyword fallback applied.',
         catalogSummary: encodedCatalog,
         rawRouterResponse: parsed,
+        llmDurationMs: elapsedMs,
       ),
     );
     return null;
