@@ -80,7 +80,9 @@ class AppLauncherService {
     }
 
     try {
-      final launched = await InstalledApps.startApp(targetPkg) ?? false;
+      final launched = await InstalledApps.startApp(targetPkg)
+              .timeout(const Duration(seconds: 5), onTimeout: () => false) ??
+          false;
       if (launched) {
         return 'Opened $displayName';
       }
@@ -98,7 +100,9 @@ class AppLauncherService {
   /// Open an app by exact package name
   Future<String> openPackage(String packageName) async {
     try {
-      final launched = await InstalledApps.startApp(packageName) ?? false;
+      final launched = await InstalledApps.startApp(packageName)
+              .timeout(const Duration(seconds: 5), onTimeout: () => false) ??
+          false;
       if (launched) {
         return 'Launched $packageName';
       }

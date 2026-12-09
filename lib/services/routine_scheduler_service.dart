@@ -6,6 +6,7 @@ import '../models/autonomous_routine.dart';
 import '../models/routine_trigger.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
+import 'task_executor.dart';
 import 'task_queue_service.dart';
 import 'telegram_service.dart';
 import 'trigger_registry.dart';
@@ -23,6 +24,9 @@ class RoutineSchedulerService {
   bool _initialized = false;
   bool _isRoutineRunning = false;
   String? _activeRunningRoutineId;
+  bool _activeRunIsManual = false;
+  String? _activeRunTriggerType;
+  Map<String, dynamic>? _activeRunTriggerPayload;
 
   final Map<String, DateTime> _lastTriggeredAt = {};
   final Set<String> _seenEventIds = {};
@@ -43,6 +47,11 @@ class RoutineSchedulerService {
 
   /// Callback to cancel execution
   VoidCallback? onCancelExecutionCallback;
+
+  /// Optional callback returning an explicit structured outcome
+  /// (`'success'`, `'failed'`, `'cancelled'`, `'timeout'`, `'max_steps'`)
+  /// for the most recently completed routine execution.
+  String? Function()? onGetLastRoutineOutcomeCallback;
 
   /// Callback when a Telegram message is received natively
   void Function(String chatId, String text, {String? messageId})?
@@ -69,6 +78,7 @@ class RoutineSchedulerService {
     _seenEventIds.clear();
     _seenEventIdOrder.clear();
     _clockForTest = clock;
+    onGetLastRoutineOutcomeCallback = null;
   }
 
   @visibleForTesting
@@ -87,6 +97,7 @@ class RoutineSchedulerService {
       Map<String, dynamic>? triggerPayload,
     })? onExecuteRoutineWithTrigger,
     VoidCallback? onCancelExecution,
+    String? Function()? onGetLastRoutineOutcome,
   }) async {
     if (onExecuteRoutineWithTrigger != null) {
       onExecuteRoutineWithTriggerCallback = onExecuteRoutineWithTrigger;
@@ -95,6 +106,9 @@ class RoutineSchedulerService {
       onExecuteRoutineWithTriggerCallback = null;
     }
     if (onCancelExecution != null) onCancelExecutionCallback = onCancelExecution;
+    if (onGetLastRoutineOutcome != null) {
+      onGetLastRoutineOutcomeCallback = onGetLastRoutineOutcome;
+    }
 
     if (_initialized) return;
 
@@ -546,6 +560,27 @@ class RoutineSchedulerService {
     );
   }
 
+  /// Forwards structured step progress to Telegram when triggered by an
+  /// automated trigger or Telegram `/run` command.
+  void emitRoutineProgress(
+    AutonomousRoutine routine,
+    RoutineProgressUpdate update,
+  ) {
+    if (_activeRunIsManual && _activeRunTriggerType != 'telegram') {
+      return;
+    }
+    final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
+    if (latestRoutine.telegramNotifyLevel == RoutineTelegramNotifyLevel.off) {
+      return;
+    }
+    unawaited(TelegramService.notifyRoutineProgress(
+      routine: latestRoutine,
+      update: update,
+      triggerType: _activeRunTriggerType,
+      triggerPayload: _activeRunTriggerPayload,
+    ));
+  }
+
   Future<String> _executeQueuedRoutine(
     AutonomousRoutine routine, {
     bool isManual = false,
@@ -566,13 +601,16 @@ class RoutineSchedulerService {
               status: 'postponed',
               failureReason: 'Postponed due to active user interaction',
             );
-            unawaited(TelegramService.notifyRoutineActivity(
-              routineName: routine.name,
-              event: 'postponed',
-              reason: 'User is actively interacting with the device',
-              triggerType: triggerType,
-              triggerPayload: triggerPayload,
-            ));
+            if (routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
+              unawaited(TelegramService.notifyRoutineActivity(
+                routineName: routine.name,
+                event: 'postponed',
+                notifyLevel: routine.telegramNotifyLevel,
+                reason: 'User is actively interacting with the device',
+                triggerType: triggerType,
+                triggerPayload: triggerPayload,
+              ));
+            }
             await _screenService.scheduleRoutineAlarm(
               routineId: routine.id,
               delaySeconds: 300,
@@ -599,10 +637,12 @@ class RoutineSchedulerService {
       }
     }
 
-    if (!isManual) {
+    if (!isManual &&
+        routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
       unawaited(TelegramService.notifyRoutineActivity(
         routineName: routine.name,
         event: 'triggered',
+        notifyLevel: routine.telegramNotifyLevel,
         goalPrompt: routine.goalPrompt,
         triggerType: triggerType,
         triggerPayload: triggerPayload,
@@ -611,6 +651,9 @@ class RoutineSchedulerService {
 
     _isRoutineRunning = true;
     _activeRunningRoutineId = routine.id;
+    _activeRunIsManual = isManual;
+    _activeRunTriggerType = triggerType;
+    _activeRunTriggerPayload = triggerPayload;
 
     bool wasLockedInitially = false;
 
@@ -632,6 +675,8 @@ class RoutineSchedulerService {
       await _screenService.startExecutionMode('Executing: ${routine.name}');
 
       // 5. Run the actual loop via callback
+      final wasEnabledBeforeRun =
+          (_routineService.getRoutineById(routine.id) ?? routine).isEnabled;
       String result = 'Executed';
       if (onExecuteRoutineWithTriggerCallback != null) {
         result = await onExecuteRoutineWithTriggerCallback!(
@@ -647,42 +692,89 @@ class RoutineSchedulerService {
         );
       }
 
-      final isSuccess = !result.toLowerCase().contains('failed') &&
-          !result.toLowerCase().contains('cancelled') &&
-          !result.toLowerCase().contains('timeout');
+      final explicitOutcome = onGetLastRoutineOutcomeCallback?.call();
+      final outcomeStatus = classifyExecutionOutcome(
+        result,
+        explicitOutcome: explicitOutcome,
+      );
+      final isSuccess =
+          outcomeStatus == 'success' || outcomeStatus == 'max_steps';
 
       await _routineService.recordRunResult(
         routine.id,
-        status: isSuccess ? 'success' : 'failed',
+        status: outcomeStatus,
         failureReason: isSuccess ? null : result,
+        allowAutoPause: !isManual,
       );
 
-      if (!isManual) {
+      final updatedRoutine = _routineService.getRoutineById(routine.id);
+      final wasAutoPaused =
+          wasEnabledBeforeRun && updatedRoutine != null && !updatedRoutine.isEnabled;
+
+      final effectiveNotifyLevel =
+          (updatedRoutine ?? routine).telegramNotifyLevel;
+      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
+        final telegramEvent = outcomeStatus == 'cancelled'
+            ? 'cancelled'
+            : (isSuccess ? 'completed' : 'failed');
         unawaited(TelegramService.notifyRoutineActivity(
           routineName: routine.name,
-          event: isSuccess ? 'completed' : 'failed',
+          event: telegramEvent,
+          notifyLevel: effectiveNotifyLevel,
           result: result,
+          reason: outcomeStatus == 'cancelled' ? result : null,
           triggerType: triggerType,
           triggerPayload: triggerPayload,
         ));
+        if (wasAutoPaused) {
+          unawaited(TelegramService.notifyRoutineActivity(
+            routineName: routine.name,
+            event: 'paused',
+            notifyLevel: effectiveNotifyLevel,
+            reason:
+                'Paused automatically after ${updatedRoutine.consecutiveFailures} consecutive failures. Last result: $result',
+            triggerType: triggerType,
+            triggerPayload: triggerPayload,
+          ));
+        }
       }
 
       return result;
     } catch (e) {
       debugPrint('Error executing routine ${routine.name}: $e');
+      final wasEnabledBeforeRun =
+          (_routineService.getRoutineById(routine.id) ?? routine).isEnabled;
       await _routineService.recordRunResult(
         routine.id,
         status: 'failed',
         failureReason: e.toString(),
+        allowAutoPause: !isManual,
       );
-      if (!isManual) {
+      final updatedRoutine = _routineService.getRoutineById(routine.id);
+      final wasAutoPaused =
+          wasEnabledBeforeRun && updatedRoutine != null && !updatedRoutine.isEnabled;
+      final effectiveNotifyLevel =
+          (updatedRoutine ?? routine).telegramNotifyLevel;
+      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
         unawaited(TelegramService.notifyRoutineActivity(
           routineName: routine.name,
           event: 'failed',
+          notifyLevel: effectiveNotifyLevel,
           reason: e.toString(),
           triggerType: triggerType,
           triggerPayload: triggerPayload,
         ));
+        if (wasAutoPaused) {
+          unawaited(TelegramService.notifyRoutineActivity(
+            routineName: routine.name,
+            event: 'paused',
+            notifyLevel: effectiveNotifyLevel,
+            reason:
+                'Paused automatically after ${updatedRoutine.consecutiveFailures} consecutive failures: $e',
+            triggerType: triggerType,
+            triggerPayload: triggerPayload,
+          ));
+        }
       }
       return 'Error: $e';
     } finally {
@@ -707,6 +799,9 @@ class RoutineSchedulerService {
 
       _isRoutineRunning = false;
       _activeRunningRoutineId = null;
+      _activeRunIsManual = false;
+      _activeRunTriggerType = null;
+      _activeRunTriggerPayload = null;
 
       // 8. Reschedule next recurring interval & sync trigger index (reflecting auto-pause if any)
       final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
@@ -724,11 +819,46 @@ class RoutineSchedulerService {
     if (_isRoutineRunning) {
       onCancelExecutionCallback?.call();
     }
-    if (!TaskQueueService().isBusy) {
+      if (!TaskQueueService().isBusy) {
       unawaited(
         _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler'),
       );
       unawaited(_screenService.stopExecutionMode(returnToListener: true));
     }
+  }
+
+  /// Maps an execution return string (and optional structured [explicitOutcome]
+  /// from [TaskExecutor.lastRoutineOutcomeStatus]) into a canonical routine run
+  /// status without misclassifying free-form LLM summaries that happen to
+  /// contain words like "failed" or "cancelled".
+  @visibleForTesting
+  static String classifyExecutionOutcome(
+    String result, {
+    String? explicitOutcome,
+  }) {
+    if (explicitOutcome != null && explicitOutcome.trim().isNotEmpty) {
+      return explicitOutcome.trim().toLowerCase();
+    }
+    final lower = result.trim().toLowerCase();
+    if (lower == 'cancelled' ||
+        lower == 'routine cancelled.' ||
+        lower.startsWith('routine cancelled') ||
+        lower == 'task cancelled.' ||
+        lower.startsWith('task cancelled')) {
+      return 'cancelled';
+    }
+    if (lower == 'max steps reached.') {
+      return 'max_steps';
+    }
+    if (lower == 'timeout' || lower.startsWith('routine timeout reached')) {
+      return 'timeout';
+    }
+    if (lower == 'failed' ||
+        lower.startsWith('failed:') ||
+        lower.startsWith('error:') ||
+        lower.startsWith('accessibility service is not enabled')) {
+      return 'failed';
+    }
+    return 'success';
   }
 }

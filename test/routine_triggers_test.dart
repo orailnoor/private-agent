@@ -891,6 +891,102 @@ void main() {
       expect(skippedState.consecutiveFailures, 0);
       expect(skippedState.isEnabled, isTrue);
     });
+
+    test('heals stale consecutiveFailures on disk load and keeps routine active after manual runs, cancellations, and LLM prose mentioning failed', () async {
+      // Simulate autonomous_routines.json already on disk with enabled routine + stale failure count >= threshold
+      final routinesFile = File('${tempDir.path}/autonomous_routines.json');
+      await routinesFile.writeAsString(jsonEncode([
+        const AutonomousRoutine(
+          id: 'r_persist',
+          name: 'WhatsApp Check',
+          description: 'Must stay enabled after completion and manual tests',
+          personaId: 'general_assistant',
+          goalPrompt: 'Check WhatsApp unread chats',
+          successCriteria: 'Done',
+          isEnabled: true,
+          consecutiveFailures: 3,
+          lastRunStatus: 'failed',
+          lastFailureReason: 'Previous run error',
+          triggers: [
+            RoutineTrigger(
+              id: 't_interval',
+              type: BuiltinTriggerTypes.timeInterval,
+              config: {'interval_minutes': 30},
+            ),
+          ],
+          guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 3),
+        ).toJson(),
+      ]));
+
+      RoutineService().configureForTest(
+        directoryProvider: () async => tempDir,
+        skipDiskIo: false,
+        isLoaded: false,
+      );
+      await RoutineService().init();
+
+      // 1. Stale counter on an active routine must be healed automatically
+      var current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.consecutiveFailures, 0);
+      expect(current.lastFailureReason, isNull);
+
+      int callNum = 0;
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          callNum++;
+          if (callNum == 1) {
+            // Normal completion whose LLM summary contains words like "failed" and "cancelled"
+            return 'Checked WhatsApp; zero failed chats and 1 meeting cancelled notice found.';
+          }
+          if (callNum == 2) {
+            return 'Routine cancelled.';
+          }
+          return 'Failed: Accessibility test error';
+        },
+      );
+
+      // 2. Triggered completion mentioning "failed"/"cancelled" stays enabled and counts as success
+      await RoutineSchedulerService().triggerRoutine(
+        'r_persist',
+        isManual: false,
+        triggerType: BuiltinTriggerTypes.timeInterval,
+      );
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'success');
+      expect(current.consecutiveFailures, 0);
+
+      // 3. Triggered run stopped/cancelled stays enabled and does not increment failures
+      await RoutineSchedulerService().triggerRoutine(
+        'r_persist',
+        isManual: false,
+        triggerType: BuiltinTriggerTypes.timeInterval,
+      );
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'cancelled');
+      expect(current.consecutiveFailures, 0);
+
+      // 4. Manual executions that fail repeatedly never auto-disable the routine
+      for (int i = 0; i < 4; i++) {
+        await RoutineSchedulerService().triggerRoutine(
+          'r_persist',
+          isManual: true,
+        );
+      }
+      current = RoutineService().getRoutineById('r_persist')!;
+      expect(current.isEnabled, isTrue);
+      expect(current.lastRunStatus, 'failed');
+      expect(current.consecutiveFailures, 0);
+      // Native trigger index must still keep time/active triggers registered
+      expect(syncedIndexes.last['has_active_triggers'], isTrue);
+    });
   });
 
   group('TaskExecutor Trigger Context Injection & Ledger Audit', () {
@@ -941,6 +1037,7 @@ void main() {
       );
 
       expect(result, 'Done.');
+      expect(executor.lastRoutineOutcomeStatus, 'success');
       expect(stubAi.capturedPrompts.isNotEmpty, isTrue);
       final firstPrompt = stubAi.capturedPrompts.first;
       expect(firstPrompt, contains('Reply to Mom (+15550199) who wrote "Call me at 5pm".'));
@@ -1123,5 +1220,184 @@ void main() {
       );
       expect(find.text('MATCHED'), findsOneWidget);
     });
+
+    testWidgets('RoutineEditorScreen edits guardrails up to 100 steps and 60 minutes', (
+      WidgetTester tester,
+    ) async {
+      const existing = AutonomousRoutine(
+        id: 'ui_guardrail_ext',
+        name: 'Long Model Routine',
+        description: 'Handles slow responses cleanly',
+        personaId: 'general_assistant',
+        goalPrompt: 'Process inbox thoroughly',
+        successCriteria: 'All messages handled',
+        guardrails: RoutineGuardrails(
+          maxStepsPerRun: 80,
+          maxDurationSeconds: 2700,
+          pauseOnConsecutiveFailures: 3,
+        ),
+      );
+      RoutineService().configureForTest(
+        initialRoutines: const [existing],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () {
+                    Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            const RoutineEditorScreen(routineToEdit: existing),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Editor'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Editor'));
+      await tester.pumpAndSettle();
+
+      final formScrollable = find
+          .descendant(
+            of: find.byType(Form),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      await tester.scrollUntilVisible(
+        find.text('Policy & Guardrails'),
+        150.0,
+        scrollable: formScrollable,
+      );
+      if (find.text('Run Timeout').evaluate().isEmpty) {
+        await tester.tap(find.text('Policy & Guardrails'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.scrollUntilVisible(
+        find.text('45m'),
+        120.0,
+        scrollable: formScrollable,
+      );
+      expect(find.text('80'), findsOneWidget);
+      expect(find.text('45m'), findsOneWidget);
+
+      // Set timeout to 60 minutes via direct input dialog
+      await tester.tap(find.text('45m'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        '60',
+      );
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('60m'), findsOneWidget);
+
+      // Set max steps to 100 via direct input dialog
+      await tester.tap(find.text('80'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        '100',
+      );
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('100'), findsOneWidget);
+
+      // Save and verify persisted guardrails (100 steps, 3600 seconds)
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      final saved = RoutineService().getRoutineById('ui_guardrail_ext')!;
+      expect(saved.guardrails.maxStepsPerRun, 100);
+      expect(saved.guardrails.maxDurationSeconds, 3600);
+    });
+
+    testWidgets(
+      'RoutineEditorScreen selects Telegram notification level and persists choice',
+      (WidgetTester tester) async {
+        const existing = AutonomousRoutine(
+          id: 'ui_tg_notify_level',
+          name: 'Notify Level Routine',
+          description: 'Verifies Telegram notification granularity chips',
+          personaId: 'general_assistant',
+          goalPrompt: 'Check unread notifications',
+          successCriteria: 'Done',
+          telegramNotifyLevel: RoutineTelegramNotifyLevel.important,
+        );
+        RoutineService().configureForTest(
+          initialRoutines: const [existing],
+          directoryProvider: () async => tempDir,
+          skipDiskIo: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.push(
+                        ctx,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const RoutineEditorScreen(routineToEdit: existing),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Editor'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Editor'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Telegram Execution Updates'), findsOneWidget);
+        expect(find.text('Off'), findsOneWidget);
+        expect(find.text('Basic'), findsOneWidget);
+        expect(find.text('Important'), findsOneWidget);
+        expect(find.text('Detailed'), findsOneWidget);
+        expect(
+          find.text(RoutineTelegramNotifyLevel.important.description),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Detailed'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Detailed'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(RoutineTelegramNotifyLevel.detailed.description),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        final saved = RoutineService().getRoutineById('ui_tg_notify_level')!;
+        expect(saved.telegramNotifyLevel, RoutineTelegramNotifyLevel.detailed);
+      },
+    );
   });
 }

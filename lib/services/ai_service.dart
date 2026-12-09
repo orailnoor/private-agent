@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:http/http.dart' as http;
@@ -509,6 +510,7 @@ class AiService {
   int _maxTokens = 1024;
   bool _useScreenCompression = true;
   bool _useSystemPrompt = true;
+  bool _enableVerbosePromptTrace = false;
   final List<Map<String, String>> _conversationHistory = [];
 
   static const String _systemPrompt = '''
@@ -572,6 +574,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     _maxTokens = prefs.getInt('api_max_tokens') ?? 1024;
     _useScreenCompression = prefs.getBool('api_use_screen_compression') ?? true;
     _useSystemPrompt = prefs.getBool('api_use_system_prompt') ?? true;
+    _enableVerbosePromptTrace = prefs.getBool('api_verbose_prompt_trace') ?? false;
   }
 
   Future<void> saveSettings({
@@ -617,6 +620,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     required int maxTokens,
     required bool useScreenCompression,
     required bool useSystemPrompt,
+    bool? enableVerbosePromptTrace,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     _temperature = temperature;
@@ -627,6 +631,16 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     await prefs.setInt('api_max_tokens', maxTokens);
     await prefs.setBool('api_use_screen_compression', useScreenCompression);
     await prefs.setBool('api_use_system_prompt', useSystemPrompt);
+    if (enableVerbosePromptTrace != null) {
+      _enableVerbosePromptTrace = enableVerbosePromptTrace;
+      await prefs.setBool('api_verbose_prompt_trace', enableVerbosePromptTrace);
+    }
+  }
+
+  Future<void> saveVerbosePromptTrace(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    _enableVerbosePromptTrace = enabled;
+    await prefs.setBool('api_verbose_prompt_trace', enabled);
   }
 
   bool get isConfigured => _apiKey != null && _apiKey!.isNotEmpty;
@@ -640,6 +654,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   int get maxTokens => _maxTokens;
   bool get useScreenCompression => _useScreenCompression;
   bool get useSystemPrompt => _useSystemPrompt;
+  bool get enableVerbosePromptTrace => _enableVerbosePromptTrace;
 
   int get _effectiveMaxTokens {
     // GLM is a reasoning model. With the app's 1,024-token default it can
@@ -975,6 +990,17 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
   }
 
+  static const Object _cancelCheckZoneKey = #privateAgentAiCancelCheck;
+
+  /// Runs [body] with a cancellation predicate visible to [sendTaskMessage]
+  /// retry loops without altering subclass method signatures.
+  static R runWithCancellationCheck<R>(
+    bool Function() isCancelled,
+    R Function() body,
+  ) {
+    return runZoned(body, zoneValues: {_cancelCheckZoneKey: isCancelled});
+  }
+
   /// Send a stateless task execution or generation message.
   Future<AiResponse> sendTaskMessage(
     String systemPrompt,
@@ -986,10 +1012,15 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
+    final isCancelled =
+        Zone.current[_cancelCheckZoneKey] as bool Function()?;
     int maxRetries = 4;
     int currentTry = 0;
 
     while (true) {
+      if (isCancelled?.call() == true) {
+        throw Exception('Task cancelled by user.');
+      }
       try {
         currentTry++;
         final messages = [
@@ -998,6 +1029,13 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         ];
 
         final requestUrl = _resolveCompletionsUrl();
+        if (_enableVerbosePromptTrace) {
+          developer.log(
+            'Task AI Request [model=$_model, systemEnabled=$_useSystemPrompt]:\n'
+            '--- SYSTEM ---\n$systemPrompt\n--- USER ---\n$prompt',
+            name: 'AiService',
+          );
+        }
         final client = http.Client();
         http.Response response;
         try {
@@ -1067,8 +1105,17 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         if (usage is Map && usage['total_tokens'] is num) {
           tokens = (usage['total_tokens'] as num).toInt();
         }
+        if (_enableVerbosePromptTrace) {
+          developer.log(
+            'Task AI Response [tokens=$tokens, finish=${finishReason ?? "unknown"}]:\n$content',
+            name: 'AiService',
+          );
+        }
         return AiResponse(content, tokens, finishReason: finishReason);
       } catch (e) {
+        if (isCancelled?.call() == true) {
+          rethrow;
+        }
         if (currentTry > maxRetries) {
           if (e is Exception) rethrow;
           throw Exception('Network error after $maxRetries retries: $e');
@@ -1078,7 +1125,12 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           'API call failed ($e), retrying $currentTry/$maxRetries in $delaySeconds seconds...',
           name: 'PrivateAgent',
         );
-        await Future.delayed(Duration(seconds: delaySeconds));
+        for (int s = 0; s < delaySeconds * 4; s++) {
+          if (isCancelled?.call() == true) {
+            throw Exception('Task cancelled by user.');
+          }
+          await Future.delayed(const Duration(milliseconds: 250));
+        }
       }
     }
   }

@@ -713,6 +713,10 @@ class TransferBundleService {
       diffs.add(
           'Mode: ${local.executionMode.name} → ${incoming.executionMode.name}');
     }
+    if (local.telegramNotifyLevel != incoming.telegramNotifyLevel) {
+      diffs.add(
+          'Telegram updates: ${local.telegramNotifyLevel.label} → ${incoming.telegramNotifyLevel.label}');
+    }
     if (local.activeUserPolicy != incoming.activeUserPolicy) {
       diffs.add(
           'Active-user policy: ${local.activeUserPolicy.label} → ${incoming.activeUserPolicy.label}');

@@ -23,6 +23,14 @@ class TaskHistoryLogger {
       };
       
       await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+
+      // Keep task history bounded to the most recent 100 entries
+      final allLines = await file.readAsLines();
+      final nonEmpty = allLines.where((l) => l.trim().isNotEmpty).toList();
+      if (nonEmpty.length > 100) {
+        final trimmed = nonEmpty.sublist(nonEmpty.length - 100);
+        await file.writeAsString('${trimmed.join('\n')}\n');
+      }
     } catch (e) {
       print('Failed to write task history: $e');
     }
@@ -35,12 +43,17 @@ class TaskHistoryLogger {
       if (!await file.exists()) return [];
 
       final lines = await file.readAsLines();
-      return lines
-          .where((line) => line.trim().isNotEmpty)
-          .map((line) => jsonDecode(line) as Map<String, dynamic>)
-          .toList()
-          .reversed
-          .toList(); // newest first
+      final entries = <Map<String, dynamic>>[];
+      for (final line in lines) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final decoded = jsonDecode(line);
+          if (decoded is Map) {
+            entries.add(Map<String, dynamic>.from(decoded));
+          }
+        } catch (_) {}
+      }
+      return entries.reversed.toList(); // newest first
     } catch (e) {
       print('Failed to read task history: $e');
       return [];

@@ -49,6 +49,30 @@ void main() {
       expect(roundtrip.isEnabled, isTrue);
     });
 
+    test('RoutineGuardrails supports up to 100 steps and 60 minutes (3600s) and clamps bounds', () {
+      final high = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 100,
+        'max_duration_seconds': 3600,
+        'pause_on_consecutive_failures': 3,
+      });
+      expect(high.maxStepsPerRun, 100);
+      expect(high.maxDurationSeconds, 3600);
+
+      final clampedOverflow = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 500,
+        'max_duration_seconds': 9999,
+      });
+      expect(clampedOverflow.maxStepsPerRun, 100);
+      expect(clampedOverflow.maxDurationSeconds, 3600);
+
+      final clampedUnderflow = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 0,
+        'max_duration_seconds': 10,
+      });
+      expect(clampedUnderflow.maxStepsPerRun, 1);
+      expect(clampedUnderflow.maxDurationSeconds, 60);
+    });
+
     test('RoutineSchedule.isWithinActiveWindow correctly evaluates time boundaries', () {
       const schedule = RoutineSchedule(
         activeHourStart: 9,
@@ -82,10 +106,97 @@ void main() {
 
       await RoutineService().recordRunResult('neutral_test', status: 'postponed');
       await RoutineService().recordRunResult('neutral_test', status: 'skipped');
+      await RoutineService().recordRunResult('neutral_test', status: 'cancelled');
+      await RoutineService().recordRunResult('neutral_test', status: 'max_steps');
       final routine = RoutineService().getRoutineById('neutral_test')!;
       expect(routine.consecutiveFailures, 0);
       expect(routine.isEnabled, isTrue);
-      expect(routine.lastRunStatus, 'skipped');
+      expect(routine.lastRunStatus, 'max_steps');
+    });
+
+    test('RoutineService.toggleRoutine resets consecutiveFailures when re-enabled and allowAutoPause=false preserves active state', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 're_enable_test',
+            name: 'Re-enable Reset Routine',
+            description: 'Should not immediately re-pause after being enabled again',
+            personaId: 'general_assistant',
+            goalPrompt: 'Check WhatsApp',
+            successCriteria: 'Done',
+            isEnabled: false,
+            consecutiveFailures: 3,
+            lastRunStatus: 'failed',
+            lastFailureReason: 'Old error',
+            guardrails: RoutineGuardrails(pauseOnConsecutiveFailures: 3),
+          ),
+        ],
+        skipDiskIo: true,
+      );
+
+      // Re-enabling must clear stale failure counter and failure reason
+      await RoutineService().toggleRoutine('re_enable_test', true);
+      var routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 0);
+      expect(routine.lastFailureReason, isNull);
+
+      // Manual runs (allowAutoPause: false) must never disable or bump auto-pause counter
+      for (int i = 0; i < 4; i++) {
+        await RoutineService().recordRunResult(
+          're_enable_test',
+          status: 'failed',
+          failureReason: 'Manual test failed',
+          allowAutoPause: false,
+        );
+      }
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 0);
+      expect(routine.lastRunStatus, 'failed');
+
+      // Only 3 genuine automated failures should auto-pause
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isTrue);
+      expect(routine.consecutiveFailures, 2);
+
+      await RoutineService().recordRunResult('re_enable_test', status: 'failed');
+      routine = RoutineService().getRoutineById('re_enable_test')!;
+      expect(routine.isEnabled, isFalse);
+      expect(routine.consecutiveFailures, 3);
+    });
+
+    test('RoutineTelegramNotifyLevel serializes, defaults safely, and updates via copyWith', () {
+      final legacy = AutonomousRoutine.fromJson({
+        'id': 'legacy_notify',
+        'name': 'Legacy Notify',
+        'description': '',
+        'persona_id': 'general_assistant',
+        'goal_prompt': 'Check inbox',
+        'success_criteria': 'Done',
+      });
+      expect(legacy.telegramNotifyLevel, RoutineTelegramNotifyLevel.basic);
+
+      final invalid = AutonomousRoutine.fromJson({
+        'id': 'invalid_notify',
+        'name': 'Invalid Notify',
+        'description': '',
+        'persona_id': 'general_assistant',
+        'goal_prompt': 'Check inbox',
+        'success_criteria': 'Done',
+        'telegram_notify_level': 'unknown_value',
+      });
+      expect(invalid.telegramNotifyLevel, RoutineTelegramNotifyLevel.basic);
+
+      for (final level in RoutineTelegramNotifyLevel.values) {
+        final updated = legacy.copyWith(telegramNotifyLevel: level);
+        final jsonMap = updated.toJson();
+        expect(jsonMap['telegram_notify_level'], level.name);
+        final roundtrip = AutonomousRoutine.fromJson(jsonMap);
+        expect(roundtrip.telegramNotifyLevel, level);
+      }
     });
 
     test('calculateNextTriggerDelaySeconds returns interval seconds when within window', () {

@@ -45,10 +45,12 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   String _selectedPersonaId = 'general_assistant';
   String? _selectedUnlockSkillId;
   RoutineExecutionMode _executionMode = RoutineExecutionMode.autonomous;
+  RoutineTelegramNotifyLevel _telegramNotifyLevel =
+      RoutineTelegramNotifyLevel.basic;
   RoutineActiveUserPolicy _activeUserPolicy = RoutineActiveUserPolicy.postpone5m;
   List<RoutineTrigger> _triggers = [];
   int _maxSteps = 10;
-  int _timeoutSeconds = 180;
+  int _timeoutMinutes = 3;
   int _pauseOnFailures = 3;
 
   List<AgentPersona> _allPersonas = [];
@@ -192,10 +194,17 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       _selectedPersonaId = r.personaId;
       _selectedUnlockSkillId = r.unlockSkillId;
       _executionMode = r.executionMode;
+      _telegramNotifyLevel = r.telegramNotifyLevel;
       _activeUserPolicy = r.activeUserPolicy;
       _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
-      _maxSteps = r.guardrails.maxStepsPerRun;
-      _timeoutSeconds = r.guardrails.maxDurationSeconds;
+      _maxSteps = r.guardrails.maxStepsPerRun.clamp(
+        RoutineGuardrails.minStepsPerRun,
+        RoutineGuardrails.maxStepsPerRunLimit,
+      );
+      _timeoutMinutes = (r.guardrails.maxDurationSeconds / 60).ceil().clamp(
+            RoutineGuardrails.minDurationMinutes,
+            RoutineGuardrails.maxDurationMinutesLimit,
+          );
       _pauseOnFailures = r.guardrails.pauseOnConsecutiveFailures;
     } else {
       _triggers = [
@@ -278,10 +287,17 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
           _selectedPersonaId = r.personaId;
           _selectedUnlockSkillId = r.unlockSkillId;
           _executionMode = r.executionMode;
+          _telegramNotifyLevel = r.telegramNotifyLevel;
           _activeUserPolicy = r.activeUserPolicy;
           _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
-          _maxSteps = r.guardrails.maxStepsPerRun;
-          _timeoutSeconds = r.guardrails.maxDurationSeconds;
+          _maxSteps = r.guardrails.maxStepsPerRun.clamp(
+            RoutineGuardrails.minStepsPerRun,
+            RoutineGuardrails.maxStepsPerRunLimit,
+          );
+          _timeoutMinutes = (r.guardrails.maxDurationSeconds / 60).ceil().clamp(
+                RoutineGuardrails.minDurationMinutes,
+                RoutineGuardrails.maxDurationMinutesLimit,
+              );
           _pauseOnFailures = r.guardrails.pauseOnConsecutiveFailures;
           _jsonError = null;
         });
@@ -311,9 +327,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       activeUserPolicy: _activeUserPolicy,
       guardrails: RoutineGuardrails(
         maxStepsPerRun: _maxSteps,
-        maxDurationSeconds: _timeoutSeconds,
+        maxDurationSeconds: _timeoutMinutes * 60,
         pauseOnConsecutiveFailures: _pauseOnFailures,
       ),
+      telegramNotifyLevel: _telegramNotifyLevel,
       isEnabled: widget.routineToEdit?.isEnabled ?? true,
       lastRunTime: widget.routineToEdit?.lastRunTime,
       lastRunStatus: widget.routineToEdit?.lastRunStatus,
@@ -697,6 +714,50 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               },
             ),
           ),
+          const SizedBox(height: 12),
+          Text(
+            'Telegram Execution Updates',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: RoutineTelegramNotifyLevel.values.map((level) {
+              final selected = _telegramNotifyLevel == level;
+              return ChoiceChip(
+                label: Text(level.shortLabel),
+                selected: selected,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                labelStyle: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? palette.accentFg : palette.textPrimary,
+                ),
+                selectedColor: palette.accentBg,
+                backgroundColor: palette.neutralChipBg,
+                side: BorderSide(
+                  color: selected ? palette.accentFg : palette.borderSubtle,
+                ),
+                onSelected: (_) {
+                  setState(() => _telegramNotifyLevel = level);
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _telegramNotifyLevel.description,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: palette.textSecondary,
+            ),
+          ),
         ],
       ),
     );
@@ -710,7 +771,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       initiallyExpanded: false,
       expandOnWideTablet: true,
       summary:
-          '${_activeUserPolicy.label} · $_maxSteps steps · ${_timeoutSeconds}s',
+          '${_activeUserPolicy.label} · $_maxSteps steps · ${_timeoutMinutes}m',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -748,34 +809,49 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               final maxStepsField = CompactStepperField(
                 label: 'Max Steps / Run',
                 value: _maxSteps,
-                min: 5,
-                max: 25,
+                min: RoutineGuardrails.minStepsPerRun,
+                max: RoutineGuardrails.maxStepsPerRunLimit,
                 step: 1,
+                longStep: 5,
                 onChanged: (v) => setState(() => _maxSteps = v),
               );
               final timeoutField = CompactStepperField(
                 label: 'Run Timeout',
-                value: _timeoutSeconds,
-                min: 60,
-                max: 300,
-                step: 15,
-                suffix: 's',
-                onChanged: (v) => setState(() => _timeoutSeconds = v),
+                value: _timeoutMinutes,
+                min: RoutineGuardrails.minDurationMinutes,
+                max: RoutineGuardrails.maxDurationMinutesLimit,
+                step: 1,
+                longStep: 5,
+                suffix: 'm',
+                onChanged: (v) => setState(() => _timeoutMinutes = v),
               );
-              if (constraints.maxWidth >= 280) {
-                return Row(
-                  children: [
-                    Expanded(child: maxStepsField),
-                    const SizedBox(width: 8),
-                    Expanded(child: timeoutField),
-                  ],
-                );
-              }
+              final rowOrCol = constraints.maxWidth >= 280
+                  ? Row(
+                      children: [
+                        Expanded(child: maxStepsField),
+                        const SizedBox(width: 8),
+                        Expanded(child: timeoutField),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        maxStepsField,
+                        const SizedBox(height: 8),
+                        timeoutField,
+                      ],
+                    );
               return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  maxStepsField,
-                  const SizedBox(height: 8),
-                  timeoutField,
+                  rowOrCol,
+                  const SizedBox(height: 6),
+                  Text(
+                    'Limits: 1–100 steps · 1–60 min. Tap a number to type, or hold +/- to jump by 5.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: palette.textSecondary,
+                    ),
+                  ),
                 ],
               );
             },

@@ -556,14 +556,20 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 12),
+                          _buildRunSummaryChips(
+                            context,
+                            (task['trace'] as List<dynamic>?) ?? const [],
+                          ),
+                          const SizedBox(height: 12),
                           Row(
                             children: [
-                              Text(
-                                'Execution Trace (${((task['trace'] as List<dynamic>?) ?? []).length}):',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              Expanded(
+                                child: Text(
+                                  'Execution Trace (${((task['trace'] as List<dynamic>?) ?? []).length}):',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
                               ),
-                              const Spacer(),
                               TextButton.icon(
                                 style: TextButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -753,13 +759,25 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                   ),
                 ),
               ],
+              if (item['debug'] is Map) ...[
+                const SizedBox(height: 6),
+                _buildStepDebugPanel(
+                  context,
+                  Map<String, dynamic>.from(item['debug'] as Map),
+                ),
+              ],
             ],
           ),
         ),
       );
     }
 
-    final text = item is Map<String, dynamic> ? (item['info'] ?? jsonEncode(item)) : item.toString();
+    final text = item is Map<String, dynamic>
+        ? (item['info']?.toString() ?? jsonEncode(item))
+        : item.toString();
+    final infoDebug = item is Map && item['debug'] is Map
+        ? Map<String, dynamic>.from(item['debug'] as Map)
+        : null;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -767,17 +785,354 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline, size: 14, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 11,
-                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.85),
+          Row(
+            children: [
+              Icon(Icons.info_outline, size: 14, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.onSurface.withOpacity(0.85),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (infoDebug != null) ...[
+            const SizedBox(height: 4),
+            _buildStepDebugPanel(
+              context,
+              infoDebug,
+              title: 'Inspect Router / Evaluator Diagnostics',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRunSummaryChips(BuildContext context, List<dynamic> trace) {
+    String? mode;
+    String? personaName;
+    String? matchedSkillName;
+    String? matchSource;
+    String? skillStatus;
+    int? scopedCount;
+    String? triggerType;
+    bool? screenCompression;
+    num? runDurationMs;
+    num? totalLlmDurationMs;
+    double stepLlmSumMs = 0;
+    int stepLlmCount = 0;
+    double maxStepLlmMs = 0;
+
+    for (final entry in trace) {
+      if (entry is! Map) continue;
+      mode ??= entry['execution_mode']?.toString();
+      personaName ??=
+          entry['persona_name']?.toString() ?? entry['persona_id']?.toString();
+      matchedSkillName ??= entry['matched_skill_name']?.toString();
+      matchSource ??= entry['match_source']?.toString();
+      skillStatus ??= entry['skill_match_status']?.toString();
+      if (scopedCount == null && entry['scoped_skill_count'] is num) {
+        scopedCount = (entry['scoped_skill_count'] as num).toInt();
+      }
+      triggerType ??= entry['trigger_type']?.toString();
+      if (screenCompression == null && entry['screen_compression'] is bool) {
+        screenCompression = entry['screen_compression'] as bool;
+      }
+      if (runDurationMs == null && entry['run_duration_ms'] is num) {
+        runDurationMs = entry['run_duration_ms'] as num;
+      }
+      if (totalLlmDurationMs == null && entry['total_llm_duration_ms'] is num) {
+        totalLlmDurationMs = entry['total_llm_duration_ms'] as num;
+      }
+      if (entry['debug'] is Map) {
+        final d = entry['debug'] as Map;
+        if (d['llm_duration_ms'] is num) {
+          final ms = (d['llm_duration_ms'] as num).toDouble();
+          stepLlmSumMs += ms;
+          stepLlmCount++;
+          if (ms > maxStepLlmMs) maxStepLlmMs = ms;
+        }
+      }
+    }
+
+    final chips = <Widget>[];
+    if (mode != null) {
+      final modeLabel = switch (mode) {
+        'autonomous_routine' => 'Autonomous Routine',
+        'sandbox_task' => 'Sandbox Eval',
+        _ => 'Direct Task',
+      };
+      chips.add(_metaPill(context, modeLabel, Colors.indigo));
+    }
+    if (personaName != null && personaName.isNotEmpty) {
+      chips.add(_metaPill(context, 'Persona: $personaName', Colors.teal));
+    }
+    if (matchedSkillName != null && matchedSkillName.isNotEmpty) {
+      final srcSuffix = matchSource != null ? ' ($matchSource)' : '';
+      chips.add(_metaPill(
+        context,
+        'Skill: $matchedSkillName$srcSuffix',
+        Colors.green,
+      ));
+    } else if (skillStatus == 'no_scoped_skills') {
+      chips.add(_metaPill(context, '0 Scoped Skills', Colors.grey));
+    } else if (skillStatus == 'none') {
+      chips.add(_metaPill(
+        context,
+        'No Skill Matched (${scopedCount ?? 0} checked)',
+        Colors.orange,
+      ));
+    }
+    if (triggerType != null && triggerType.isNotEmpty) {
+      chips.add(_metaPill(context, 'Trigger: $triggerType', Colors.deepPurple));
+    }
+    if (screenCompression != null) {
+      chips.add(_metaPill(
+        context,
+        screenCompression ? 'Screen: Compressed' : 'Screen: Full Tree',
+        Colors.blueGrey,
+      ));
+    }
+    if (runDurationMs != null && runDurationMs > 0) {
+      chips.add(
+        _metaPill(context, 'Run: ${_formatDurationMs(runDurationMs)}', Colors.blue),
+      );
+    }
+    final effectiveLlmTotal =
+        totalLlmDurationMs ?? (stepLlmCount > 0 ? stepLlmSumMs : null);
+    if (effectiveLlmTotal != null &&
+        (effectiveLlmTotal > 0 || stepLlmCount > 0)) {
+      final detail = stepLlmCount > 0
+          ? ' (avg ${_formatDurationMs(stepLlmSumMs / stepLlmCount)}, max ${_formatDurationMs(maxStepLlmMs)})'
+          : '';
+      chips.add(_metaPill(
+        context,
+        'LLM: ${_formatDurationMs(effectiveLlmTotal)}$detail',
+        Colors.deepOrange,
+      ));
+    }
+
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return Wrap(spacing: 6, runSpacing: 6, children: chips);
+  }
+
+  Widget _metaPill(BuildContext context, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withOpacity(0.28)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStepDebugPanel(
+    BuildContext context,
+    Map<String, dynamic> debug, {
+    String title = 'Prompt, Skill & Screen Diagnostics',
+  }) {
+    final sections = (debug['injected_sections'] is List)
+        ? (debug['injected_sections'] as List).map((e) => e.toString()).toList()
+        : const <String>[];
+    final recipeDirective = debug['recipe_directive']?.toString() ?? '';
+    final prompt = debug['prompt']?.toString() ?? '';
+    final screenDump = debug['screen_dump']?.toString() ?? '';
+    final rawResponse = debug['raw_response']?.toString() ?? '';
+    final offeredSkills = (debug['offered_skills'] is List)
+        ? (debug['offered_skills'] as List).map((e) => e.toString()).toList()
+        : const <String>[];
+    final rejectionReason = debug['rejection_reason']?.toString() ?? '';
+    final extractedParams = debug['extracted_parameters'];
+    final rawRouter = debug['raw_router_response'];
+    final tokens = debug['tokens'];
+    final llmDurationMs = debug['llm_duration_ms'];
+
+    return Material(
+      type: MaterialType.transparency,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        title: Row(
+          children: [
+            Icon(
+              Icons.bug_report_outlined,
+              size: 14,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+            if (llmDurationMs is num) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.deepOrange.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'LLM ${_formatDurationMs(llmDurationMs)}',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.deepOrange,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (tokens is num && tokens > 0)
+              Text(
+                '${tokens.toInt()} tok',
+                style: TextStyle(
+                  fontSize: 10,
+                  color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                ),
+              ),
+          ],
+        ),
+        children: [
+          if (sections.isNotEmpty) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                children: sections
+                    .map((s) => _metaPill(context, s, Colors.indigo))
+                    .toList(),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (offeredSkills.isNotEmpty)
+            _buildDebugBlock(
+              context,
+              'SKILLS OFFERED TO ROUTER',
+              offeredSkills.join(', '),
+            ),
+          if (rejectionReason.isNotEmpty)
+            _buildDebugBlock(context, 'ROUTER NOTE', rejectionReason),
+          if (extractedParams is Map && extractedParams.isNotEmpty)
+            _buildDebugBlock(
+              context,
+              'EXTRACTED SKILL PARAMETERS',
+              const JsonEncoder.withIndent('  ').convert(extractedParams),
+            ),
+          if (rawRouter != null)
+            _buildDebugBlock(
+              context,
+              'RAW ROUTER OUTPUT',
+              const JsonEncoder.withIndent('  ').convert(rawRouter),
+            ),
+          if (recipeDirective.isNotEmpty)
+            _buildDebugBlock(context, 'SKILL RECIPE INJECTED', recipeDirective),
+          if (prompt.isNotEmpty)
+            _buildDebugBlock(context, 'PROMPT SENT TO LLM', prompt),
+          if (screenDump.isNotEmpty)
+            _buildDebugBlock(context, 'SCREEN DUMP', screenDump),
+          if (rawResponse.isNotEmpty)
+            _buildDebugBlock(context, 'RAW LLM RESPONSE', rawResponse),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.copy_rounded, size: 13),
+              label: const Text('Copy Debug JSON', style: TextStyle(fontSize: 11)),
+              onPressed: () {
+                final formatted = const JsonEncoder.withIndent('  ').convert(debug);
+                Clipboard.setData(ClipboardData(text: formatted));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Step diagnostics copied to clipboard!')),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+      ),
+    );
+  }
+
+  static String _formatDurationMs(num ms) {
+    final rounded = ms.round();
+    if (rounded < 1000) return '${rounded}ms';
+    if (rounded < 60000) return '${(rounded / 1000).toStringAsFixed(2)}s';
+    final minutes = rounded ~/ 60000;
+    final remSeconds = ((rounded % 60000) / 1000).toStringAsFixed(1);
+    return '${minutes}m ${remSeconds}s';
+  }
+
+  Widget _buildDebugBlock(BuildContext context, String label, String content) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
+              color: Theme.of(context).colorScheme.onSurface.withOpacity(0.65),
+            ),
+          ),
+          const SizedBox(height: 3),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 180),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.1),
+              ),
+            ),
+            child: SingleChildScrollView(
+              child: Text(
+                content,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 10.5,
+                  color: Theme.of(context).colorScheme.onSurface.withOpacity(0.9),
+                ),
               ),
             ),
           ),

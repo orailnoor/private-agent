@@ -126,6 +126,9 @@ class AgentRuntimeService {
             onProgress: (msg) {
               developer.log('Routine progress: $msg', name: 'PrivateAgent');
             },
+            onRoutineProgress: (update) {
+              RoutineSchedulerService().emitRoutineProgress(routine, update);
+            },
             onConfirmationRequired: (prompt) async {
               if (telegramService.isEnabled) {
                 return await telegramService.requestConfirmation(prompt);
@@ -143,6 +146,8 @@ class AgentRuntimeService {
         onCancelExecution: () {
           activeRoutineExecutor?.cancel();
         },
+        onGetLastRoutineOutcome: () =>
+            activeRoutineExecutor?.lastRoutineOutcomeStatus,
       );
     } catch (e) {
       developer.log('RoutineSchedulerService init error: $e', name: 'PrivateAgent');

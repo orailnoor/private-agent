@@ -45,8 +45,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   late TextEditingController _baseUrlController;
   late TextEditingController _modelController;
   late TextEditingController _telegramTokenController;
+  late TextEditingController _telegramChatIdController;
   bool _obscureKey = true;
   bool _telegramEnabled = false;
+  bool _telegramChatIdEdited = false;
+  bool _isSendingTelegramTest = false;
   bool _autoProceedOnPersonaTimeout = false;
   bool _attachScreenshotOnTask = false;
   double _maxSteps = 15;
@@ -55,6 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   double _temperature = 1.0;
   bool _useScreenCompression = true;
   bool _useSystemPrompt = true;
+  bool _enableVerbosePromptTrace = false;
   bool _floatingIconEnabled = false;
   bool _isOverlayPermissionGranted = false;
   bool _backgroundServiceEnabled = true;
@@ -87,6 +91,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     _telegramTokenController = TextEditingController(
       text: widget.telegramService.botToken,
     );
+    _telegramChatIdController = TextEditingController(
+      text: widget.telegramService.lastActiveChatId ?? '',
+    );
     _telegramEnabled = widget.telegramService.isEnabled;
     _autoProceedOnPersonaTimeout =
         widget.telegramService.autoProceedOnPersonaTimeout;
@@ -100,6 +107,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
     _useScreenCompression = widget.aiService.useScreenCompression;
     _useSystemPrompt = widget.aiService.useSystemPrompt;
+    _enableVerbosePromptTrace = widget.aiService.enableVerbosePromptTrace;
 
     // Auto-save listeners
     _apiKeyController.addListener(_autoSave);
@@ -110,6 +118,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     _checkPermissions();
     _loadBackgroundSettings();
+    _syncTelegramChatIdFromPrefs();
     _loadAppVersionInfo();
     if (FeatureFlags.floatingOverlayEnabled) {
       _checkOverlayStatus();
@@ -183,6 +192,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _baseUrlController.dispose();
     _modelController.dispose();
     _telegramTokenController.dispose();
+    _telegramChatIdController.dispose();
     _maxTokensController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -213,10 +223,32 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (state == AppLifecycleState.resumed) {
       _checkPermissions();
       _checkBatteryOptimizationStatus();
+      _syncTelegramChatIdFromPrefs();
       if (FeatureFlags.floatingOverlayEnabled) {
         _checkOverlayStatus();
       }
     }
+  }
+
+  Future<void> _syncTelegramChatIdFromPrefs() async {
+    if (_telegramChatIdEdited || _telegramChatIdController.text.isNotEmpty) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      try {
+        await prefs.reload();
+      } catch (_) {}
+      final savedChatId =
+          (prefs.getString('telegram_last_chat_id') ?? '').trim();
+      if (!mounted ||
+          _telegramChatIdEdited ||
+          _telegramChatIdController.text.isNotEmpty ||
+          savedChatId.isEmpty) {
+        return;
+      }
+      _telegramChatIdController.text = savedChatId;
+    } catch (_) {}
   }
 
   Future<void> _checkPermissions() async {
@@ -273,9 +305,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       model: _modelController.text.trim(),
     );
 
+    final chatIdText = _telegramChatIdController.text.trim();
     widget.telegramService.saveSettings(
       botToken: _telegramTokenController.text.trim(),
       isEnabled: _telegramEnabled,
+      chatId: chatIdText.isEmpty ? null : chatIdText,
+      clearChatId: _telegramChatIdEdited && chatIdText.isEmpty,
       autoProceedOnPersonaTimeout: _autoProceedOnPersonaTimeout,
       attachScreenshotOnTaskComplete: _attachScreenshotOnTask,
     );
@@ -287,6 +322,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       maxTokens: int.tryParse(_maxTokensController.text) ?? 1024,
       useScreenCompression: _useScreenCompression,
       useSystemPrompt: _useSystemPrompt,
+      enableVerbosePromptTrace: _enableVerbosePromptTrace,
     );
 
     SharedPreferences.getInstance().then((prefs) {
@@ -850,6 +886,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                 },
                 contentPadding: EdgeInsets.zero,
               ),
+              SwitchListTile(
+                title: const Text('Debug Prompt & Skill Trace'),
+                subtitle: const Text(
+                  'Record full prompts, skill directives, screen dumps, and raw AI outputs in Task History',
+                ),
+                value: _enableVerbosePromptTrace,
+                onChanged: (bool value) {
+                  setState(() {
+                    _enableVerbosePromptTrace = value;
+                  });
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
               if (FeatureFlags.floatingOverlayEnabled)
                 SwitchListTile(
                   title: const Text('Enable Floating Agent Icon'),
@@ -915,6 +965,57 @@ class _SettingsScreenState extends State<SettingsScreen>
                   labelText: 'Telegram Bot Token',
                   hintText: '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11',
                   prefixIcon: const Icon(Icons.send_rounded, size: 18),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _telegramChatIdController,
+                keyboardType: TextInputType.number,
+                onChanged: (_) {
+                  _telegramChatIdEdited = true;
+                  _autoSave();
+                },
+                decoration: _buildInputDecoration(
+                  labelText: 'Telegram Chat ID (Auto-linked or Manual)',
+                  hintText: 'Auto-filled when you message your bot',
+                  prefixIcon: const Icon(Icons.tag_rounded, size: 18),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _isSendingTelegramTest
+                      ? null
+                      : () async {
+                          setState(() => _isSendingTelegramTest = true);
+                          final chatIdText =
+                              _telegramChatIdController.text.trim();
+                          final res =
+                              await TelegramService.sendRoutineTestMessage(
+                            botTokenOverride:
+                                _telegramTokenController.text.trim(),
+                            chatIdOverride:
+                                chatIdText.isEmpty ? null : chatIdText,
+                          );
+                          if (!mounted) return;
+                          setState(() => _isSendingTelegramTest = false);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(res.statusMessage),
+                              backgroundColor:
+                                  res.ok ? Colors.green.shade700 : null,
+                            ),
+                          );
+                        },
+                  icon: _isSendingTelegramTest
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.notifications_active_outlined, size: 16),
+                  label: const Text('Send Test Routine Notification'),
                 ),
               ),
               SwitchListTile(
