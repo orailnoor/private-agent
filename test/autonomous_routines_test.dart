@@ -49,6 +49,30 @@ void main() {
       expect(roundtrip.isEnabled, isTrue);
     });
 
+    test('RoutineGuardrails supports up to 100 steps and 60 minutes (3600s) and clamps bounds', () {
+      final high = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 100,
+        'max_duration_seconds': 3600,
+        'pause_on_consecutive_failures': 3,
+      });
+      expect(high.maxStepsPerRun, 100);
+      expect(high.maxDurationSeconds, 3600);
+
+      final clampedOverflow = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 500,
+        'max_duration_seconds': 9999,
+      });
+      expect(clampedOverflow.maxStepsPerRun, 100);
+      expect(clampedOverflow.maxDurationSeconds, 3600);
+
+      final clampedUnderflow = RoutineGuardrails.fromJson({
+        'max_steps_per_run': 0,
+        'max_duration_seconds': 10,
+      });
+      expect(clampedUnderflow.maxStepsPerRun, 1);
+      expect(clampedUnderflow.maxDurationSeconds, 60);
+    });
+
     test('RoutineSchedule.isWithinActiveWindow correctly evaluates time boundaries', () {
       const schedule = RoutineSchedule(
         activeHourStart: 9,

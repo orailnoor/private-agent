@@ -387,8 +387,8 @@ class MacroForegroundService : Service() {
                 )
                 screenBrightWakeLock?.setReferenceCounted(false)
             }
-            // Refresh bright wake lock up to 10 minutes per task/step
-            screenBrightWakeLock?.acquire(600_000L)
+            // Refresh bright wake lock up to 60 minutes (matching max routine timeout guardrail)
+            screenBrightWakeLock?.acquire(3_600_000L)
             Log.d(TAG, "Acquired/refreshed SCREEN_BRIGHT_WAKE_LOCK for routine execution")
         } catch (e: Exception) {
             Log.e(TAG, "Error acquiring screen bright lock: ${e.message}")

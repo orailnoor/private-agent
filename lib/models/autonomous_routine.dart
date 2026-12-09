@@ -135,6 +135,13 @@ class RoutineSchedule {
 }
 
 class RoutineGuardrails {
+  static const int minStepsPerRun = 1;
+  static const int maxStepsPerRunLimit = 100;
+  static const int minDurationMinutes = 1;
+  static const int maxDurationMinutesLimit = 60;
+  static const int minDurationSeconds = minDurationMinutes * 60;
+  static const int maxDurationSecondsLimit = maxDurationMinutesLimit * 60;
+
   final int maxStepsPerRun;
   final int maxDurationSeconds;
   final int pauseOnConsecutiveFailures;
@@ -153,9 +160,12 @@ class RoutineGuardrails {
 
   factory RoutineGuardrails.fromJson(Map<String, dynamic> json) =>
       RoutineGuardrails(
-        maxStepsPerRun: JsonHelpers.asInt(json['max_steps_per_run'], fallback: 10),
-        maxDurationSeconds:
-            JsonHelpers.asInt(json['max_duration_seconds'], fallback: 180),
+        maxStepsPerRun: JsonHelpers.asInt(json['max_steps_per_run'], fallback: 10)
+            .clamp(minStepsPerRun, maxStepsPerRunLimit),
+        maxDurationSeconds: JsonHelpers.asInt(
+          json['max_duration_seconds'],
+          fallback: 180,
+        ).clamp(minDurationSeconds, maxDurationSecondsLimit),
         pauseOnConsecutiveFailures: JsonHelpers.asInt(
           json['pause_on_consecutive_failures'],
           fallback: 3,

@@ -48,7 +48,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   RoutineActiveUserPolicy _activeUserPolicy = RoutineActiveUserPolicy.postpone5m;
   List<RoutineTrigger> _triggers = [];
   int _maxSteps = 10;
-  int _timeoutSeconds = 180;
+  int _timeoutMinutes = 3;
   int _pauseOnFailures = 3;
 
   List<AgentPersona> _allPersonas = [];
@@ -194,8 +194,14 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       _executionMode = r.executionMode;
       _activeUserPolicy = r.activeUserPolicy;
       _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
-      _maxSteps = r.guardrails.maxStepsPerRun;
-      _timeoutSeconds = r.guardrails.maxDurationSeconds;
+      _maxSteps = r.guardrails.maxStepsPerRun.clamp(
+        RoutineGuardrails.minStepsPerRun,
+        RoutineGuardrails.maxStepsPerRunLimit,
+      );
+      _timeoutMinutes = (r.guardrails.maxDurationSeconds / 60).ceil().clamp(
+            RoutineGuardrails.minDurationMinutes,
+            RoutineGuardrails.maxDurationMinutesLimit,
+          );
       _pauseOnFailures = r.guardrails.pauseOnConsecutiveFailures;
     } else {
       _triggers = [
@@ -280,8 +286,14 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
           _executionMode = r.executionMode;
           _activeUserPolicy = r.activeUserPolicy;
           _triggers = r.effectiveTriggers.map((t) => t.copyWith()).toList();
-          _maxSteps = r.guardrails.maxStepsPerRun;
-          _timeoutSeconds = r.guardrails.maxDurationSeconds;
+          _maxSteps = r.guardrails.maxStepsPerRun.clamp(
+            RoutineGuardrails.minStepsPerRun,
+            RoutineGuardrails.maxStepsPerRunLimit,
+          );
+          _timeoutMinutes = (r.guardrails.maxDurationSeconds / 60).ceil().clamp(
+                RoutineGuardrails.minDurationMinutes,
+                RoutineGuardrails.maxDurationMinutesLimit,
+              );
           _pauseOnFailures = r.guardrails.pauseOnConsecutiveFailures;
           _jsonError = null;
         });
@@ -311,7 +323,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       activeUserPolicy: _activeUserPolicy,
       guardrails: RoutineGuardrails(
         maxStepsPerRun: _maxSteps,
-        maxDurationSeconds: _timeoutSeconds,
+        maxDurationSeconds: _timeoutMinutes * 60,
         pauseOnConsecutiveFailures: _pauseOnFailures,
       ),
       isEnabled: widget.routineToEdit?.isEnabled ?? true,
@@ -710,7 +722,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
       initiallyExpanded: false,
       expandOnWideTablet: true,
       summary:
-          '${_activeUserPolicy.label} · $_maxSteps steps · ${_timeoutSeconds}s',
+          '${_activeUserPolicy.label} · $_maxSteps steps · ${_timeoutMinutes}m',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -748,34 +760,49 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
               final maxStepsField = CompactStepperField(
                 label: 'Max Steps / Run',
                 value: _maxSteps,
-                min: 5,
-                max: 25,
+                min: RoutineGuardrails.minStepsPerRun,
+                max: RoutineGuardrails.maxStepsPerRunLimit,
                 step: 1,
+                longStep: 5,
                 onChanged: (v) => setState(() => _maxSteps = v),
               );
               final timeoutField = CompactStepperField(
                 label: 'Run Timeout',
-                value: _timeoutSeconds,
-                min: 60,
-                max: 300,
-                step: 15,
-                suffix: 's',
-                onChanged: (v) => setState(() => _timeoutSeconds = v),
+                value: _timeoutMinutes,
+                min: RoutineGuardrails.minDurationMinutes,
+                max: RoutineGuardrails.maxDurationMinutesLimit,
+                step: 1,
+                longStep: 5,
+                suffix: 'm',
+                onChanged: (v) => setState(() => _timeoutMinutes = v),
               );
-              if (constraints.maxWidth >= 280) {
-                return Row(
-                  children: [
-                    Expanded(child: maxStepsField),
-                    const SizedBox(width: 8),
-                    Expanded(child: timeoutField),
-                  ],
-                );
-              }
+              final rowOrCol = constraints.maxWidth >= 280
+                  ? Row(
+                      children: [
+                        Expanded(child: maxStepsField),
+                        const SizedBox(width: 8),
+                        Expanded(child: timeoutField),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        maxStepsField,
+                        const SizedBox(height: 8),
+                        timeoutField,
+                      ],
+                    );
               return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  maxStepsField,
-                  const SizedBox(height: 8),
-                  timeoutField,
+                  rowOrCol,
+                  const SizedBox(height: 6),
+                  Text(
+                    'Limits: 1–100 steps · 1–60 min. Tap a number to type, or hold +/- to jump by 5.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: palette.textSecondary,
+                    ),
+                  ),
                 ],
               );
             },

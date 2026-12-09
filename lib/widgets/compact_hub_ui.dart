@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Contrast-verified light & dark color tokens for the Personas, Skills & Routines Hub
 /// and its visual editors.
@@ -678,6 +679,7 @@ class CompactStepperField extends StatelessWidget {
   final int min;
   final int max;
   final int step;
+  final int? longStep;
   final String suffix;
   final ValueChanged<int> onChanged;
 
@@ -689,6 +691,7 @@ class CompactStepperField extends StatelessWidget {
     required this.max,
     required this.onChanged,
     this.step = 1,
+    this.longStep,
     this.suffix = '',
   });
 
@@ -696,6 +699,7 @@ class CompactStepperField extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HubPalette.of(context);
     final clamped = value.clamp(min, max);
+    final jump = longStep ?? (step * 5);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
@@ -725,15 +729,27 @@ class CompactStepperField extends StatelessWidget {
                 icon: Icons.remove_rounded,
                 enabled: clamped > min,
                 onTap: () => onChanged((clamped - step).clamp(min, max)),
+                onLongPress: () => onChanged((clamped - jump).clamp(min, max)),
               ),
               Expanded(
-                child: Text(
-                  '$clamped$suffix',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: palette.textPrimary,
+                child: InkWell(
+                  onTap: () => _showDirectInputDialog(context, clamped),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Text(
+                      '$clamped$suffix',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                        decoration: TextDecoration.underline,
+                        decorationStyle: TextDecorationStyle.dotted,
+                        decorationColor:
+                            palette.textSecondary.withValues(alpha: 0.55),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -742,6 +758,7 @@ class CompactStepperField extends StatelessWidget {
                 icon: Icons.add_rounded,
                 enabled: clamped < max,
                 onTap: () => onChanged((clamped + step).clamp(min, max)),
+                onLongPress: () => onChanged((clamped + jump).clamp(min, max)),
               ),
             ],
           ),
@@ -750,14 +767,66 @@ class CompactStepperField extends StatelessWidget {
     );
   }
 
+  Future<void> _showDirectInputDialog(
+    BuildContext context,
+    int currentValue,
+  ) async {
+    final controller = TextEditingController(text: currentValue.toString());
+    final typed = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Set $label'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(
+            labelText: 'Value ($min–$max$suffix)',
+            suffixText: suffix.trim().isEmpty ? null : suffix.trim(),
+          ),
+          onSubmitted: (raw) {
+            final parsed = int.tryParse(raw.trim());
+            Navigator.pop(
+              ctx,
+              parsed != null ? parsed.clamp(min, max) : null,
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(controller.text.trim());
+              Navigator.pop(
+                ctx,
+                parsed != null ? parsed.clamp(min, max) : null,
+              );
+            },
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (typed != null) {
+      onChanged(typed.clamp(min, max));
+    }
+  }
+
   Widget _stepBtn({
     required HubPalette palette,
     required IconData icon,
     required bool enabled,
     required VoidCallback onTap,
+    VoidCallback? onLongPress,
   }) {
     return InkWell(
       onTap: enabled ? onTap : null,
+      onLongPress: enabled ? onLongPress : null,
       borderRadius: BorderRadius.circular(6),
       child: Container(
         width: 26,

@@ -1220,5 +1220,114 @@ void main() {
       );
       expect(find.text('MATCHED'), findsOneWidget);
     });
+
+    testWidgets('RoutineEditorScreen edits guardrails up to 100 steps and 60 minutes', (
+      WidgetTester tester,
+    ) async {
+      const existing = AutonomousRoutine(
+        id: 'ui_guardrail_ext',
+        name: 'Long Model Routine',
+        description: 'Handles slow responses cleanly',
+        personaId: 'general_assistant',
+        goalPrompt: 'Process inbox thoroughly',
+        successCriteria: 'All messages handled',
+        guardrails: RoutineGuardrails(
+          maxStepsPerRun: 80,
+          maxDurationSeconds: 2700,
+          pauseOnConsecutiveFailures: 3,
+        ),
+      );
+      RoutineService().configureForTest(
+        initialRoutines: const [existing],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () {
+                    Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            const RoutineEditorScreen(routineToEdit: existing),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Editor'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Editor'));
+      await tester.pumpAndSettle();
+
+      final formScrollable = find
+          .descendant(
+            of: find.byType(Form),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      await tester.scrollUntilVisible(
+        find.text('Policy & Guardrails'),
+        150.0,
+        scrollable: formScrollable,
+      );
+      if (find.text('Run Timeout').evaluate().isEmpty) {
+        await tester.tap(find.text('Policy & Guardrails'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.scrollUntilVisible(
+        find.text('45m'),
+        120.0,
+        scrollable: formScrollable,
+      );
+      expect(find.text('80'), findsOneWidget);
+      expect(find.text('45m'), findsOneWidget);
+
+      // Set timeout to 60 minutes via direct input dialog
+      await tester.tap(find.text('45m'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        '60',
+      );
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('60m'), findsOneWidget);
+
+      // Set max steps to 100 via direct input dialog
+      await tester.tap(find.text('80'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        '100',
+      );
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('100'), findsOneWidget);
+
+      // Save and verify persisted guardrails (100 steps, 3600 seconds)
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      final saved = RoutineService().getRoutineById('ui_guardrail_ext')!;
+      expect(saved.guardrails.maxStepsPerRun, 100);
+      expect(saved.guardrails.maxDurationSeconds, 3600);
+    });
   });
 }
