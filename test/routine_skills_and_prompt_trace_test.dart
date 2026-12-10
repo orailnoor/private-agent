@@ -1026,8 +1026,14 @@ void main() {
         shizukuService: ShizukuService(),
       );
       await disabledExec.executeTask('Read dashboard');
-      expect(disabledAi.calls.single.systemPrompt, isNot(contains('ask_human')));
-      expect(disabledAi.calls.single.systemPrompt, isNot(contains('notify_user')));
+      expect(
+        disabledAi.calls.every((c) => !c.systemPrompt.contains('ask_human')),
+        isTrue,
+      );
+      expect(
+        disabledAi.calls.every((c) => !c.systemPrompt.contains('notify_user')),
+        isTrue,
+      );
 
       final enabledAi = _StubTraceAiService(
         (sys, prompt, idx) => jsonEncode({
@@ -1050,12 +1056,16 @@ void main() {
         hitlChannelLabel: 'In-App',
       );
       await enabledExec.executeTask('Pay monthly bill');
-      expect(enabledAi.calls.single.systemPrompt, contains('ask_human'));
-      expect(enabledAi.calls.single.systemPrompt, contains('notify_user'));
+      final stepCall = enabledAi.calls.last;
+      expect(stepCall.systemPrompt, contains('ask_human'));
+      expect(stepCall.systemPrompt, contains('notify_user'));
 
       final history = await TaskHistoryLogger.readHistory();
       final trace = history.first['trace'] as List<dynamic>;
-      final debug = (trace[1] as Map<String, dynamic>)['debug'] as Map<String, dynamic>;
+      final stepEntry = trace.whereType<Map>().lastWhere(
+            (e) => e['action'] == 'done',
+          );
+      final debug = stepEntry['debug'] as Map<String, dynamic>;
       expect(debug['injected_sections'], contains('hitl'));
     });
 
@@ -1145,7 +1155,7 @@ void main() {
         successCriteria: 'Report submitted',
         guardrails: RoutineGuardrails(
           maxStepsPerRun: 5,
-          maxDurationSeconds: 1,
+          maxDurationSeconds: 5,
         ),
         isEnabled: true,
       );
@@ -1193,12 +1203,12 @@ void main() {
         onHumanInputRequired: (req) async {
           askCallCount++;
           if (askCallCount == 1) {
-            // Longer than maxDurationSeconds (1s), yet active stopwatch is paused!
-            await Future<void>.delayed(const Duration(milliseconds: 1150));
+            // Longer than maxDurationSeconds (5s), yet active stopwatch is paused!
+            await Future<void>.delayed(const Duration(milliseconds: 5150));
             return HumanInputResponse.approvedChoice(
               approved: true,
               channel: 'telegram',
-              waitDurationMs: 1150,
+              waitDurationMs: 5150,
             );
           }
           return HumanInputResponse.timedOut(

@@ -1427,6 +1427,9 @@ void main() {
       final futureB = TaskQueueService().enqueue(
         title: 'Quick Status Task',
         source: QueuedTaskSource.routineScheduled,
+        onCancel: () {
+          if (!taskBGate.isCompleted) taskBGate.complete();
+        },
         execute: () async {
           if (!taskBStarted.isCompleted) taskBStarted.complete();
           await taskBGate.future;

@@ -164,6 +164,7 @@ class TaskQueueService {
   );
 
   bool _isProcessing = false;
+  int _processLoopGen = 0;
   _QueuedTaskEntry? _activeTask;
   bool _activeCancelled = false;
   Completer<void>? _activeStartupCancelCompleter;
@@ -290,11 +291,16 @@ class TaskQueueService {
     }
 
     if (!_isProcessing) {
-      _isProcessing = true;
-      unawaited(_processQueue());
+      _startProcessingLoop();
     }
 
     return entry.completer.future;
+  }
+
+  void _startProcessingLoop() {
+    final gen = ++_processLoopGen;
+    _isProcessing = true;
+    unawaited(_processQueue(gen));
   }
 
   /// Transitions the currently active task into [waitingTasks] and releases the
@@ -340,6 +346,9 @@ class TaskQueueService {
     _activeCancelled = false;
     _activeStartupCancelCompleter = null;
     _activeSlotCompleter = null;
+    if (_resumeQueue.isEmpty && _queue.isEmpty) {
+      _isProcessing = false;
+    }
 
     _emitSnapshot();
 
@@ -383,8 +392,7 @@ class TaskQueueService {
     _emitSnapshot();
 
     if (!_isProcessing) {
-      _isProcessing = true;
-      unawaited(_processQueue());
+      _startProcessingLoop();
     }
 
     return waiter.grantCompleter.future;
@@ -432,9 +440,10 @@ class TaskQueueService {
     return response;
   }
 
-  Future<void> _processQueue() async {
+  Future<void> _processQueue(int gen) async {
     try {
-      while (_resumeQueue.isNotEmpty || _queue.isNotEmpty) {
+      while (gen == _processLoopGen &&
+          (_resumeQueue.isNotEmpty || _queue.isNotEmpty)) {
         if (_resumeQueue.isNotEmpty) {
           final waiter = _resumeQueue.removeAt(0);
           final slotDone = Completer<void>();
@@ -447,6 +456,7 @@ class TaskQueueService {
             waiter.grantCompleter.complete(true);
           }
           await slotDone.future;
+          if (gen != _processLoopGen) return;
           continue;
         }
 
@@ -477,17 +487,19 @@ class TaskQueueService {
               _activeStartupCancelCompleter!.future,
             ]);
           }
+          if (gen != _processLoopGen) return;
 
           if (_activeCancelled) {
+            _finishSlotForTask(startedEntry.info.id);
             if (!startedEntry.completer.isCompleted) {
               startedEntry.completer.complete('Task cancelled by user.');
             }
-            _finishSlotForTask(startedEntry.info.id);
             continue;
           }
 
           _launchEntryExecution(startedEntry);
           await slotDone.future;
+          if (gen != _processLoopGen) return;
         } catch (e, st) {
           developer.log(
             'TaskQueueService task "${startedEntry.info.title}" error: $e',
@@ -495,15 +507,17 @@ class TaskQueueService {
             error: e,
             stackTrace: st,
           );
+          _finishSlotForTask(startedEntry.info.id);
           if (!startedEntry.completer.isCompleted) {
             startedEntry.completer.complete('Task error: $e');
           }
-          _finishSlotForTask(startedEntry.info.id);
         }
       }
     } finally {
-      _isProcessing = false;
-      _emitSnapshot();
+      if (gen == _processLoopGen) {
+        _isProcessing = false;
+        _emitSnapshot();
+      }
     }
   }
 
@@ -511,11 +525,9 @@ class TaskQueueService {
     unawaited(
       runZoned<Future<void>>(
         () async {
+          late String outcome;
           try {
-            final result = await startedEntry.execute();
-            if (!startedEntry.completer.isCompleted) {
-              startedEntry.completer.complete(result);
-            }
+            outcome = await startedEntry.execute();
           } catch (e, st) {
             developer.log(
               'TaskQueueService task "${startedEntry.info.title}" error: $e',
@@ -523,11 +535,11 @@ class TaskQueueService {
               error: e,
               stackTrace: st,
             );
-            if (!startedEntry.completer.isCompleted) {
-              startedEntry.completer.complete('Task error: $e');
-            }
-          } finally {
-            _finishSlotForTask(startedEntry.info.id);
+            outcome = 'Task error: $e';
+          }
+          _finishSlotForTask(startedEntry.info.id);
+          if (!startedEntry.completer.isCompleted) {
+            startedEntry.completer.complete(outcome);
           }
         },
         zoneValues: {_activeTaskZoneKey: startedEntry.info.id},
@@ -557,11 +569,17 @@ class TaskQueueService {
       _activeCancelled = false;
       _activeStartupCancelCompleter = null;
       _activeSlotCompleter = null;
+      if (_resumeQueue.isEmpty && _queue.isEmpty) {
+        _isProcessing = false;
+      }
       _emitSnapshot();
       if (slotCompleter != null && !slotCompleter.isCompleted) {
         slotCompleter.complete();
       }
     } else if (removedWaiting != null) {
+      if (_activeTask == null && _resumeQueue.isEmpty && _queue.isEmpty) {
+        _isProcessing = false;
+      }
       _emitSnapshot();
     }
   }

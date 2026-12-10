@@ -46,11 +46,12 @@ class _RecordedTelegramCall {
 
 class _FakeTelegramHttpClient extends http.BaseClient {
   final List<_RecordedTelegramCall> calls;
+  final int Function()? nextMessageId;
   int _nextMessageId = 500;
   int failSendMessageCount = 0;
   int failStatusCode = 500;
 
-  _FakeTelegramHttpClient(this.calls);
+  _FakeTelegramHttpClient(this.calls, {this.nextMessageId});
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -88,7 +89,7 @@ class _FakeTelegramHttpClient extends http.BaseClient {
       );
     }
 
-    _nextMessageId++;
+    final msgId = nextMessageId != null ? nextMessageId!() : ++_nextMessageId;
     if (endpoint == 'sendMessage' && failSendMessageCount > 0) {
       failSendMessageCount--;
       return http.StreamedResponse(
@@ -101,7 +102,7 @@ class _FakeTelegramHttpClient extends http.BaseClient {
     }
     final payload = jsonEncode({
       'ok': true,
-      'result': {'message_id': _nextMessageId},
+      'result': {'message_id': msgId},
     });
     return http.StreamedResponse(
       Stream<List<int>>.value(utf8.encode(payload)),
@@ -1380,10 +1381,14 @@ void main() {
           isFalse,
         );
 
+        int sharedMsgSeq = 500;
         final telegram = TelegramService(
           ActionHandler(),
           _FakeEcosystemAiService(),
-          clientFactory: () => _FakeTelegramHttpClient(calls),
+          clientFactory: () => _FakeTelegramHttpClient(
+            calls,
+            nextMessageId: () => ++sharedMsgSeq,
+          ),
         )..configureForTest(
             botToken: 'HITL_TOKEN',
             lastActiveChatId: 'hitl_chat',
