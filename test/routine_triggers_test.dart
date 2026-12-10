@@ -1409,5 +1409,132 @@ void main() {
         expect(saved.telegramNotifyLevel, RoutineTelegramNotifyLevel.detailed);
       },
     );
+
+    test('handleTriggerEvent and drainPendingRoutines execute multi-matched routines in global sequence order', () async {
+      final ranOrder = <String>[];
+      const notifTrigger = RoutineTrigger(
+        id: 't_wa',
+        type: BuiltinTriggerTypes.newNotification,
+        cooldownSeconds: 0,
+        queuePolicy: TriggerQueuePolicy.allowStack,
+        config: {'package_names': ['com.whatsapp']},
+      );
+
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_first',
+            name: 'First Priority',
+            description: 'Runs first',
+            personaId: 'general_assistant',
+            goalPrompt: 'Goal 1',
+            successCriteria: 'Done',
+            triggers: [notifTrigger],
+          ),
+          AutonomousRoutine(
+            id: 'r_second',
+            name: 'Second Priority',
+            description: 'Runs second',
+            personaId: 'general_assistant',
+            goalPrompt: 'Goal 2',
+            successCriteria: 'Done',
+            triggers: [notifTrigger],
+          ),
+          AutonomousRoutine(
+            id: 'r_third',
+            name: 'Third Priority',
+            description: 'Runs third',
+            personaId: 'general_assistant',
+            goalPrompt: 'Goal 3',
+            successCriteria: 'Done',
+            triggers: [notifTrigger],
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      await RoutineSchedulerService().init(
+        onExecuteRoutineWithTrigger: (
+          routine, {
+          wasLockedInitially = false,
+          triggerType,
+          triggerPayload,
+        }) async {
+          ranOrder.add(routine.id);
+          return 'OK';
+        },
+      );
+
+      // Default order: r_first -> r_second -> r_third
+      final matched1 = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'evt_seq_1',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'Hello'},
+        ),
+      );
+      expect(matched1, ['r_first', 'r_second', 'r_third']);
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(ranOrder, ['r_first', 'r_second', 'r_third']);
+
+      // Reorder to r_third -> r_first -> r_second and verify trigger dispatch + native drain order
+      ranOrder.clear();
+      await RoutineService().reorderRoutines(['r_third', 'r_first', 'r_second']);
+
+      final matched2 = await RoutineSchedulerService().handleTriggerEvent(
+        TriggerEvent(
+          eventId: 'evt_seq_2',
+          triggerType: BuiltinTriggerTypes.newNotification,
+          payload: {'package': 'com.whatsapp', 'text': 'Hello again'},
+        ),
+      );
+      expect(matched2, ['r_third', 'r_first', 'r_second']);
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(ranOrder, ['r_third', 'r_first', 'r_second']);
+
+      // Out-of-order native buffered alarms also drain in global sequence order
+      ranOrder.clear();
+      pendingRoutineTriggersResponse.addAll([
+        {'routine_id': 'r_second', 'trigger_type': 'time_daily'},
+        {'routine_id': 'r_third', 'trigger_type': 'time_daily'},
+        {'routine_id': 'r_first', 'trigger_type': 'time_daily'},
+      ]);
+      await RoutineSchedulerService().drainPendingRoutines();
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(ranOrder, ['r_third', 'r_first', 'r_second']);
+    });
+
+    test('TransferBundle exports routines in global sequence order and respects placement rules on import', () async {
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_b',
+            name: 'Beta',
+            description: 'B',
+            personaId: 'general_assistant',
+            goalPrompt: 'B',
+            successCriteria: 'Done',
+          ),
+          AutonomousRoutine(
+            id: 'r_a',
+            name: 'Alpha',
+            description: 'A',
+            personaId: 'general_assistant',
+            goalPrompt: 'A',
+            successCriteria: 'Done',
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      final transfer = TransferBundleService();
+      final selection = transfer.resolveExportDependencies(
+        selectedRoutineIds: const {'r_a', 'r_b'},
+      );
+      final bundle = transfer.buildBundle(selection);
+      expect(bundle.routines.map((r) => r.id).toList(), ['r_b', 'r_a']);
+    });
   });
 }

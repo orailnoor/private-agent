@@ -17,6 +17,7 @@ import 'package:private_agent/services/custom_skill_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/routine_service.dart';
+import 'package:private_agent/services/task_queue_service.dart';
 import 'package:private_agent/widgets/compact_hub_ui.dart';
 
 class _StubAiService extends AiService {
@@ -513,6 +514,126 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Edit Routine'), findsOneWidget);
+    });
+  });
+
+  group('Routines global sequence UI & Reorder modal (#30)', () {
+    testWidgets(
+        'renders global #rank badges even when filtered, opens Reorder sheet, drags to reorder, and shows rank chip in editor',
+        (tester) async {
+      setViewport(tester, const Size(400, 820));
+
+      final r1 = sampleRoutines.first;
+      const r2 = AutonomousRoutine(
+        id: 'routine_night_audit',
+        name: 'Nightly Ledger Audit',
+        description: 'Audits unread alerts while paused.',
+        personaId: 'general_assistant',
+        goalPrompt: 'Audit notifications.',
+        successCriteria: 'Done.',
+        isEnabled: false,
+        triggers: [
+          RoutineTrigger(
+            id: 'trig_2',
+            type: BuiltinTriggerTypes.timeDaily,
+            config: {'daily_hour': 22, 'daily_minute': 0},
+          ),
+        ],
+      );
+      RoutineService().configureForTest(
+        initialRoutines: [r1, r2],
+        skipDiskIo: true,
+      );
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => Duration.zero,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _darkAppTheme(),
+          home: SkillsPersonasScreen(
+            initialTabIndex: 2,
+            aiService: _StubAiService(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byKey(Key('routine_rank_badge_${r1.id}')),
+          matching: find.text('#1'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(Key('routine_rank_badge_${r2.id}')),
+          matching: find.text('#2'),
+        ),
+        findsOneWidget,
+      );
+
+      // Filtering to Paused keeps r2's true global rank (#2)
+      await tester.tap(find.text('Paused'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('routine_rank_badge_${r2.id}')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(Key('routine_rank_badge_${r2.id}')),
+          matching: find.text('#2'),
+        ),
+        findsOneWidget,
+      );
+
+      // Open Reorder sheet (shows all routines even while filter is Paused)
+      await tester.tap(find.byKey(const Key('reorder_routines_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reorder Execution Sequence'), findsOneWidget);
+      expect(find.byKey(Key('reorder_item_rank_${r1.id}')), findsOneWidget);
+      expect(find.byKey(Key('reorder_item_rank_${r2.id}')), findsOneWidget);
+
+      // Drag r2 above r1 and save
+      final dragHandle = find.byKey(Key('reorder_drag_${r2.id}'));
+      await tester.timedDrag(
+        dragHandle,
+        const Offset(0, -70),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('save_routine_order_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        [r2.id, r1.id],
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(Key('routine_rank_badge_${r2.id}')),
+          matching: find.text('#1'),
+        ),
+        findsOneWidget,
+      );
+
+      // Opening RoutineEditorScreen displays Seq #1 badge in AppBar
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('editor_with_rank'),
+          theme: _darkAppTheme(),
+          home: RoutineEditorScreen(routineToEdit: r2),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('routine_editor_rank_chip')),
+          matching: find.text('Seq #1'),
+        ),
+        findsOneWidget,
+      );
     });
   });
 }

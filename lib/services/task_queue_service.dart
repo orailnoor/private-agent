@@ -13,11 +13,24 @@ enum QueuedTaskSource {
   externalTrigger,
 }
 
+extension QueuedTaskSourceX on QueuedTaskSource {
+  /// True only for background/autonomous routine triggers (`routineScheduled`,
+  /// `externalTrigger`). Interactive tasks (`homeChat`, `telegram`,
+  /// `routineManual`, `overlay`) are strictly FIFO and act as queue barriers.
+  bool get isAutomatedRoutine =>
+      this == QueuedTaskSource.routineScheduled ||
+      this == QueuedTaskSource.externalTrigger;
+}
+
 class QueuedTaskInfo {
   final String id;
   final String title;
   final QueuedTaskSource source;
   final String? routineId;
+
+  /// 0-based global routine priority index (`0` = `#1`, highest) for
+  /// automated routine triggers; `null` for interactive or unranked tasks.
+  final int? priorityRank;
   final String triggerType;
   final Map<String, dynamic>? triggerPayload;
   final DateTime enqueuedAt;
@@ -34,6 +47,7 @@ class QueuedTaskInfo {
     required this.title,
     required this.source,
     this.routineId,
+    this.priorityRank,
     required this.triggerType,
     this.triggerPayload,
     required this.enqueuedAt,
@@ -49,7 +63,10 @@ class QueuedTaskInfo {
   bool get isWaiting => waitingSince != null || waitingReason != null;
 
   QueuedTaskInfo copyWith({
+    int? priorityRank,
+    bool clearPriorityRank = false,
     DateTime? startedAt,
+    bool clearStartedAt = false,
     String? waitingReason,
     String? checkpointId,
     DateTime? waitingSince,
@@ -63,10 +80,12 @@ class QueuedTaskInfo {
       title: title,
       source: source,
       routineId: routineId,
+      priorityRank:
+          clearPriorityRank ? null : (priorityRank ?? this.priorityRank),
       triggerType: triggerType,
       triggerPayload: triggerPayload,
       enqueuedAt: enqueuedAt,
-      startedAt: startedAt ?? this.startedAt,
+      startedAt: clearStartedAt ? null : (startedAt ?? this.startedAt),
       waitingReason:
           clearWaiting ? null : (waitingReason ?? this.waitingReason),
       checkpointId: clearWaiting ? null : (checkpointId ?? this.checkpointId),
@@ -120,13 +139,28 @@ class _QueuedTaskEntry {
   final Future<String> Function() execute;
   final VoidCallback? onCancel;
   final Completer<String> completer;
+  final int enqueueSeq;
 
   _QueuedTaskEntry({
     required this.info,
     required this.execute,
     this.onCancel,
     required this.completer,
+    required this.enqueueSeq,
   });
+
+  _QueuedTaskEntry withInfo(
+    QueuedTaskInfo newInfo, {
+    VoidCallback? onCancelOverride,
+  }) {
+    return _QueuedTaskEntry(
+      info: newInfo,
+      execute: execute,
+      onCancel: onCancelOverride ?? onCancel,
+      completer: completer,
+      enqueueSeq: enqueueSeq,
+    );
+  }
 }
 
 class _ResumeWaiter {
@@ -153,6 +187,7 @@ class TaskQueueService {
   static const int maxQueueSize = 25;
   static const int defaultMinJitterMs = 500;
   static const int defaultMaxJitterMs = 2500;
+  static const int _unrankedPriority = 1 << 30;
   static const Object _activeTaskZoneKey = #privateAgentTaskQueueActiveId;
 
   final Random _random = Random();
@@ -170,6 +205,7 @@ class TaskQueueService {
   Completer<void>? _activeStartupCancelCompleter;
   Completer<void>? _activeSlotCompleter;
   int _sequence = 0;
+  int _enqueueOrderSeq = 0;
 
   final List<void Function(bool clearQueue)> _stopObservers = [];
   bool _notifyingStopObservers = false;
@@ -221,6 +257,7 @@ class TaskQueueService {
     _isProcessing = false;
     _activeStartupCancelCompleter = null;
     _activeSlotCompleter = null;
+    _enqueueOrderSeq = 0;
     _stopObservers.clear();
     _notifyingStopObservers = false;
     _startupDelayGeneratorForTest = startupDelayGenerator;
@@ -235,15 +272,160 @@ class TaskQueueService {
     return Duration(milliseconds: defaultMinJitterMs + _random.nextInt(span));
   }
 
-  /// Enqueues a task onto the serialized FIFO queue and resolves with its result.
-  /// If called re-entrantly from inside the currently executing task zone,
-  /// runs inline cleanly to avoid self-deadlock.
+  static int _compareAutomatedEntries(_QueuedTaskEntry a, _QueuedTaskEntry b) {
+    final aRank = a.info.priorityRank ?? _unrankedPriority;
+    final bRank = b.info.priorityRank ?? _unrankedPriority;
+    final rankCmp = aRank.compareTo(bRank);
+    if (rankCmp != 0) return rankCmp;
+    return a.enqueueSeq.compareTo(b.enqueueSeq);
+  }
+
+  /// Inserts [entry] into [_queue] while enforcing interactive-task barriers:
+  /// - Interactive tasks (`homeChat`, `telegram`, `routineManual`, `overlay`)
+  ///   always append strictly FIFO at the tail.
+  /// - Automated routines (`routineScheduled`, `externalTrigger`) sort by
+  ///   `(priorityRank, enqueueSeq)` within the automated segment bounded by
+  ///   any surrounding interactive barriers.
+  int _insertQueueEntry(_QueuedTaskEntry entry) {
+    if (!entry.info.source.isAutomatedRoutine) {
+      _queue.add(entry);
+      return _queue.length - 1;
+    }
+
+    int segmentEnd = _queue.length;
+    for (int i = 0; i < _queue.length; i++) {
+      final candidate = _queue[i];
+      if (!candidate.info.source.isAutomatedRoutine &&
+          candidate.enqueueSeq > entry.enqueueSeq) {
+        segmentEnd = i;
+        break;
+      }
+    }
+
+    int segmentStart = 0;
+    for (int i = segmentEnd - 1; i >= 0; i--) {
+      if (!_queue[i].info.source.isAutomatedRoutine) {
+        segmentStart = i + 1;
+        break;
+      }
+    }
+
+    for (int i = segmentStart; i < segmentEnd; i++) {
+      if (_compareAutomatedEntries(entry, _queue[i]) < 0) {
+        _queue.insert(i, entry);
+        return i;
+      }
+    }
+
+    _queue.insert(segmentEnd, entry);
+    return segmentEnd;
+  }
+
+  /// Refreshes queued routine priorities after the user reorders, adds, or
+  /// deletes routines, preserving all interactive task barriers.
+  void reprioritizePendingRoutines(Map<String, int> rankByRoutineId) {
+    if (_queue.isEmpty && _waitingTasks.isEmpty && _resumeQueue.isEmpty) {
+      return;
+    }
+
+    bool changed = false;
+
+    for (int i = 0; i < _queue.length; i++) {
+      final entry = _queue[i];
+      final routineId = entry.info.routineId;
+      if (entry.info.source.isAutomatedRoutine && routineId != null) {
+        final nextRank = rankByRoutineId[routineId];
+        if (entry.info.priorityRank != nextRank) {
+          _queue[i] = entry.withInfo(
+            entry.info.copyWith(
+              priorityRank: nextRank,
+              clearPriorityRank: nextRank == null,
+            ),
+          );
+          changed = true;
+        }
+      }
+    }
+
+    int segStart = 0;
+    while (segStart < _queue.length) {
+      while (segStart < _queue.length &&
+          !_queue[segStart].info.source.isAutomatedRoutine) {
+        segStart++;
+      }
+      int segEnd = segStart;
+      while (segEnd < _queue.length &&
+          _queue[segEnd].info.source.isAutomatedRoutine) {
+        segEnd++;
+      }
+      if (segEnd - segStart > 1) {
+        final slice = _queue.sublist(segStart, segEnd);
+        final beforeIds = slice.map((e) => e.info.id).toList();
+        slice.sort(_compareAutomatedEntries);
+        for (int i = 0; i < slice.length; i++) {
+          if (slice[i].info.id != beforeIds[i]) {
+            changed = true;
+          }
+          _queue[segStart + i] = slice[i];
+        }
+      }
+      segStart = segEnd;
+    }
+
+    for (final id in _waitingTasks.keys.toList()) {
+      final entry = _waitingTasks[id]!;
+      final routineId = entry.info.routineId;
+      if (entry.info.source.isAutomatedRoutine && routineId != null) {
+        final nextRank = rankByRoutineId[routineId];
+        if (entry.info.priorityRank != nextRank) {
+          _waitingTasks[id] = entry.withInfo(
+            entry.info.copyWith(
+              priorityRank: nextRank,
+              clearPriorityRank: nextRank == null,
+            ),
+          );
+          changed = true;
+        }
+      }
+    }
+
+    for (int i = 0; i < _resumeQueue.length; i++) {
+      final waiter = _resumeQueue[i];
+      final routineId = waiter.entry.info.routineId;
+      if (waiter.entry.info.source.isAutomatedRoutine && routineId != null) {
+        final nextRank = rankByRoutineId[routineId];
+        if (waiter.entry.info.priorityRank != nextRank) {
+          _resumeQueue[i] = _ResumeWaiter(
+            entry: waiter.entry.withInfo(
+              waiter.entry.info.copyWith(
+                priorityRank: nextRank,
+                clearPriorityRank: nextRank == null,
+              ),
+            ),
+            grantCompleter: waiter.grantCompleter,
+          );
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      _emitSnapshot();
+    }
+  }
+
+  /// Enqueues a task onto the serialized execution queue and resolves with its result.
+  /// Automated routines (`routineScheduled`, `externalTrigger`) order by
+  /// [priorityRank] within the automated tail behind any earlier interactive
+  /// task barrier. If called re-entrantly from inside the currently executing
+  /// task zone, runs inline cleanly to avoid self-deadlock.
   Future<String> enqueue({
     required String title,
     required QueuedTaskSource source,
     required Future<String> Function() execute,
     VoidCallback? onCancel,
     String? routineId,
+    int? priorityRank,
     String? triggerType,
     Map<String, dynamic>? triggerPayload,
     void Function(int position)? onQueued,
@@ -265,12 +447,15 @@ class TaskQueueService {
 
     final taskId =
         'tq_${DateTime.now().microsecondsSinceEpoch}_${++_sequence}';
+    final effectivePriorityRank =
+        source.isAutomatedRoutine ? priorityRank : null;
     final entry = _QueuedTaskEntry(
       info: QueuedTaskInfo(
         id: taskId,
         title: title,
         source: source,
         routineId: routineId,
+        priorityRank: effectivePriorityRank,
         triggerType: triggerType ?? source.name,
         triggerPayload: triggerPayload,
         enqueuedAt: DateTime.now(),
@@ -278,11 +463,13 @@ class TaskQueueService {
       execute: execute,
       onCancel: onCancel,
       completer: Completer<String>(),
+      enqueueSeq: ++_enqueueOrderSeq,
     );
 
     final alreadyBusy = isBusy;
-    _queue.add(entry);
-    final position = (_activeTask != null ? 1 : 0) + queuedCount;
+    final insertIdx = _insertQueueEntry(entry);
+    final position =
+        (_activeTask != null ? 1 : 0) + _resumeQueue.length + insertIdx + 1;
 
     _emitSnapshot();
 
@@ -334,11 +521,9 @@ class TaskQueueService {
       hitlQuestion: hitlQuestion,
       hitlOrigin: hitlOrigin,
     );
-    _waitingTasks[current.info.id] = _QueuedTaskEntry(
-      info: waitingInfo,
-      execute: current.execute,
-      onCancel: onCancelWaiting ?? current.onCancel,
-      completer: current.completer,
+    _waitingTasks[current.info.id] = current.withInfo(
+      waitingInfo,
+      onCancelOverride: onCancelWaiting,
     );
 
     final slotCompleter = _activeSlotCompleter;
@@ -377,11 +562,8 @@ class TaskQueueService {
       return false;
     }
 
-    final resumedEntry = _QueuedTaskEntry(
-      info: waitingEntry.info.copyWith(clearWaiting: true),
-      execute: waitingEntry.execute,
-      onCancel: waitingEntry.onCancel,
-      completer: waitingEntry.completer,
+    final resumedEntry = waitingEntry.withInfo(
+      waitingEntry.info.copyWith(clearWaiting: true),
     );
 
     final waiter = _ResumeWaiter(
@@ -462,12 +644,7 @@ class TaskQueueService {
 
         final entry = _queue.removeAt(0);
         final startedInfo = entry.info.copyWith(startedAt: DateTime.now());
-        final startedEntry = _QueuedTaskEntry(
-          info: startedInfo,
-          execute: entry.execute,
-          onCancel: entry.onCancel,
-          completer: entry.completer,
-        );
+        var startedEntry = entry.withInfo(startedInfo);
 
         final slotDone = Completer<void>();
         _activeTask = startedEntry;
@@ -495,6 +672,34 @@ class TaskQueueService {
               startedEntry.completer.complete('Task cancelled by user.');
             }
             continue;
+          }
+
+          if (_resumeQueue.isNotEmpty) {
+            final demoted = startedEntry.withInfo(
+              startedEntry.info.copyWith(clearStartedAt: true),
+            );
+            _insertQueueEntry(demoted);
+            _activeTask = null;
+            _activeStartupCancelCompleter = null;
+            _activeSlotCompleter = null;
+            _emitSnapshot();
+            continue;
+          }
+
+          if (startedEntry.info.source.isAutomatedRoutine &&
+              _queue.isNotEmpty &&
+              _queue.first.info.source.isAutomatedRoutine &&
+              _compareAutomatedEntries(_queue.first, startedEntry) < 0) {
+            final better = _queue.removeAt(0);
+            final demoted = startedEntry.withInfo(
+              startedEntry.info.copyWith(clearStartedAt: true),
+            );
+            _insertQueueEntry(demoted);
+            startedEntry = better.withInfo(
+              better.info.copyWith(startedAt: DateTime.now()),
+            );
+            _activeTask = startedEntry;
+            _emitSnapshot();
           }
 
           _launchEntryExecution(startedEntry);

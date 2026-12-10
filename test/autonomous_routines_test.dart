@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
@@ -6,6 +7,7 @@ import 'package:private_agent/models/routine_ledger_entry.dart';
 import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/routine_scheduler_service.dart';
 import 'package:private_agent/services/routine_service.dart';
+import 'package:private_agent/services/task_queue_service.dart';
 
 void main() {
   group('AutonomousRoutine & Schedule Models', () {
@@ -400,6 +402,127 @@ void main() {
       expect(updated.consecutiveFailures, 2);
       expect(updated.isEnabled, isTrue);
       expect(updated.lastRunStatus, 'hitl_timeout');
+    });
+  });
+
+  group('RoutineService Global Sequence & Priority (#30)', () {
+    AutonomousRoutine makeRoutine(String id, String name, {bool enabled = true}) =>
+        AutonomousRoutine(
+          id: id,
+          name: name,
+          description: 'Test $name',
+          personaId: 'general_assistant',
+          goalPrompt: 'Goal $name',
+          successCriteria: 'Done',
+          isEnabled: enabled,
+        );
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => Duration.zero,
+      );
+    });
+
+    test('reorderRoutines persists sequence across reloads and retains paused rank', () async {
+      final dir = await Directory.systemTemp.createTemp('routine_order_test_');
+      addTearDown(() async {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      });
+
+      RoutineService().configureForTest(
+        initialRoutines: [
+          makeRoutine('r1', 'First'),
+          makeRoutine('r2', 'Second (Paused)', enabled: false),
+          makeRoutine('r3', 'Third'),
+        ],
+        directoryProvider: () async => dir,
+        skipDiskIo: false,
+      );
+
+      expect(RoutineService().getPriorityRank('r1'), 0);
+      expect(RoutineService().getPriorityRank('r2'), 1);
+      expect(RoutineService().getPriorityRank('r3'), 2);
+      expect(RoutineService().getPriorityRank('missing'), isNull);
+
+      await RoutineService().reorderRoutines(['r3', 'r2', 'r1']);
+
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['r3', 'r2', 'r1'],
+      );
+      expect(RoutineService().getPriorityRank('r3'), 0);
+      expect(RoutineService().getPriorityRank('r2'), 1);
+      expect(RoutineService().getPriorityRank('r1'), 2);
+
+      // Reload from disk in fresh state
+      RoutineService().configureForTest(
+        directoryProvider: () async => dir,
+        skipDiskIo: false,
+        isLoaded: false,
+      );
+      await RoutineService().init();
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['r3', 'r2', 'r1'],
+      );
+
+      // Toggling pause/enable preserves slot
+      await RoutineService().toggleRoutine('r2', true);
+      expect(RoutineService().getPriorityRank('r2'), 1);
+
+      // New save appends at #N+1; deleting compacts remaining ranks
+      await RoutineService().saveRoutine(makeRoutine('r4', 'Fourth'));
+      expect(RoutineService().getPriorityRank('r4'), 3);
+      await RoutineService().deleteRoutine('r2');
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['r3', 'r1', 'r4'],
+      );
+      expect(RoutineService().getPriorityRank('r1'), 1);
+      expect(RoutineService().getPriorityRank('r4'), 2);
+    });
+
+    test('reorderRoutines reconciles concurrent additions and ignores deleted IDs', () async {
+      RoutineService().configureForTest(
+        initialRoutines: [
+          makeRoutine('a', 'A'),
+          makeRoutine('b', 'B'),
+          makeRoutine('c', 'C (new)'),
+        ],
+        skipDiskIo: true,
+      );
+
+      await RoutineService().reorderRoutines(['b', 'deleted_id', 'a']);
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['b', 'a', 'c'],
+      );
+    });
+
+    test('applyImportedRoutines preserves local rank on overwrite and appends net-new in bundle order', () async {
+      RoutineService().configureForTest(
+        initialRoutines: [
+          makeRoutine('r1', 'Local One'),
+          makeRoutine('r2', 'Local Two'),
+          makeRoutine('r3', 'Local Three'),
+        ],
+        skipDiskIo: true,
+      );
+
+      await RoutineService().applyImportedRoutines([
+        makeRoutine('r2', 'Updated Two'),
+        makeRoutine('r4', 'Imported Four'),
+        makeRoutine('r5', 'Imported Five'),
+      ]);
+
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['r1', 'r2', 'r3', 'r4', 'r5'],
+      );
+      expect(RoutineService().getRoutineById('r2')?.name, 'Updated Two');
     });
   });
 }
