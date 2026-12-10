@@ -1398,7 +1398,8 @@ void main() {
       final replyGate = Completer<HumanInputResponse>();
       final taskBGate = Completer<void>();
       final taskBStarted = Completer<void>();
-      var taskBCompletedBeforeReply = false;
+      var taskBCancelled = false;
+      var taskCCompletedBeforeReply = false;
 
       final futureA = TaskQueueService().enqueue(
         title: 'Submit OTP Form',
@@ -1428,13 +1429,13 @@ void main() {
         title: 'Quick Status Task',
         source: QueuedTaskSource.routineScheduled,
         onCancel: () {
+          taskBCancelled = true;
           if (!taskBGate.isCompleted) taskBGate.complete();
         },
         execute: () async {
           if (!taskBStarted.isCompleted) taskBStarted.complete();
           await taskBGate.future;
-          taskBCompletedBeforeReply = true;
-          return 'B done';
+          return 'B stopped';
         },
       );
 
@@ -1476,16 +1477,20 @@ void main() {
       final futureC = TaskQueueService().enqueue(
         title: 'Task C While Waiting',
         source: QueuedTaskSource.homeChat,
-        execute: () async => 'C done',
+        execute: () async {
+          taskCCompletedBeforeReply = true;
+          return 'C done';
+        },
       );
       expect(await futureC, 'C done');
+      expect(taskBCancelled, isTrue);
+      expect(taskCCompletedBeforeReply, isTrue);
 
       // Now answer Task A and verify it reacquires the slot and completes
       replyGate.complete(
         HumanInputResponse.answeredValue('654321', channel: 'telegram'),
       );
       expect(await futureA, 'OTP=654321');
-      expect(taskBCompletedBeforeReply, isFalse);
       expect(TaskQueueService().hasAnyTasks, isFalse);
     });
 

@@ -1056,7 +1056,9 @@ void main() {
         hitlChannelLabel: 'In-App',
       );
       await enabledExec.executeTask('Pay monthly bill');
-      final stepCall = enabledAi.calls.last;
+      final stepCall = enabledAi.calls.firstWhere(
+        (c) => c.systemPrompt.contains('You are a phone automation agent'),
+      );
       expect(stepCall.systemPrompt, contains('ask_human'));
       expect(stepCall.systemPrompt, contains('notify_user'));
 
@@ -1222,8 +1224,15 @@ void main() {
 
       final res = await exec.executeAutonomousRoutine(routine);
       expect(res, 'Skipped unconfirmed action safely.');
-      // Exact 3 LLM calls: no spurious evaluator call right after ask_human!
-      expect(ai.calls.length, 3);
+      // Exact 3 loop LLM calls: no spurious evaluator call right after ask_human!
+      final actionLoopCalls = ai.calls
+          .where((c) => c.systemPrompt.contains('You are a phone automation agent'))
+          .toList();
+      final evaluatorCalls = ai.calls
+          .where((c) => c.systemPrompt.contains('task evaluation auditor'))
+          .toList();
+      expect(actionLoopCalls.length, 3);
+      expect(evaluatorCalls, isEmpty);
       expect(exec.lastRoutineOutcomeStatus, 'hitl_timeout');
     });
   });
