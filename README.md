@@ -14,9 +14,10 @@
   - [3. Custom Skills, Composable Recipes, Teach Mode & AI Composer](#3-custom-skills-composable-recipes-teach-mode--ai-composer)
   - [4. Evaluation Workbench (Diff, Dry-Run & Live Sandbox)](#4-evaluation-workbench-diff-dry-run--live-sandbox)
   - [5. Autonomous Routines & Scalable Multi-Trigger System](#5-autonomous-routines--scalable-multi-trigger-system)
-  - [6. Unified FIFO Queue & Multi-Surface Emergency Stop](#6-unified-fifo-queue--multi-surface-emergency-stop)
-  - [7. Telegram Remote Ecosystem & Media Sharing](#7-telegram-remote-ecosystem--media-sharing)
-  - [8. Unified Transfer Hub (Import / Export Bundles)](#8-unified-transfer-hub-import--export-bundles)
+  - [6. Unified FIFO Queue, HITL Suspend & Yield & Emergency Stop](#6-unified-fifo-queue-hitl-suspend--yield--emergency-stop)
+  - [7. Agentic Human-in-the-Loop (HITL) Tools & Channel Routing](#7-agentic-human-in-the-loop-hitl-tools--channel-routing)
+  - [8. Telegram Remote Ecosystem & Media Sharing](#8-telegram-remote-ecosystem--media-sharing)
+  - [9. Unified Transfer Hub (Import / Export Bundles)](#9-unified-transfer-hub-import--export-bundles)
 - [Installation & Release Channels](#installation--release-channels)
 - [Setup Instructions (Including 100% Free Tier)](#setup-instructions-including-100-free-tier)
 - [Knowledge Base & Technical Documentation](#knowledge-base--technical-documentation)
@@ -34,7 +35,7 @@ PrivateAgent operates on a **Perception → Cognition → Action** feedback loop
 2. **Routing & Queue Serialization:** `PersonaRouterService` resolves the right `AgentPersona` and ecosystem intent (`routine`, `skill_or_task`, `direct_action`, `media_share`, or `chat`). UI-control tasks enter `TaskQueueService` (a global FIFO queue with `500–2500ms` randomized startup jitter) so concurrent triggers never fight over the screen.
 3. **Fast Replay or Scoped Skill Matching:** `SkillMemoryService` checks `skills_memory.jsonl` for reliable Jaccard-matched UI macros (zero token cost). Otherwise, `SkillRouterService` routes against the resolved persona's scoped `CustomSkill` recipes and extracts parameters.
 4. **Dynamic Perception & Memory Injection:** `AgentAccessibilityService` traverses `AccessibilityWindowInfo` / `AccessibilityNodeInfo` hierarchies (filtering out PrivateAgent's own Stop pill and invisible nodes), computes exact bounding-box center coordinates, and compresses the UI dump. `PersonaMemoryService` injects relevant facts, contact profiles, and recent episodes matching both the task and live screen content.
-5. **Resilient LLM Reasoning & Recovery:** `AiService` calls your configured LLM endpoint, strips reasoning `<think>` tags, repairs malformed or truncated JSON using string-aware bracket/escape recovery, and executes the next action (`click_text`, `click_at`, `type_text`, `press_enter`, `scroll`, `swipe`, `open_app`, `lock_screen`, etc.) with `RecoveryEngine` fallbacks and optional Shizuku ADB commands.
+5. **Resilient LLM Reasoning, HITL Checkpoints & Recovery:** `AiService` calls your configured LLM endpoint, strips reasoning `<think>` tags, repairs malformed or truncated JSON (including unquoted strings/newlines) using string-aware bracket/escape recovery, and executes screen actions (`click_text`, `click_at`, `type_text`, `press_enter`, `scroll`, `swipe`, `open_app`, `lock_screen`, etc.) alongside dynamic `notify_user` and `ask_human` HITL tools with `RecoveryEngine` fallbacks and optional Shizuku ADB commands.
 6. **Persistent 24/7 Headless Execution:** `MacroForegroundService` (`specialUse|dataSync`) keeps a native Kotlin Telegram poller and `AgentEngineManager` alive even when `MainActivity` is closed or the screen is locked—automatically handling wakeups, keyguard dismissal, cross-app `FLAG_KEEP_SCREEN_ON` overlays, and clean post-task re-locking.
 
 ---
@@ -48,9 +49,10 @@ PrivateAgent operates on a **Perception → Cognition → Action** feedback loop
 - **AI Skill & Persona Composer:** Generate new skills/personas or enhance existing ones from plain English, with duplicate warnings, isolated draft staging, and 1-step rollback.
 - **Evaluation Workbench:** Inspect field/step diffs, run parameter extraction dry-runs, and execute live on-device sandbox tests without polluting live memory or settings.
 - **Teach Mode (by Demonstration):** Capture real taps and scrolls via Android Accessibility events (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`) into editable skill drafts.
-- **Autonomous Routines & Scalable Multi-Trigger Engine:** Combine time schedules (`time_interval`, `time_daily`) with event triggers (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`), `{{trigger.*}}` prompt templates, cooldowns, active hours, active-user gating, and FNV-1a anti-looping deduplication.
-- **Unified FIFO Task Queue & Native Floating Stop Pill:** Serializes all screen automation tasks and renders an edge-docked draggable **`⏹ Stop`** pill (`+N` queued badge) over any app with no extra overlay permission required.
-- **24/7 Telegram Ecosystem & Media Sharing:** Native background polling with inline-keyboard confirmations, full slash command suite (`/personas`, `/skills`, `/routines`, `/queue`, `/stop`, `/screenshot`), 4096-char chunking, extracted `final_response` summaries, and `MediaStore` photo/video/document sharing.
+- **Agentic Human-in-the-Loop (HITL) Tools (`ask_human` & `notify_user`):** Lets the LLM pause on genuine ambiguity, missing 2FA/OTP details, or risky actions (`confirm`, `choice`, or free `text` input with optional screenshots and `sensitive: true` log/memory redaction) or emit non-blocking `notify_user` progress updates—automatically routed **In-App** for local runs or to **Telegram** for remote and background routine runs.
+- **Autonomous Routines & Scalable Multi-Trigger Engine:** Combine time schedules (`time_interval`, `time_daily`) with event triggers (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`), `{{trigger.*}}` prompt templates, cooldowns, active hours, 5-level `RoutineTelegramNotifyLevel` (`Off`, `HITL Only`, `Basic`, `Important`, `Detailed`), lockscreen-aware active-user gating, extended guardrails (`1–100` steps, `1–60` min), and FNV-1a anti-looping deduplication.
+- **Unified FIFO Queue, Suspend & Yield & Floating Stop Pill:** Serializes screen automation tasks, suspends long-waiting `ask_human` runs into `waitingTasks` while releasing wake/overlay locks so other tasks keep running, resumes answered runs ahead of unstarted queued items, and renders an edge-docked draggable **`⏹ Stop`** pill (`+N` queued badge) over any app without extra overlay permissions.
+- **24/7 Telegram Ecosystem & Media Sharing:** Native background polling with inline-keyboard confirmations, concurrent multi-checkpoint HITL routing via `reply_to_message` swipe-replies, full slash command suite (`/personas`, `/skills`, `/routines`, `/queue`, `/stop`, `/screenshot`), 4096-char chunking, extracted `final_response` summaries, and `MediaStore` photo/video/document sharing.
 - **Unified Transfer Hub (`privateagent_bundle_v1`):** Selectively export/import Personas, Skills, Routines, and Persona Memories with automatic dependency resolution, conflict diffing, and `Skip` / `Clone` / `Overwrite` (`Replace` or `Merge` memory) strategies.
 - **Dual-Channel Signed Builds:** Side-by-side `PrivateAgent` (`stable`) and `PrivateAgent Beta` (`beta`) installs with persistent keystore signing for seamless in-place updates.
 
@@ -178,11 +180,13 @@ An `AutonomousRoutine` pairs a `goalPrompt` and explicit LLM-evaluated `successC
 | `new_sms` | Communication | `sender_filter`, `body_filter`, `use_regex` | Required: `RECEIVE_SMS`<br>Optional: `READ_CONTACTS` | `sender`, `contact_name`, `body` |
 | `boot_completed` | System | `delay_seconds` (`0–300`, default `30`) | None (`BOOT_COMPLETED` / `QUICKBOOT_POWERON`; ignores app upgrades) | `boot_action`, `delay_seconds` |
 
-Every trigger also supports:
+Every routine and trigger also supports:
 - **`active_hour_start` / `active_hour_end`** (including overnight windows like `22:00–07:00`)
 - **`cooldown_seconds`** (suppresses duplicate bursts)
 - **`queue_policy`**: `skipIfQueuedOrRunning` | `allowStack` (FIFO) | `replacePending`
-- **Routine `active_user_policy`** (when `isUserInteracting(30s)` is true): `postpone5m` (retains the trigger payload across the 5-minute alarm reschedule), `skip`, or `runImmediately`.
+- **`telegram_notify_level`**: `off` | `hitlOnly` (silent on status telemetry, delivers `ask_human`, `notify_user` & checkpoints) | `basic` | `important` | `detailed`
+- **`guardrails`**: `max_steps_per_run` (`1–100`), `max_duration_seconds` (`1–60` min, automatically paused while waiting on `ask_human`), and `pause_on_consecutive_failures` (neutral `'postponed'`, `'skipped'`, `'cancelled'`, `'max_steps'`, and `'hitl_timeout'` outcomes never auto-pause)
+- **Routine `active_user_policy`** (when unlocked screen interaction occurred in the last `30s`): `postpone5m` (retains the trigger payload across the 5-minute alarm reschedule), `skip`, or `runImmediately`.
 
 #### Example 1: Event-Driven WhatsApp Responder with Periodic Fallback (Multi-Trigger + `{{trigger.*}}`)
 ```json
@@ -269,26 +273,44 @@ Every trigger also supports:
 
 ---
 
-### 6. Unified FIFO Queue & Multi-Surface Emergency Stop
+### 6. Unified FIFO Queue, HITL Suspend & Yield & Emergency Stop
 
 All UI automation requests—from **Home Chat**, **Telegram**, **Floating Overlay**, **Scheduled Alarms**, **Manual Runs**, and **External Event Triggers**—flow through `TaskQueueService` (`maxQueueSize = 25`):
 
 - **Serialized Execution & Startup Jitter:** Each queued task waits a cancellable `500–2500ms` random startup delay (and `MacroAlarmScheduler` adds `0–3000ms` alarm jitter) so simultaneous triggers never race for screen focus or lockscreen state.
+- **Suspend & Yield for HITL (`waitingTasks` & `_resumeQueue`):** When a running task calls `ask_human`, it yields the active screen/wake-lock slot cleanly and moves to `waitingTasks` with an expiry countdown (`5–300m`, default `10m`) and an isolated per-run execution context. Other queued tasks or new triggers (even for the same routine) run uninterrupted; once the user replies, the suspended run enters `_resumeQueue` ahead of unstarted queued items and restores its foreground target app (in-app) or wakes/re-checks `active_user_policy` (Telegram).
 - **Native Floating Stop Pill (`AgentAccessibilityService`):** Whenever a task or routine is active, Android renders a draggable, edge-docked **`⏹ Stop`** handle (`TYPE_ACCESSIBILITY_OVERLAY`) over any third-party app—requiring **no extra `SYSTEM_ALERT_WINDOW` permission**. Shows a `+N` badge when tasks are waiting, and is automatically excluded from `dumpScreen()` and `getCurrentPackage()` so the AI never sees or taps it.
 - **Two Stop Scopes:**
-  - **Stop Current Task (Advance Queue):** Tap the floating **`⏹ Stop`** pill, tap Notification **Emergency Stop**, tap **Stop** in Home Screen, or send `/stop`, `"stop"`, `"stop task"`, `"cancel task"`, or `"abort"` via Telegram. Aborts delays, HTTP/AI races, and pre-queue confirmation prompts immediately, then starts the next queued task.
-  - **Stop All & Clear Queue:** Send `/stop all`, `"stop all"`, or `"clear queue"` in Telegram, or tap **Clear All** in the **Queue** tab (`TaskHistoryScreen`).
-- **Execution Queue & Rich History (`TaskHistoryScreen`):** View the active task, queued task sources (`Telegram`, `Scheduled Routine`, `Manual Routine`, `App Chat`, `Overlay`, `External Trigger`), per-item cancellation, and detailed step-by-step execution traces with LLM reasoning, action params, evaluator verdicts, and 1-tap **Copy Trace**.
+  - **Stop Current Task (Advance Queue):** Tap the floating **`⏹ Stop`** pill, tap Notification **Emergency Stop**, tap **Stop** in Home Screen, or send `/stop`, `"stop"`, `"stop task"`, `"cancel task"`, or `"abort"` via Telegram (quote-replying `"cancel"` to a specific HITL prompt targets only that checkpoint instead of killing active execution). Aborts delays, HTTP/AI races, and pre-queue confirmation prompts immediately, then starts the next queued task.
+  - **Stop All & Clear Queue:** Send `/stop all`, `"stop all"`, or `"clear queue"` in Telegram, or tap **Clear All** in the **Queue** tab (`TaskHistoryScreen`), flushing both queued and `waitingTasks` entries.
+- **Execution Queue & Rich History (`TaskHistoryScreen`):** View the active task, **`WAITING FOR HUMAN INPUT`** cards (with expiry countdown, origin badge, **Respond**, and **Cancel** actions), queued task sources (`Telegram`, `Scheduled Routine`, `Manual Routine`, `App Chat`, `Overlay`, `External Trigger`), step-by-step reasoning/evaluator traces with `ask_human`/`notify_user` badges and per-step/total LLM latency timings, and 1-tap **Copy Trace**.
 
 ---
 
-### 7. Telegram Remote Ecosystem & Media Sharing
+### 7. Agentic Human-in-the-Loop (HITL) Tools & Channel Routing
+
+`TaskExecutor` dynamically exposes `notify_user` (non-blocking) and `ask_human` (blocking) whenever an active HITL channel is available and permitted for the run:
+
+| Tool | Parameters | Behavior |
+| :--- | :--- | :--- |
+| **`notify_user`** | `message`, optional `include_screenshot` | Sends a concise progress alert via the active channel (`InAppHitlService` + Android `agent_hitl_channel` notification, or Telegram) and continues immediately without blocking. |
+| **`ask_human`** | `question`, `input_type` (`confirm \| choice \| text`), `options` (up to 6), `include_screenshot`, `sensitive` | Pauses the agent clock, suspends the queue slot (`waitingTasks`), delivers the question (with screenshot if permitted), and resumes on `HUMAN REPLY: ...` or safe timeout wrap-up guidance. |
+
+- **Strict Origin-Aware Routing:**
+  - **In-App Runs (`homeChat` & local UI `routineManual`) → In-App (`InAppHitlService`):** Captures any pre-yield screenshot and target package *before* bringing PrivateAgent to the foreground (`bringAppToForeground`), shows the global HITL modal with **Answer Later** support and a live `HomeScreen` status bar **Respond** banner so Chat input stays unblocked while waiting, and relaunches the previous app before the next screen dump.
+  - **Automated Routines & Telegram Requests → Telegram (`TelegramService`):** Automated routines only route HITL to Telegram (respecting per-routine `RoutineTelegramNotifyLevel`, where `HITL Only` stays quiet on telemetry while allowing `ask_human` / `notify_user`). Multiple concurrent open prompts track unique request IDs (`hitl_choice:<id>:<idx>`, `hitl_cancel:<id>`) and sent `message_id`s so Telegram swipe/quote-replies (`reply_to_message`) resolve the exact suspended run.
+- **Privacy & Secret Redaction (`sensitive: true`):** Replies collected under `sensitive: true` (OTPs, 2FA codes, passwords) are delivered once to the active model step and redacted to `[REDACTED sensitive input]` before persistence in `TaskHistoryLogger`, `PersonaMemoryService`, and `TaskExecutor` trace summaries.
+- **Configurable Guardrails (Settings → Telegram Remote Access):** Adjust **HITL Response Timeout (`5–300` min, default `10` min)** independently from the 2-minute persona confirmation timeout, and toggle **Allow HITL Screenshots** (`ON` by default).
+
+---
+
+### 8. Telegram Remote Ecosystem & Media Sharing
 
 `MacroForegroundService` runs a 24/7 native Kotlin long-poller (`getUpdates` with `allowed_updates: ["message", "callback_query"]`) paired with `AgentEngineManager` so Telegram works even when the app UI is closed or the phone is locked.
 
 #### Interactive Flows
-- **Inline Keyboard Persona Confirmation:** When `Auto` mode selects a persona for a non-trivial task, PrivateAgent sends inline buttons (`✅ Use <Persona>`, `🔄 <Other Personas>`, `❌ Cancel`, plus text reply fallback). Defaults to a safe 2-minute cancel timeout—or enable **Auto-Proceed After Persona Timeout** in Settings.
-- **Remote Skill Checkpoints:** Steps with `requires_confirmation: true` or routines in `supervised` mode pause and send `✅ Approve` / `❌ Reject` inline buttons (with `YES` / `NO` text fallback).
+- **Inline Keyboard Persona Confirmation:** When `Auto` mode selects a persona for a non-trivial task, PrivateAgent sends inline buttons (`✅ Use <Persona>`, `🔄 <Other Personas>`, `❌ Cancel`, plus text reply fallback). Defaults to a 2-minute cancel timeout—or enable **Auto-Proceed After Persona Timeout** in Settings (separate from the `5–300m` `ask_human` **HITL Response Timeout**).
+- **Remote Checkpoints & Concurrent HITL Prompts:** Steps with `requires_confirmation: true`, `supervised` routines, and `ask_human` tools send inline buttons (`hitl_choice:`, `hitl_cancel:`, `confirm_approve:`, `confirm_reject:`), while quote-replies (`reply_to_message`) or plain-text replies resolve active checkpoints cleanly.
 - **Rich Output & Media Uploads:** Long answers auto-chunk across Telegram's 4096-character limit on paragraph/line boundaries; `TaskExecutor` returns full extracted answers via `final_response`; and `take_screenshot` / `send_media` upload live Accessibility screenshots or Android `MediaStore` photos, videos, and documents (validating Telegram's 50 MB Bot API upload cap).
 - **Isolated Conversation History:** Telegram maintains its own `_telegramConversationHistory` separate from Home Chat while still reading and learning into `PersonaMemoryService` (`source: 'telegram'`).
 
@@ -318,7 +340,7 @@ All UI automation requests—from **Home Chat**, **Telegram**, **Floating Overla
 
 ---
 
-### 8. Unified Transfer Hub (Import / Export Bundles)
+### 9. Unified Transfer Hub (Import / Export Bundles)
 
 Open **Import / Export Hub** (`TransferHubScreen`) from Settings or the Personas & Skills Hub to replicate setups across devices or share templates safely using the `privateagent_bundle_v1` JSON schema:
 
@@ -369,7 +391,7 @@ You can run PrivateAgent **100% free** using NVIDIA NIM's free catalog, Groq's f
    - In **Settings → 24/7 Background Service & Power**, enable **24/7 Background Listener**, grant **Battery Optimization Exemption**, and check **Alarms & Reminders** / **Full Screen Intent** (Android 14+).
    - Trigger-specific permissions (**Notification Access**, **Receive SMS**, **Phone State**, **Call Log**, **Contacts**) are requested lazily when you configure a routine trigger—or can be toggled in Onboarding/Settings.
 5. **(Optional) Telegram Remote Control:**
-   - Create a bot via `@BotFather`, paste the token in **Settings → Telegram Remote Access**, toggle **Enable Telegram Bot**, and optionally configure **Auto-Proceed After Persona Timeout** and **Attach Screenshot After Telegram Tasks**.
+   - Create a bot via `@BotFather`, paste the token in **Settings → Telegram Remote Access**, toggle **Enable Telegram Bot**, and optionally configure **Auto-Proceed After Persona Timeout**, **HITL Response Timeout (ask_human)**, **Allow HITL Screenshots**, and **Attach Screenshot After Telegram Tasks**.
 
 ### Fixing “Restricted setting” When Enabling Accessibility on Sideloaded APKs
 Android 13+ blocks Accessibility access for manually installed APKs by default:
@@ -405,16 +427,20 @@ flutter analyze
 flutter test
 ```
 
-Test files:
-- `test/ai_service_test.dart` — String-aware JSON extraction/repair, structured JSON retries, NVIDIA model filtering
-- `test/autonomous_routines_test.dart` — Routine serialization, schedules, FNV-1a anti-looping ledger, structured trace logging
+Test files (**13 suites, 143 tests**):
+- `test/about_screen_test.dart` — About screen summary card, live version retrieval, GitHub/docs/releases links, and contributor credits
+- `test/ai_service_test.dart` — String-aware JSON extraction/repair (including unquoted strings/newlines), structured JSON retries, NVIDIA model filtering
+- `test/autonomous_routines_test.dart` — Routine serialization, 5-level `RoutineTelegramNotifyLevel`, extended guardrails (`1–100` steps / `1–60m`), neutral `hitl_timeout`, FNV-1a anti-looping ledger, structured trace logging
+- `test/compact_hub_ui_test.dart` — Compact hub card components, stepper controls, and responsive layout primitives
 - `test/custom_skills_and_personas_test.dart` — `CustomSkill`, `RecipeStep`, and `AgentPersona` scoping
 - `test/llm_composer_and_transfer_test.dart` — Draft isolation, promotion/rollback, composable sub-skills, LLM composer, Evaluation diffs/dry-runs, TransferBundle v1
+- `test/navigation_back_test.dart` — Android back-button / Flutter route and drawer navigation sync
 - `test/persona_memory_test.dart` — 3-tier memory models, atomic disk persistence, budgeted screen-aware retrieval, reflection, condensation, and bundle replication
-- `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, and `RoutineEditorScreen` widget tests
-- `test/settings_screen_test.dart` & `test/about_screen_test.dart` — Settings scroll stability, About summary card, live version retrieval, GitHub/documentation/releases links, and credits attribution
-- `test/task_queue_and_stop_test.dart` — `TaskQueueService` FIFO serialization & jitter, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab widget tests, and `AgentRuntimeService` headless initialization
-- `test/telegram_ecosystem_test.dart` — `PersonaRouterService`, inline-keyboard confirmation/timeout, chunking, multipart uploads, slash commands, and `final_response` extraction
+- `test/routine_skills_and_prompt_trace_test.dart` — Scoped routine skills, per-step/total LLM timing, prompt trace diagnostics, HITL prompt gating/redaction, `notify_user` / `ask_human`, and `type_text` wait recovery
+- `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, notify level UI, and `RoutineEditorScreen` widget tests
+- `test/settings_screen_test.dart` — Settings scroll stability, accessibility status caching, and HITL timeout / screenshot setting persistence
+- `test/task_queue_and_stop_test.dart` — `TaskQueueService` FIFO serialization, Suspend & Yield (`waitingTasks` / `_resumeQueue`), isolated per-run HITL contexts, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab UI, and `AgentRuntimeService` headless init
+- `test/telegram_ecosystem_test.dart` — `PersonaRouterService`, inline-keyboard confirmation/timeout, concurrent HITL checkpoints & `reply_to_message` routing, screenshot gating, `HITL Only` telemetry filter, chunking, multipart uploads, slash commands, and `final_response` extraction
 
 ---
 

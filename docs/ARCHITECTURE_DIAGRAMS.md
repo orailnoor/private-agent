@@ -20,18 +20,19 @@ graph TB
         RuntimeSvc["AgentRuntimeService"]
         PersonaRouter["PersonaRouterService (Auto / Pin / @Override)"]
         TriggerReg["TriggerRegistry & RoutineSchedulerService"]
-        TaskQueue["TaskQueueService (Global FIFO + Startup Jitter)"]
+        TaskQueue["TaskQueueService (Global FIFO + waitingTasks Suspend/Yield + Jitter)"]
     end
 
     subgraph Flutter_Execution["Automation, Memory & Authoring (lib/)"]
         ActionHandler["ActionHandler"]
-        TaskExecutor["TaskExecutor Loop + LLM Evaluator"]
+        TaskExecutor["TaskExecutor Loop + Evaluator + HITL Tools"]
         SkillMemory["SkillMemoryService (Jaccard Replay)"]
         SkillRouter["SkillRouterService (Scoped CustomSkills)"]
         PersonaMemory["PersonaMemoryService (3-Tier Memory)"]
         Ledger["RoutineLedgerService (FNV-1a Dedupe)"]
         Recovery["RecoveryEngine"]
         AiService["AiService (JSON Repair & Retries)"]
+        HitlBridge["InAppHitlService + TelegramService + HitlSettingsService"]
         Composer["LlmComposerService + EvaluationService + TransferBundleService"]
     end
 
@@ -69,6 +70,8 @@ graph TB
     TaskExecutor <--> Ledger
     TaskExecutor <--> Recovery
     TaskExecutor <--> AiService
+    TaskExecutor <--> HitlBridge
+    HitlBridge --> TGPoller
     Composer <--> AiService
     AiService <--> Cloud_AI
 
@@ -118,8 +121,11 @@ sequenceDiagram
             end
             alt Action Execution
                 TE->>Nat: clickByText / clickAt / typeText / swipe
+            else Dynamic HITL Tool (ask_human / notify_user)
+                TE->>Queue: Yield slot (waitingTasks) for ask_human & route by origin
+                Queue->>TE: Re-acquire slot (_resumeQueue) with HUMAN REPLY
             else Action Failure
-                TE->>TE: RecoveryEngine.diagnose() (wait / dismiss keyboard / scroll)
+                TE->>TE: RecoveryEngine.diagnose() (type_text waits in place / dismiss keyboard / scroll)
             end
             TE->>TE: Cancellable adaptive delay (1.0s - 3.0s)
         end
@@ -154,7 +160,7 @@ flowchart TD
     SkipConfirm -->|"intent == skill_or_task / direct_action"| ActionExec["ActionHandler -> TaskQueueService -> TaskExecutor"]
     SkipConfirm -->|"intent == chat"| ChatReply["AiService (Isolated _telegramConversationHistory + PersonaMemory)"]
 
-    ActionExec -->|"requires_confirmation"| ConfirmKB["Inline Keyboard (Approve / Reject)"]
+    ActionExec -->|"requires_confirmation / ask_human"| ConfirmKB["Inline Keyboard (Approve / Reject / Choice / Cancel) or reply_to_message"]
     ActionExec -->|"Attach Screenshot Toggle / final_response"| Outbound
     MediaExec -->|"<= 50MB Check"| Outbound["Chunked sendMessage (4096 chars) + Multipart sendPhoto/sendVideo/sendDocument"]
     CmdHandler --> Outbound
@@ -249,24 +255,67 @@ flowchart LR
 
 ---
 
-## 6. Unified FIFO Queue & Multi-Surface Stop Flow
+## 6. Unified FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
 
 ```mermaid
 flowchart TD
     Triggers["Concurrent Requests (Home Chat + Telegram + Overlay + Alarms + Event Triggers)"] --> Queue["TaskQueueService.enqueue (FIFO, max 25, 500-2500ms jitter)"]
     Queue -->|"Active Task Running"| StopUI["Show Native Edge-Docked Stop Pill (+N Badge) + Notification Emergency Stop"]
+    Queue -->|"Active Task calls ask_human"| Yield["yieldExecutionSlotForWait -> Move to waitingTasks + Release Locks"]
+    Yield -->|"Other Triggers / Chats Arrive"| Queue
+    Yield -->|"Human Replies or Expiry Timeout"| Resume["reacquireExecutionSlotAfterWait -> _resumeQueue (Ahead of _queue)"]
+    Resume --> Queue
 
     StopSignal1["Tap Stop Pill / Notification Stop / Home Stop / Telegram '/stop' or 'stop'"] --> CancelCurr["TaskQueueService.cancelCurrent()"]
-    CancelCurr --> Abort["Cancel Startup Jitter + Complete _cancelCompleter + Notify Stop Observers"]
-    Abort --> Next["Auto-Advance to Next Queued Task"]
+    CancelCurr --> Abort["Abort Startup Jitter + Complete _cancelCompleter + Notify Stop Observers"]
+    Abort --> Next["Auto-Advance to Next Task (_resumeQueue then _queue)"]
 
     StopSignal2["Telegram '/stop all' or 'clear queue' / Queue Tab 'Clear All'"] --> CancelAll["TaskQueueService.cancelAll()"]
-    CancelAll --> Flush["Flush Pending Queue + Abort Active Task + Hide Stop Pill"]
+    CancelAll --> Flush["Flush _queue, _resumeQueue & _waitingTasks + Abort Active Task + Hide Stop Pill"]
 ```
 
 ---
 
-## 7. Dual-Channel CI/CD Build & Release Pipeline
+## 7. Agentic Human-in-the-Loop (ask_human & notify_user) Origin Routing
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant TE as TaskExecutor
+    participant Queue as TaskQueueService
+    participant InApp as InAppHitlService + HomeScreen
+    participant TG as TelegramService + MacroForegroundService
+    participant Nat as Native Bridge (MainActivity / Accessibility)
+
+    Note over TE: _buildTaskSystemPrompt() injects notify_user & ask_human only if HITL channel is active
+    alt notify_user (Non-Blocking)
+        TE->>TE: Capture optional screenshot if HitlSettingsService.allowScreenshots
+        alt Origin == homeChat or local routineManual
+            TE->>InApp: sendHumanNotification() -> Chat feed + agent_hitl_channel notification
+        else Origin == automated routine or Telegram
+            TE->>TG: Deliver non-blocking update / screenshot to Telegram
+        end
+        TE->>TE: Continue loop immediately
+    else ask_human (Blocking + Suspend/Yield)
+        TE->>TE: Pause runStopwatch & capture pre-yield screenshot/package if In-App
+        TE->>Queue: awaitWhileYieldingScreen() -> move to waitingTasks & release wake/Stop locks
+        alt Origin == In-App
+            Queue->>Nat: bringAppToForeground() (AgentEngineManager)
+            Queue->>InApp: Show HITL Modal (Confirm / Choice / Text + Answer Later banner)
+            InApp-->>Queue: Human reply (or Cancel / 5-300m Timeout)
+            Queue->>Nat: launchPackage(preYieldPackage) before next screen dump
+        else Origin == Automated Routine / Telegram
+            Queue->>TG: Send multi-checkpoint message + inline buttons & record message_id
+            TG-->>Queue: Match hitl_choice / hitl_cancel or reply_to_message.message_id
+        end
+        Queue->>TE: Resume via _resumeQueue -> refresh RoutineLedger & inject HUMAN REPLY
+        Note over TE: sensitive: true scrubs raw OTP/secret before writing TaskHistoryLogger or PersonaMemory
+    end
+```
+
+---
+
+## 8. Dual-Channel CI/CD Build & Release Pipeline
 
 ```mermaid
 flowchart LR
