@@ -10,18 +10,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/custom_skill.dart';
+import 'package:private_agent/models/hitl_request.dart';
 import 'package:private_agent/screens/settings_screen.dart';
 import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/routine_ledger_service.dart';
 import 'package:private_agent/services/routine_service.dart';
 import 'package:private_agent/services/screen_automation_service.dart';
 import 'package:private_agent/services/shizuku_service.dart';
+import 'package:private_agent/services/skill_memory_service.dart';
 import 'package:private_agent/services/skill_router_service.dart';
 import 'package:private_agent/services/task_executor.dart';
 import 'package:private_agent/services/task_history_logger.dart';
@@ -998,6 +1001,220 @@ void main() {
       await tester.ensureVisible(copyDebugFinder);
       await tester.pumpAndSettle();
       expect(copyDebugFinder, findsOneWidget);
+    });
+  });
+
+  group('Agentic HITL Tools Executor Safeguards', () {
+    test('injects ask_human/notify_user tools only when HITL channel is active and records hitl debug section', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+
+      final disabledAi = _StubTraceAiService(
+        (sys, prompt, idx) => jsonEncode({
+          'action': 'done',
+          'params': {},
+          'reasoning': 'Done',
+          'is_complete': true,
+          'final_response': 'Completed without HITL',
+        }),
+        verboseTraceFlag: true,
+      );
+      final disabledExec = TaskExecutor(
+        aiService: disabledAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+      await disabledExec.executeTask('Read dashboard');
+      expect(disabledAi.calls.single.systemPrompt, isNot(contains('ask_human')));
+      expect(disabledAi.calls.single.systemPrompt, isNot(contains('notify_user')));
+
+      final enabledAi = _StubTraceAiService(
+        (sys, prompt, idx) => jsonEncode({
+          'action': 'done',
+          'params': {},
+          'reasoning': 'Done',
+          'is_complete': true,
+          'final_response': 'Completed with HITL',
+        }),
+        verboseTraceFlag: true,
+      );
+      final enabledExec = TaskExecutor(
+        aiService: enabledAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (_) async =>
+            HumanInputResponse.answeredValue('ok', channel: 'in_app'),
+        onNotifyHuman: (_) async => true,
+        hitlChannelLabel: 'In-App',
+      );
+      await enabledExec.executeTask('Pay monthly bill');
+      expect(enabledAi.calls.single.systemPrompt, contains('ask_human'));
+      expect(enabledAi.calls.single.systemPrompt, contains('notify_user'));
+
+      final history = await TaskHistoryLogger.readHistory();
+      final trace = history.first['trace'] as List<dynamic>;
+      final debug = (trace[1] as Map<String, dynamic>)['debug'] as Map<String, dynamic>;
+      expect(debug['injected_sections'], contains('hitl'));
+    });
+
+    test('ask_human redacts sensitive secrets from traces/history, skips SkillMemory caching, and supports notify_user + is_complete', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+      final ai = _StubTraceAiService(
+        (sys, prompt, idx) {
+          if (idx == 0) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Enter OTP code',
+                'input_type': 'text',
+                'sensitive': true,
+              },
+              'reasoning': 'Need OTP from user',
+              'is_complete': false,
+            });
+          }
+          if (idx == 1) {
+            return jsonEncode({
+              'action': 'type_text',
+              'params': {'text': '991420'},
+              'reasoning': 'Typing user OTP',
+              'is_complete': false,
+            });
+          }
+          return jsonEncode({
+            'action': 'notify_user',
+            'params': {'message': 'Transfer submitted safely'},
+            'reasoning': 'Notifying user of completion',
+            'is_complete': true,
+            'final_response': 'Transfer complete',
+          });
+        },
+        verboseTraceFlag: true,
+      );
+
+      final notifications = <HumanNotificationRequest>[];
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (req) async {
+          expect(req.sensitive, isTrue);
+          return HumanInputResponse.answeredValue('991420', channel: 'in_app');
+        },
+        onNotifyHuman: (req) async {
+          notifications.add(req);
+          return true;
+        },
+        hitlChannelLabel: 'In-App',
+      );
+
+      final outcome = await exec.executeTask('Verify OTP and send transfer');
+      expect(outcome, 'Transfer complete');
+      expect(notifications.length, 1);
+      expect(notifications.first.message, 'Transfer submitted safely');
+      // Live LLM step 2 saw the real OTP to type it
+      expect(ai.calls[1].prompt, contains('HUMAN REPLY: 991420'));
+      // Next prompt and persisted history/traces must NEVER leak the secret
+      expect(typedTexts, contains('991420'));
+
+      final history = await TaskHistoryLogger.readHistory();
+      final encodedLatest = jsonEncode(history.first);
+      expect(encodedLatest, isNot(contains('991420')));
+      expect(encodedLatest, contains('[REDACTED'));
+
+      // SkillMemory must NOT auto-save sessions that relied on ask_human
+      expect(
+        await SkillMemoryService().findSkill('Verify OTP and send transfer'),
+        isNull,
+      );
+    });
+
+    test('routine pauses maxDurationSeconds during ask_human wait, skips post-HITL evaluator, and returns hitl_timeout neutrally', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+      const routine = AutonomousRoutine(
+        id: 'r_hitl_pause',
+        name: 'HITL Pause Routine',
+        description: 'Test paused timer',
+        personaId: 'general_assistant',
+        goalPrompt: 'Submit report after user input',
+        successCriteria: 'Report submitted',
+        guardrails: RoutineGuardrails(
+          maxStepsPerRun: 5,
+          maxDurationSeconds: 1,
+        ),
+        isEnabled: true,
+      );
+
+      final ai = _StubTraceAiService(
+        (sys, prompt, idx) {
+          if (idx == 0) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Proceed with submission?',
+                'input_type': 'confirm',
+              },
+              'reasoning': 'Need confirmation',
+              'is_complete': false,
+            });
+          }
+          if (idx == 1) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Confirm final amount?',
+                'input_type': 'confirm',
+              },
+              'reasoning': 'Ask second confirm',
+              'is_complete': false,
+            });
+          }
+          return jsonEncode({
+            'action': 'done',
+            'params': {},
+            'reasoning': 'Timed out, wrapping up safely',
+            'is_complete': true,
+            'final_response': 'Skipped unconfirmed action safely.',
+          });
+        },
+      );
+
+      int askCallCount = 0;
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (req) async {
+          askCallCount++;
+          if (askCallCount == 1) {
+            // Longer than maxDurationSeconds (1s), yet active stopwatch is paused!
+            await Future<void>.delayed(const Duration(milliseconds: 1150));
+            return HumanInputResponse.approvedChoice(
+              approved: true,
+              channel: 'telegram',
+              waitDurationMs: 1150,
+            );
+          }
+          return HumanInputResponse.timedOut(
+            channel: 'telegram',
+            waitDurationMs: 60000,
+          );
+        },
+        onNotifyHuman: (_) async => true,
+        hitlChannelLabel: 'Telegram',
+      );
+
+      final res = await exec.executeAutonomousRoutine(routine);
+      expect(res, 'Skipped unconfirmed action safely.');
+      // Exact 3 LLM calls: no spurious evaluator call right after ask_human!
+      expect(ai.calls.length, 3);
+      expect(exec.lastRoutineOutcomeStatus, 'hitl_timeout');
     });
   });
 }

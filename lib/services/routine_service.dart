@@ -162,7 +162,8 @@ class RoutineService {
       final isNeutral = status == 'postponed' ||
           status == 'skipped' ||
           status == 'cancelled' ||
-          status == 'max_steps';
+          status == 'max_steps' ||
+          status == 'hitl_timeout';
       final isSuccess = status == 'success';
       final threshold = routine.guardrails.pauseOnConsecutiveFailures;
 

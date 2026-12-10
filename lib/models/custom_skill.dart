@@ -15,6 +15,8 @@ class SkillActionTypes {
   static const String pressBack = 'press_back';
   static const String pressHome = 'press_home';
   static const String wait = 'wait';
+  static const String notifyUser = 'notify_user';
+  static const String askHuman = 'ask_human';
   static const String useSkill = 'use_skill';
   static const String custom = 'custom';
 
@@ -29,6 +31,8 @@ class SkillActionTypes {
     pressBack,
     pressHome,
     wait,
+    notifyUser,
+    askHuman,
     useSkill,
     custom,
   ];
@@ -89,6 +93,10 @@ class SkillActionTypes {
         return 'Press Home';
       case wait:
         return 'Wait / Delay';
+      case notifyUser:
+        return 'Notify User';
+      case askHuman:
+        return 'Ask Human';
       case useSkill:
         return 'Reuse Skill';
       case custom:

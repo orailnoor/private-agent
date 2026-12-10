@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:developer' as developer;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_message.dart';
+import '../models/hitl_request.dart';
 import 'action_handler.dart';
 import 'ai_service.dart';
 import 'app_launcher_service.dart';
 import 'custom_skill_service.dart';
+import 'hitl_settings_service.dart';
+import 'in_app_hitl_service.dart';
 import 'persona_memory_service.dart';
 import 'persona_service.dart';
 import 'routine_ledger_service.dart';
@@ -13,6 +16,7 @@ import 'routine_scheduler_service.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
 import 'task_executor.dart';
+import 'task_queue_service.dart';
 import 'telegram_service.dart';
 
 /// Shared singleton runtime that initializes and hosts background automation
@@ -108,6 +112,11 @@ class AgentRuntimeService {
     } catch (e) {
       developer.log('RoutineLedgerService init error: $e', name: 'PrivateAgent');
     }
+    try {
+      await HitlSettingsService().init();
+    } catch (e) {
+      developer.log('HitlSettingsService init error: $e', name: 'PrivateAgent');
+    }
 
     TaskExecutor? activeRoutineExecutor;
     try {
@@ -118,7 +127,65 @@ class AgentRuntimeService {
           triggerType,
           triggerPayload,
         }) async {
-          activeRoutineExecutor = TaskExecutor(
+          final normalizedTrigger = (triggerType ?? '').trim().toLowerCase();
+          final isLocalUiManual =
+              normalizedTrigger.isEmpty || normalizedTrigger == 'manual';
+          final telegramCanHitl = telegramService.canDeliverHitl &&
+              routine.telegramNotifyLevel.allowsHitl;
+
+          final bool useInAppHitl = isLocalUiManual;
+          final bool useTelegramHitl = !isLocalUiManual && telegramCanHitl;
+          final String? channelLabel =
+              useInAppHitl ? 'In-App' : (useTelegramHitl ? 'Telegram' : null);
+
+          Future<HumanInputResponse> Function(HumanInputRequest)?
+              humanInputHandler;
+          Future<bool> Function(HumanNotificationRequest)? notifyHandler;
+          HitlSuspendWaiter? suspendWaiter;
+
+          if (useInAppHitl) {
+            humanInputHandler = (req) => InAppHitlService().requestHumanInput(
+                  req,
+                  taskId: TaskQueueService().currentTaskId,
+                  bringToForeground: true,
+                );
+            notifyHandler = (req) async {
+              await InAppHitlService().sendHumanNotification(req);
+              return true;
+            };
+            suspendWaiter = (req, waitFn) =>
+                RoutineSchedulerService().suspendCurrentRunForHitl(
+                  routine: routine,
+                  request: req,
+                  waitFn: waitFn,
+                  isInAppChannel: true,
+                  onAfterInAppResume: (preYieldPackage) async {
+                    if (preYieldPackage != null &&
+                        preYieldPackage.isNotEmpty &&
+                        !preYieldPackage.startsWith(
+                          'com.orailnoor.privateagent',
+                        )) {
+                      await ScreenAutomationService()
+                          .launchPackage(preYieldPackage);
+                      await Future<void>.delayed(
+                        const Duration(milliseconds: 350),
+                      );
+                    }
+                  },
+                );
+          } else if (useTelegramHitl) {
+            humanInputHandler = telegramService.requestHumanInput;
+            notifyHandler = telegramService.sendHumanNotification;
+            suspendWaiter = (req, waitFn) =>
+                RoutineSchedulerService().suspendCurrentRunForHitl(
+                  routine: routine,
+                  request: req,
+                  waitFn: waitFn,
+                  isInAppChannel: false,
+                );
+          }
+
+          final executor = TaskExecutor(
             aiService: aiService,
             screenService: ScreenAutomationService(),
             appLauncher: AppLauncherService(),
@@ -130,18 +197,46 @@ class AgentRuntimeService {
               RoutineSchedulerService().emitRoutineProgress(routine, update);
             },
             onConfirmationRequired: (prompt) async {
-              if (telegramService.isEnabled) {
+              if (useTelegramHitl) {
                 return await telegramService.requestConfirmation(prompt);
+              }
+              if (useInAppHitl) {
+                final resp = await InAppHitlService().requestHumanInput(
+                  HumanInputRequest(
+                    question: prompt,
+                    inputType: HumanInputType.confirm,
+                    timeout: HitlSettingsService().timeoutDuration,
+                    taskTitle: routine.name,
+                    originChannel: 'in_app',
+                  ),
+                  taskId: TaskQueueService().currentTaskId,
+                  bringToForeground: true,
+                );
+                return resp.answered && resp.approved == true;
               }
               return true;
             },
+            onHumanInputRequired: humanInputHandler,
+            onNotifyHuman: notifyHandler,
+            onSuspendForHumanInput: suspendWaiter,
+            hitlChannelLabel: channelLabel,
           );
-          return await activeRoutineExecutor!.executeAutonomousRoutine(
-            routine,
-            wasLockedInitially: wasLockedInitially,
-            triggerType: triggerType,
-            triggerPayload: triggerPayload,
+          activeRoutineExecutor = executor;
+          RoutineSchedulerService().registerCurrentRunCancelHandler(
+            executor.cancel,
           );
+          try {
+            return await executor.executeAutonomousRoutine(
+              routine,
+              wasLockedInitially: wasLockedInitially,
+              triggerType: triggerType,
+              triggerPayload: triggerPayload,
+            );
+          } finally {
+            RoutineSchedulerService().setCurrentRunOutcome(
+              executor.lastRoutineOutcomeStatus,
+            );
+          }
         },
         onCancelExecution: () {
           activeRoutineExecutor?.cancel();

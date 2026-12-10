@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/routine_ledger_entry.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/routine_scheduler_service.dart';
 import 'package:private_agent/services/routine_service.dart';
 
@@ -313,6 +315,91 @@ void main() {
       expect(step2['action'], 'click_text');
       expect(step2['reasoning'], 'Tapping chat with Alice to read unread message');
       expect(step2['status'], 'success');
+    });
+  });
+
+  group('HITL Notify Level, Settings & Neutral hitl_timeout', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      HitlSettingsService().configureForTest();
+    });
+
+    test('RoutineTelegramNotifyLevel.hitlOnly allows HITL but suppresses automated telemetry', () {
+      expect(
+        RoutineTelegramNotifyLevel.fromName('hitlOnly'),
+        RoutineTelegramNotifyLevel.hitlOnly,
+      );
+      expect(
+        RoutineTelegramNotifyLevel.fromName('hitl_only'),
+        RoutineTelegramNotifyLevel.hitlOnly,
+      );
+
+      expect(RoutineTelegramNotifyLevel.off.allowsHitl, isFalse);
+      expect(RoutineTelegramNotifyLevel.hitlOnly.allowsHitl, isTrue);
+      expect(RoutineTelegramNotifyLevel.basic.allowsHitl, isTrue);
+      expect(RoutineTelegramNotifyLevel.important.allowsHitl, isTrue);
+      expect(RoutineTelegramNotifyLevel.detailed.allowsHitl, isTrue);
+
+      expect(RoutineTelegramNotifyLevel.off.sendsStatusSummary, isFalse);
+      expect(RoutineTelegramNotifyLevel.hitlOnly.sendsStatusSummary, isFalse);
+      expect(RoutineTelegramNotifyLevel.basic.sendsStatusSummary, isTrue);
+      expect(RoutineTelegramNotifyLevel.important.sendsStatusSummary, isTrue);
+      expect(RoutineTelegramNotifyLevel.detailed.sendsStatusSummary, isTrue);
+    });
+
+    test('HitlSettingsService clamps timeout to 5..300m and persists screenshot toggle', () async {
+      await HitlSettingsService().saveSettings(
+        timeoutMinutes: 1,
+        allowScreenshots: false,
+      );
+      expect(HitlSettingsService().timeoutMinutes, 5);
+      expect(HitlSettingsService().allowScreenshots, isFalse);
+
+      await HitlSettingsService().saveSettings(timeoutMinutes: 999);
+      expect(HitlSettingsService().timeoutMinutes, 300);
+
+      await HitlSettingsService().init(forceReload: true);
+      expect(HitlSettingsService().timeoutMinutes, 300);
+      expect(HitlSettingsService().allowScreenshots, isFalse);
+    });
+
+    test('RoutineService.recordRunResult treats hitl_timeout neutrally without incrementing consecutiveFailures', () async {
+      await RoutineService().init();
+      final r = AutonomousRoutine(
+        id: 'hitl_neutral_test',
+        name: 'HITL Neutral Test',
+        description: 'Test',
+        personaId: 'general_assistant',
+        goalPrompt: 'Goal',
+        successCriteria: 'Criteria',
+        guardrails: const RoutineGuardrails(pauseOnConsecutiveFailures: 3),
+        isEnabled: true,
+      );
+      await RoutineService().saveRoutine(r);
+
+      await RoutineService().recordRunResult(
+        r.id,
+        status: 'failed',
+        summary: 'err1',
+      );
+      await RoutineService().recordRunResult(
+        r.id,
+        status: 'failed',
+        summary: 'err2',
+      );
+      var updated = RoutineService().getRoutineById(r.id)!;
+      expect(updated.consecutiveFailures, 2);
+      expect(updated.isEnabled, isTrue);
+
+      await RoutineService().recordRunResult(
+        r.id,
+        status: 'hitl_timeout',
+        summary: 'No user reply in time',
+      );
+      updated = RoutineService().getRoutineById(r.id)!;
+      expect(updated.consecutiveFailures, 2);
+      expect(updated.isEnabled, isTrue);
+      expect(updated.lastRunStatus, 'hitl_timeout');
     });
   });
 }

@@ -2,6 +2,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../models/agent_action.dart';
 import '../models/agent_persona.dart';
 import '../models/chat_message.dart';
+import '../models/hitl_request.dart';
 import 'app_launcher_service.dart';
 import 'contacts_service.dart';
 import 'communication_service.dart';
@@ -37,6 +38,11 @@ class ActionHandler {
     void Function(int position)? onQueued,
     void Function(String)? onProgress,
     Future<bool> Function(String)? onConfirmationRequired,
+    Future<HumanInputResponse> Function(HumanInputRequest)?
+        onHumanInputRequired,
+    Future<bool> Function(HumanNotificationRequest)? onNotifyHuman,
+    HitlSuspendWaiter? onSuspendForHumanInput,
+    String? hitlChannelLabel,
   }) async {
     try {
       String result;
@@ -276,6 +282,10 @@ class ActionHandler {
                 shizukuService: _shizuku,
                 onProgress: onProgress,
                 onConfirmationRequired: onConfirmationRequired,
+                onHumanInputRequired: onHumanInputRequired,
+                onNotifyHuman: onNotifyHuman,
+                onSuspendForHumanInput: onSuspendForHumanInput,
+                hitlChannelLabel: hitlChannelLabel,
               );
               _currentExecutor = executor;
               try {

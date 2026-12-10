@@ -1375,11 +1375,21 @@ void main() {
 
         expect(find.text('Telegram Execution Updates'), findsOneWidget);
         expect(find.text('Off'), findsOneWidget);
+        expect(find.text('HITL Only'), findsOneWidget);
         expect(find.text('Basic'), findsOneWidget);
         expect(find.text('Important'), findsOneWidget);
         expect(find.text('Detailed'), findsOneWidget);
         expect(
           find.text(RoutineTelegramNotifyLevel.important.description),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('HITL Only'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('HITL Only'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(RoutineTelegramNotifyLevel.hitlOnly.description),
           findsOneWidget,
         );
 
