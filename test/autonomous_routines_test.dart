@@ -380,12 +380,12 @@ void main() {
       await RoutineService().recordRunResult(
         r.id,
         status: 'failed',
-        summary: 'err1',
+        failureReason: 'err1',
       );
       await RoutineService().recordRunResult(
         r.id,
         status: 'failed',
-        summary: 'err2',
+        failureReason: 'err2',
       );
       var updated = RoutineService().getRoutineById(r.id)!;
       expect(updated.consecutiveFailures, 2);
@@ -394,7 +394,7 @@ void main() {
       await RoutineService().recordRunResult(
         r.id,
         status: 'hitl_timeout',
-        summary: 'No user reply in time',
+        failureReason: 'No user reply in time',
       );
       updated = RoutineService().getRoutineById(r.id)!;
       expect(updated.consecutiveFailures, 2);

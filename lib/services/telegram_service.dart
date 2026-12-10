@@ -84,8 +84,7 @@ class TelegramService {
 
   _PendingPersonaSelection? _pendingPersonaSelection;
   final Map<String, _PendingCheckpoint> _pendingCheckpoints = {};
-  final Map<int, String> _messageIdToCheckpointId = {};
-  int _checkpointSeq = 0;
+  final Map<String, String> _messageIdToCheckpointId = {};
 
   final Set<String> _processedMessageIds = {};
   final Set<String> _processedCallbackIds = {};

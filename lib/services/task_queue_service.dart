@@ -185,6 +185,7 @@ class TaskQueueService {
       _resumeQueue.isNotEmpty;
   bool get hasQueuedTasks => _queue.isNotEmpty || _resumeQueue.isNotEmpty;
   bool get hasWaitingTasks => _waitingTasks.isNotEmpty;
+  bool get hasAnyTasks => isBusy || _waitingTasks.isNotEmpty;
   QueuedTaskInfo? get activeTask => _activeTask?.info;
   List<QueuedTaskInfo> get queuedTasks => List.unmodifiable([
         ..._resumeQueue.map((w) => w.entry.info),
