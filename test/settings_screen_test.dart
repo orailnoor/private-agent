@@ -9,6 +9,7 @@ import 'package:private_agent/screens/settings_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/telegram_service.dart';
 
@@ -186,6 +187,48 @@ void main() {
         expect(find.text('Screen Control is disabled').hitTestable(), findsOneWidget);
         expect(find.text('Open Accessibility Settings').hitTestable(), findsOneWidget);
         expect(isServiceRunningCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'displays and persists HITL response timeout and screenshot privacy toggle',
+      (WidgetTester tester) async {
+        HitlSettingsService().configureForTest(
+          timeoutMinutes: 10,
+          allowScreenshots: true,
+        );
+
+        await tester.pumpWidget(buildTestSettingsScreen());
+        await tester.pumpAndSettle();
+
+        final scrollViewFinder = find.byType(SingleChildScrollView);
+        final scrollView =
+            tester.widget<SingleChildScrollView>(scrollViewFinder);
+        final controller = scrollView.controller!;
+
+        for (var i = 0;
+            i < 20 &&
+                find.text('Allow HITL Screenshots')
+                    .hitTestable()
+                    .evaluate()
+                    .isEmpty &&
+                controller.position.pixels < controller.position.maxScrollExtent;
+            i++) {
+          await tester.drag(scrollViewFinder, const Offset(0, -350));
+          await tester.pumpAndSettle();
+        }
+
+        expect(
+          find.text('HITL Response Timeout (ask_human)').hitTestable(),
+          findsOneWidget,
+        );
+        final screenshotSwitch = find.text('Allow HITL Screenshots');
+        expect(screenshotSwitch.hitTestable(), findsOneWidget);
+
+        await tester.tap(screenshotSwitch);
+        await tester.pumpAndSettle();
+
+        expect(HitlSettingsService().allowScreenshots, isFalse);
       },
     );
   });

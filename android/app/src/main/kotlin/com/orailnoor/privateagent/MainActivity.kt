@@ -151,8 +151,9 @@ class MainActivity : FlutterActivity() {
         val tgText = intent?.getStringExtra("telegram_text")
         val tgChatId = intent?.getStringExtra("telegram_chat_id")
         val tgMsgId = intent?.getStringExtra("telegram_msg_id") ?: ""
+        val tgReplyToMsgId = intent?.getStringExtra("telegram_reply_to_msg_id") ?: ""
         if (!tgText.isNullOrEmpty() && !tgChatId.isNullOrEmpty()) {
-            deliverOrQueueTelegram(tgChatId, tgText, tgMsgId)
+            deliverOrQueueTelegram(tgChatId, tgText, tgMsgId, tgReplyToMsgId)
         }
     }
 
@@ -286,6 +287,8 @@ class MainActivity : FlutterActivity() {
                             put("chatId", m["chatId"] ?: "")
                             put("text", m["text"] ?: "")
                             put("messageId", m["messageId"] ?: "")
+                            val replyTo = m["replyToMessageId"] ?: ""
+                            if (replyTo.isNotEmpty()) put("replyToMessageId", replyTo)
                         }
                         arr.put(obj)
                     }
@@ -387,10 +390,18 @@ class MainActivity : FlutterActivity() {
                             val cId = obj.optString("chatId", "")
                             val txt = obj.optString("text", "")
                             val mId = obj.optString("messageId", "")
+                            val replyTo = obj.optString("replyToMessageId", "")
                             if (cId.isNotEmpty() && txt.isNotEmpty()) {
                                 val exists = pendingTelegramMessages.any { it["messageId"] == mId && mId.isNotEmpty() }
                                 if (!exists && (mId.isEmpty() || !seenTelegramMsgIds.contains(mId))) {
-                                    pendingTelegramMessages.add(mapOf("chatId" to cId, "text" to txt, "messageId" to mId))
+                                    pendingTelegramMessages.add(
+                                        buildMap {
+                                            put("chatId", cId)
+                                            put("text", txt)
+                                            put("messageId", mId)
+                                            if (replyTo.isNotEmpty()) put("replyToMessageId", replyTo)
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -542,9 +553,22 @@ class MainActivity : FlutterActivity() {
             persistTriggerEventQueue(context)
         }
 
-        fun dispatchTelegramMessage(context: android.content.Context, chatId: String, text: String, messageId: String) {
+        fun dispatchTelegramMessage(
+            context: android.content.Context,
+            chatId: String,
+            text: String,
+            messageId: String,
+            replyToMessageId: String? = null
+        ) {
             val appCtx = context.applicationContext
-            val msgMap = mapOf("chatId" to chatId, "text" to text, "messageId" to messageId)
+            val msgMap = buildMap<String, String> {
+                put("chatId", chatId)
+                put("text", text)
+                put("messageId", messageId)
+                if (!replyToMessageId.isNullOrEmpty()) {
+                    put("replyToMessageId", replyToMessageId)
+                }
+            }
             val alreadySeen = if (messageId.isNotEmpty()) !seenTelegramMsgIds.add(messageId) else false
             if (alreadySeen) {
                 android.util.Log.d("MainActivity", "Skipping duplicate Telegram messageId=$messageId")
@@ -769,11 +793,23 @@ class MainActivity : FlutterActivity() {
             dispatchRoutineTrigger(appCtx, routineId)
         }
 
-        private fun deliverOrQueueTelegram(chatId: String, text: String, messageId: String) {
+        private fun deliverOrQueueTelegram(
+            chatId: String,
+            text: String,
+            messageId: String,
+            replyToMessageId: String? = null
+        ) {
             if (messageId.isNotEmpty() && !seenTelegramMsgIds.add(messageId)) {
                 return
             }
-            val msgMap = mapOf("chatId" to chatId, "text" to text, "messageId" to messageId)
+            val msgMap = buildMap<String, String> {
+                put("chatId", chatId)
+                put("text", text)
+                put("messageId", messageId)
+                if (!replyToMessageId.isNullOrEmpty()) {
+                    put("replyToMessageId", replyToMessageId)
+                }
+            }
             val appCtx = currentActivity?.applicationContext
             if (appCtx != null) {
                 synchronized(pendingTelegramMessages) {
@@ -1225,6 +1261,17 @@ class MainActivity : FlutterActivity() {
                         "moveTaskToBack" -> {
                             currentActivity?.moveTaskToBack(true)
                             result.success(true)
+                        }
+
+                        "bringAppToForeground" -> {
+                            val bringIntent = Intent(appCtx, MainActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                )
+                            }
+                            result.success(AgentEngineManager.launchActivityFromBackground(appCtx, bringIntent))
                         }
 
                         "setKeepScreenOn" -> {

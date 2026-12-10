@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../services/in_app_hitl_service.dart';
 import '../services/task_history_logger.dart';
 import '../services/task_queue_service.dart';
 
@@ -191,7 +192,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     return ValueListenableBuilder<TaskQueueSnapshot>(
       valueListenable: TaskQueueService().snapshotNotifier,
       builder: (context, snapshot, _) {
-        if (!snapshot.isBusy) {
+        if (!snapshot.hasAnyTasks) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(32),
@@ -210,7 +211,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Tasks from App Chat, Telegram, and Routines run in FIFO order and can be stopped or cancelled here.',
+                    'Tasks from App Chat, Telegram, and Routines run in FIFO order, yield while awaiting human input, and can be managed here.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13,
@@ -224,6 +225,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
         }
 
         final activeTask = snapshot.activeTask;
+        final waitingTasks = snapshot.waitingTasks;
         final queuedTasks = snapshot.queuedTasks;
 
         return Column(
@@ -233,7 +235,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
               child: Row(
                 children: [
                   Text(
-                    '${activeTask != null ? 1 : 0} running · ${queuedTasks.length} queued',
+                    '${activeTask != null ? 1 : 0} running · ${waitingTasks.length} waiting · ${queuedTasks.length} queued',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -241,14 +243,16 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                     ),
                   ),
                   const Spacer(),
-                  if (snapshot.totalCount > 1 || queuedTasks.isNotEmpty)
+                  if (snapshot.totalCount > 1 ||
+                      queuedTasks.isNotEmpty ||
+                      waitingTasks.isNotEmpty)
                     TextButton.icon(
                       onPressed: () {
                         final res = TaskQueueService().cancelAll();
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              'Stopped active task and cleared ${res.clearedQueuedCount} queued item(s).',
+                              'Stopped active task and cleared ${res.clearedQueuedCount} waiting/queued item(s).',
                             ),
                           ),
                         );
@@ -272,6 +276,23 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                       task: activeTask,
                       isActive: true,
                     ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (waitingTasks.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8, left: 2),
+                      child: Text(
+                        'WAITING FOR HUMAN INPUT (${waitingTasks.length})',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.8,
+                          color: Colors.amber.shade700,
+                        ),
+                      ),
+                    ),
+                    for (final waitingTask in waitingTasks)
+                      _buildWaitingTaskCard(context, task: waitingTask),
                     const SizedBox(height: 12),
                   ],
                   if (queuedTasks.isNotEmpty) ...[
@@ -301,6 +322,165 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildWaitingTaskCard(
+    BuildContext context, {
+    required QueuedTaskInfo task,
+  }) {
+    final meta = _sourceMeta(task.source);
+    final isInApp = task.hitlOrigin == 'in_app';
+    final remaining = task.expiresAt?.difference(DateTime.now());
+    final String remainingText;
+    if (remaining == null) {
+      remainingText = 'active wait';
+    } else if (remaining.isNegative) {
+      remainingText = 'expiring soon';
+    } else if (remaining.inMinutes >= 60) {
+      remainingText =
+          '${remaining.inHours}h ${remaining.inMinutes % 60}m left';
+    } else if (remaining.inMinutes >= 1) {
+      remainingText = '${remaining.inMinutes}m left';
+    } else {
+      remainingText = '${remaining.inSeconds.clamp(1, 59)}s left';
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: Colors.amber.withValues(alpha: 0.6),
+          width: 1.4,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'WAITING REPLY',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.amber.shade800,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: meta.color.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(meta.icon, size: 11, color: meta.color),
+                      const SizedBox(width: 4),
+                      Text(
+                        isInApp ? 'In-App' : 'Telegram',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: meta.color,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  remainingText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.onSurface.withValues(
+                          alpha: 0.65,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              task.title,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            if (task.hitlQuestion != null &&
+                task.hitlQuestion!.trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                task.hitlQuestion!.trim(),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Theme.of(context).colorScheme.onSurface.withValues(
+                        alpha: 0.78,
+                      ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: () {
+                    final cancelled = TaskQueueService().cancelWaitingTask(
+                      task.id,
+                    );
+                    if (cancelled) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Cancelled waiting task "${task.title}".',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(
+                    Icons.cancel_outlined,
+                    size: 16,
+                    color: Colors.redAccent,
+                  ),
+                  label: const Text(
+                    'Cancel',
+                    style: TextStyle(
+                      color: Colors.redAccent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (isInApp && task.checkpointId != null) ...[
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: () => InAppHitlService().showPendingPrompt(
+                      task.checkpointId!,
+                    ),
+                    icon: const Icon(Icons.reply_rounded, size: 16),
+                    label: const Text('Respond'),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1163,6 +1343,10 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
         return Icons.fact_check_outlined;
       case 'supervised_checkpoint':
         return Icons.security;
+      case 'ask_human':
+        return Icons.help_outline_rounded;
+      case 'notify_user':
+        return Icons.notifications_active_outlined;
       case 'done':
         return Icons.check_circle_outline;
       default:

@@ -7,6 +7,8 @@ import 'config/feature_flags.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'services/agent_runtime_service.dart';
+import 'services/in_app_hitl_service.dart';
+import 'services/notification_service.dart';
 import 'overlay_main.dart';
 
 @pragma("vm:entry-point")
@@ -78,6 +80,10 @@ void main() async {
     }
   }
 
+  NotificationService().onNotificationTap =
+      (payload) => InAppHitlService().handleNotificationPayload(payload);
+  await NotificationService().init();
+
   runApp(PrivateAgentApp(onboardingCompleted: onboardingCompleted));
 }
 
@@ -91,6 +97,7 @@ class PrivateAgentApp extends StatelessWidget {
       valueListenable: themeNotifier,
       builder: (context, ThemeMode currentMode, child) {
         return MaterialApp(
+          navigatorKey: InAppHitlService().navigatorKey,
           title: 'PrivateAgent',
           debugShowCheckedModeBanner: false,
           themeMode: currentMode,

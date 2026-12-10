@@ -5,10 +5,12 @@ import '../models/custom_skill.dart';
 import '../models/persona_memory.dart';
 import '../services/ai_service.dart';
 import '../services/custom_skill_service.dart';
+import '../services/in_app_hitl_service.dart';
 import '../services/persona_memory_service.dart';
 import '../services/persona_service.dart';
 import '../services/routine_scheduler_service.dart';
 import '../services/routine_service.dart';
+import '../services/task_queue_service.dart';
 import '../services/trigger_registry.dart';
 import '../widgets/ai_composer_sheet.dart';
 import '../widgets/compact_hub_ui.dart';
@@ -2225,43 +2227,70 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
               ],
             ),
           ),
-          CompactActionFooter(
-            actions: [
-              HubRowAction(
-                icon: Icons.play_arrow_rounded,
-                label: isTriggering ? 'Running...' : 'Run Now',
-                isHighlighted: true,
-                isLoading: isTriggering,
-                onPressed: isTriggering
-                    ? null
-                    : () async {
-                        setState(() => _triggeringRoutineId = routine.id);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                                'Triggering routine: "${routine.name}"...'),
-                          ),
-                        );
-                        final res = await _schedulerService.triggerRoutine(
-                          routine.id,
-                          isManual: true,
-                        );
-                        if (mounted) {
-                          setState(() => _triggeringRoutineId = null);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Routine completed: $res')),
-                          );
-                          await _loadData();
-                        }
-                      },
-              ),
-              HubRowAction(
-                icon: Icons.edit_rounded,
-                label: 'Edit',
-                onPressed: () => _openRoutineEditor(routine),
-              ),
-            ],
-            overflowActions: [
+          ValueListenableBuilder<TaskQueueSnapshot>(
+            valueListenable: TaskQueueService().snapshotNotifier,
+            builder: (context, queueSnap, _) {
+              QueuedTaskInfo? waitingForRoutine;
+              for (final w in queueSnap.waitingTasks) {
+                if (w.routineId == routine.id) {
+                  waitingForRoutine = w;
+                  break;
+                }
+              }
+              final canAnswerInApp = waitingForRoutine != null &&
+                  waitingForRoutine.hitlOrigin == 'in_app' &&
+                  waitingForRoutine.checkpointId != null;
+
+              return CompactActionFooter(
+                actions: [
+                  if (waitingForRoutine != null)
+                    HubRowAction(
+                      icon: Icons.mark_chat_unread_outlined,
+                      label: canAnswerInApp ? 'Answer Prompt' : 'Waiting Reply',
+                      isHighlighted: true,
+                      onPressed: canAnswerInApp
+                          ? () => InAppHitlService().showPendingPrompt(
+                                waitingForRoutine!.checkpointId!,
+                              )
+                          : null,
+                    )
+                  else
+                    HubRowAction(
+                      icon: Icons.play_arrow_rounded,
+                      label: isTriggering ? 'Running...' : 'Run Now',
+                      isHighlighted: true,
+                      isLoading: isTriggering,
+                      onPressed: isTriggering
+                          ? null
+                          : () async {
+                              setState(() => _triggeringRoutineId = routine.id);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                      'Triggering routine: "${routine.name}"...'),
+                                ),
+                              );
+                              final res = await _schedulerService.triggerRoutine(
+                                routine.id,
+                                isManual: true,
+                              );
+                              if (mounted) {
+                                setState(() => _triggeringRoutineId = null);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text('Routine completed: $res')),
+                                );
+                                await _loadData();
+                              }
+                            },
+                    ),
+                  HubRowAction(
+                    icon: Icons.edit_rounded,
+                    label: 'Edit',
+                    onPressed: () => _openRoutineEditor(routine),
+                  ),
+                ],
+                overflowActions: [
               HubOverflowAction(
                 value: 'export',
                 icon: Icons.ios_share_rounded,
@@ -2271,14 +2300,16 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
                   routineIds: {routine.id},
                 ),
               ),
-              HubOverflowAction(
-                value: 'delete',
-                icon: Icons.delete_outline_rounded,
-                label: 'Delete Routine',
-                isDestructive: true,
-                onSelected: () => _confirmDeleteRoutine(routine),
-              ),
-            ],
+                  HubOverflowAction(
+                    value: 'delete',
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Delete Routine',
+                    isDestructive: true,
+                    onSelected: () => _confirmDeleteRoutine(routine),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -2290,7 +2321,8 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
     final bool isOk = status == 'success' || status == 'max_steps';
     final bool isNeutral = status == 'cancelled' ||
         status == 'postponed' ||
-        status == 'skipped';
+        status == 'skipped' ||
+        status == 'hitl_timeout';
     final IconData icon = isOk
         ? Icons.check_circle_outline_rounded
         : (isNeutral

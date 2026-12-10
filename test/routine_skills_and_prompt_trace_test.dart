@@ -10,18 +10,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/custom_skill.dart';
+import 'package:private_agent/models/hitl_request.dart';
 import 'package:private_agent/screens/settings_screen.dart';
 import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/routine_ledger_service.dart';
 import 'package:private_agent/services/routine_service.dart';
 import 'package:private_agent/services/screen_automation_service.dart';
 import 'package:private_agent/services/shizuku_service.dart';
+import 'package:private_agent/services/skill_memory_service.dart';
 import 'package:private_agent/services/skill_router_service.dart';
 import 'package:private_agent/services/task_executor.dart';
 import 'package:private_agent/services/task_history_logger.dart';
@@ -90,6 +93,9 @@ void main() {
   late List<String> typedTexts;
   late List<String> logToNativeCalls;
   late bool Function(String text)? clickByTextOverride;
+  late bool Function(String text)? typeTextOverride;
+  late List<Map<String, dynamic>>? screenDumpOverride;
+  late int pressBackCount;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -98,6 +104,9 @@ void main() {
     typedTexts = [];
     logToNativeCalls = [];
     clickByTextOverride = null;
+    typeTextOverride = null;
+    screenDumpOverride = null;
+    pressBackCount = 0;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProviderChannel, (MethodCall call) async {
@@ -123,12 +132,14 @@ void main() {
         case 'setKeepScreenOn':
         case 'setTaskKeepAwake':
         case 'setShowWhenLocked':
-        case 'pressBack':
         case 'pressHome':
         case 'scroll':
         case 'swipe':
         case 'wakeScreen':
         case 'dismissKeyguard':
+          return true;
+        case 'pressBack':
+          pressBackCount++;
           return true;
         case 'logToNative':
           final msg = (call.arguments as Map?)?['message']?.toString() ?? '';
@@ -141,7 +152,7 @@ void main() {
         case 'typeText':
           final text = (call.arguments as Map?)?['text']?.toString() ?? '';
           typedTexts.add(text);
-          return true;
+          return typeTextOverride?.call(text) ?? true;
         case 'isKeyguardLocked':
         case 'isNotificationAccessEnabled':
         case 'checkOverlayPermission':
@@ -158,30 +169,31 @@ void main() {
         case 'getCurrentPackage':
           return 'com.example.target';
         case 'dumpScreen':
-          return [
-            {
-              'text': 'Submit Report',
-              'contentDescription': '',
-              'className': 'android.widget.Button',
-              'isClickable': true,
-              'isEditable': false,
-              'isScrollable': false,
-              'bounds': {'left': 100, 'top': 500, 'right': 400, 'bottom': 600},
-              'index': 0,
-              'depth': 1,
-            },
-            {
-              'text': 'Battery 92 percent',
-              'contentDescription': '',
-              'className': 'android.widget.TextView',
-              'isClickable': false,
-              'isEditable': false,
-              'isScrollable': false,
-              'bounds': {'left': 0, 'top': 0, 'right': 200, 'bottom': 40},
-              'index': 1,
-              'depth': 1,
-            },
-          ];
+          return screenDumpOverride ??
+              [
+                {
+                  'text': 'Submit Report',
+                  'contentDescription': '',
+                  'className': 'android.widget.Button',
+                  'isClickable': true,
+                  'isEditable': false,
+                  'isScrollable': false,
+                  'bounds': {'left': 100, 'top': 500, 'right': 400, 'bottom': 600},
+                  'index': 0,
+                  'depth': 1,
+                },
+                {
+                  'text': 'Battery 92 percent',
+                  'contentDescription': '',
+                  'className': 'android.widget.TextView',
+                  'isClickable': false,
+                  'isEditable': false,
+                  'isScrollable': false,
+                  'bounds': {'left': 0, 'top': 0, 'right': 200, 'bottom': 40},
+                  'index': 1,
+                  'depth': 1,
+                },
+              ];
         default:
           return null;
       }
@@ -998,6 +1010,351 @@ void main() {
       await tester.ensureVisible(copyDebugFinder);
       await tester.pumpAndSettle();
       expect(copyDebugFinder, findsOneWidget);
+    });
+  });
+
+  group('Agentic HITL Tools Executor Safeguards', () {
+    test('injects ask_human/notify_user tools only when HITL channel is active and records hitl debug section', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+
+      final disabledAi = _StubTraceAiService(
+        (sys, prompt, idx) => jsonEncode({
+          'action': 'done',
+          'params': {},
+          'reasoning': 'Done',
+          'is_complete': true,
+          'final_response': 'Completed without HITL',
+        }),
+        verboseTraceFlag: true,
+      );
+      final disabledExec = TaskExecutor(
+        aiService: disabledAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+      );
+      await disabledExec.executeTask('Read dashboard');
+      expect(
+        disabledAi.calls.every((c) => !c.systemPrompt.contains('ask_human')),
+        isTrue,
+      );
+      expect(
+        disabledAi.calls.every((c) => !c.systemPrompt.contains('notify_user')),
+        isTrue,
+      );
+
+      final enabledAi = _StubTraceAiService(
+        (sys, prompt, idx) => jsonEncode({
+          'action': 'done',
+          'params': {},
+          'reasoning': 'Done',
+          'is_complete': true,
+          'final_response': 'Completed with HITL',
+        }),
+        verboseTraceFlag: true,
+      );
+      final enabledExec = TaskExecutor(
+        aiService: enabledAi,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (_) async =>
+            HumanInputResponse.answeredValue('ok', channel: 'in_app'),
+        onNotifyHuman: (_) async => true,
+        hitlChannelLabel: 'In-App',
+      );
+      await enabledExec.executeTask('Pay monthly bill');
+      final stepCall = enabledAi.calls.firstWhere(
+        (c) => c.systemPrompt.contains('You are a phone automation agent'),
+      );
+      expect(stepCall.systemPrompt, contains('ask_human'));
+      expect(stepCall.systemPrompt, contains('notify_user'));
+
+      final history = await TaskHistoryLogger.readHistory();
+      final trace = history.first['trace'] as List<dynamic>;
+      final stepEntry = trace.whereType<Map>().lastWhere(
+            (e) => e['action'] == 'done',
+          );
+      final debug = stepEntry['debug'] as Map<String, dynamic>;
+      expect(debug['injected_sections'], contains('hitl'));
+    });
+
+    test('ask_human redacts sensitive secrets from traces/history, skips SkillMemory caching, and supports notify_user + is_complete', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+      final ai = _StubTraceAiService(
+        (sys, prompt, idx) {
+          if (idx == 0) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Enter OTP code',
+                'input_type': 'text',
+                'sensitive': true,
+              },
+              'reasoning': 'Need OTP from user',
+              'is_complete': false,
+            });
+          }
+          if (idx == 1) {
+            return jsonEncode({
+              'action': 'type_text',
+              'params': {'text': '991420'},
+              'reasoning': 'Typing user OTP',
+              'is_complete': false,
+            });
+          }
+          return jsonEncode({
+            'action': 'notify_user',
+            'params': {'message': 'Transfer submitted safely'},
+            'reasoning': 'Notifying user of completion',
+            'is_complete': true,
+            'final_response': 'Transfer complete',
+          });
+        },
+        verboseTraceFlag: true,
+      );
+
+      final notifications = <HumanNotificationRequest>[];
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (req) async {
+          expect(req.sensitive, isTrue);
+          return HumanInputResponse.answeredValue('991420', channel: 'in_app');
+        },
+        onNotifyHuman: (req) async {
+          notifications.add(req);
+          return true;
+        },
+        hitlChannelLabel: 'In-App',
+      );
+
+      final outcome = await exec.executeTask('Verify OTP and send transfer');
+      expect(outcome, 'Transfer complete');
+      expect(notifications.length, 1);
+      expect(notifications.first.message, 'Transfer submitted safely');
+      // Live LLM step 2 saw the real OTP to type it
+      expect(ai.calls[1].prompt, contains('HUMAN REPLY: 991420'));
+      // Next prompt and persisted history/traces must NEVER leak the secret
+      expect(typedTexts, contains('991420'));
+
+      final history = await TaskHistoryLogger.readHistory();
+      final encodedLatest = jsonEncode(history.first);
+      expect(encodedLatest, isNot(contains('991420')));
+      expect(encodedLatest, contains('[REDACTED'));
+
+      // SkillMemory must NOT auto-save sessions that relied on ask_human
+      expect(
+        await SkillMemoryService().findSkill('Verify OTP and send transfer'),
+        isNull,
+      );
+    });
+
+    test('routine pauses maxDurationSeconds during ask_human wait, skips post-HITL evaluator, and returns hitl_timeout neutrally', () async {
+      HitlSettingsService().configureForTest();
+      await PersonaService().init();
+      const routine = AutonomousRoutine(
+        id: 'r_hitl_pause',
+        name: 'HITL Pause Routine',
+        description: 'Test paused timer',
+        personaId: 'general_assistant',
+        goalPrompt: 'Submit report after user input',
+        successCriteria: 'Report submitted',
+        guardrails: RoutineGuardrails(
+          maxStepsPerRun: 5,
+          maxDurationSeconds: 5,
+        ),
+        isEnabled: true,
+      );
+
+      final ai = _StubTraceAiService(
+        (sys, prompt, idx) {
+          if (idx == 0) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Proceed with submission?',
+                'input_type': 'confirm',
+              },
+              'reasoning': 'Need confirmation',
+              'is_complete': false,
+            });
+          }
+          if (idx == 1) {
+            return jsonEncode({
+              'action': 'ask_human',
+              'params': {
+                'question': 'Confirm final amount?',
+                'input_type': 'confirm',
+              },
+              'reasoning': 'Ask second confirm',
+              'is_complete': false,
+            });
+          }
+          return jsonEncode({
+            'action': 'done',
+            'params': {},
+            'reasoning': 'Timed out, wrapping up safely',
+            'is_complete': true,
+            'final_response': 'Skipped unconfirmed action safely.',
+          });
+        },
+      );
+
+      int askCallCount = 0;
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onHumanInputRequired: (req) async {
+          askCallCount++;
+          if (askCallCount == 1) {
+            // Longer than maxDurationSeconds (5s), yet active stopwatch is paused!
+            await Future<void>.delayed(const Duration(milliseconds: 5150));
+            return HumanInputResponse.approvedChoice(
+              approved: true,
+              channel: 'telegram',
+              waitDurationMs: 5150,
+            );
+          }
+          return HumanInputResponse.timedOut(
+            channel: 'telegram',
+            waitDurationMs: 60000,
+          );
+        },
+        onNotifyHuman: (_) async => true,
+        hitlChannelLabel: 'Telegram',
+      );
+
+      final res = await exec.executeAutonomousRoutine(routine);
+      expect(res, 'Skipped unconfirmed action safely.');
+      // Exact 3 loop LLM calls: no spurious evaluator call right after ask_human!
+      final actionLoopCalls = ai.calls
+          .where((c) => c.systemPrompt.contains('You are a phone automation agent'))
+          .toList();
+      final evaluatorCalls = ai.calls
+          .where((c) => c.systemPrompt.contains('task evaluation auditor'))
+          .toList();
+      expect(actionLoopCalls.length, 3);
+      expect(evaluatorCalls, isEmpty);
+      expect(exec.lastRoutineOutcomeStatus, 'hitl_timeout');
+    });
+
+    test('type_text failure does not trigger press_back even with keyboard visible, warns after repeated failures, and evaluator retries malformed JSON', () async {
+      CustomSkillService().configureForTest(
+        initialSkills: const [],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+      await PersonaService().init();
+
+      screenDumpOverride = [
+        {
+          'text': 'Type a message (Gboard keyboard)',
+          'contentDescription': '',
+          'className': 'android.widget.EditText',
+          'isClickable': true,
+          'isEditable': true,
+          'isScrollable': false,
+          'bounds': {'left': 50, 'top': 1800, 'right': 900, 'bottom': 1950},
+          'index': 0,
+          'depth': 1,
+        },
+      ];
+      int typeAttempts = 0;
+      typeTextOverride = (_) {
+        typeAttempts++;
+        return typeAttempts >= 3; // Fails on first two attempts, succeeds on 3rd
+      };
+
+      int evalAttempts = 0;
+      final evalReasonings = <String>[];
+      int stepCallCount = 0;
+      String? thirdStepPrompt;
+
+      final ai = _StubTraceAiService((sys, prompt, idx) {
+        if (sys.contains('task evaluation auditor')) {
+          evalAttempts++;
+          if (evalAttempts == 1) {
+            return 'Here is my analysis: not json at all';
+          }
+          if (evalAttempts == 2) {
+            // Repaired seamlessly via parse retry
+            return jsonEncode({
+              'criteria_met': false,
+              'reasoning': 'Message not typed yet.',
+            });
+          }
+          if (evalAttempts == 3) {
+            // Unquoted value repaired directly by extractJsonObject
+            return '{\n  "criteria_met": false,\n  "reasoning": The response typing failed (Step 2) and no message was sent.\n}';
+          }
+          return jsonEncode({
+            'criteria_met': true,
+            'reasoning': 'Message typed successfully.',
+          });
+        }
+
+        stepCallCount++;
+        if (stepCallCount <= 2) {
+          return jsonEncode({
+            'action': 'type_text',
+            'params': {'text': 'Sure, we can discuss.'},
+            'reasoning': 'Type reply in chat',
+            'is_complete': false,
+          });
+        }
+        thirdStepPrompt ??= prompt;
+        return jsonEncode({
+          'action': 'type_text',
+          'params': {'text': 'Sure, we can discuss.'},
+          'reasoning': 'Focus and retry typing reply',
+          'is_complete': false,
+        });
+      });
+
+      const routine = AutonomousRoutine(
+        id: 'type_recovery_eval_retry',
+        name: 'WhatsApp Reply Routine',
+        description: 'Tests type_text recovery without press_back and evaluator JSON resilience',
+        personaId: 'general_assistant',
+        goalPrompt: 'Reply to query on screen',
+        successCriteria: 'Reply typed in field',
+        guardrails: RoutineGuardrails(maxStepsPerRun: 6),
+        isEnabled: true,
+      );
+
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onRoutineProgress: (u) {
+          if (u.kind == 'evaluator' && u.reasoning != null) {
+            evalReasonings.add(u.reasoning!);
+          }
+        },
+      );
+
+      final res = await exec.executeAutonomousRoutine(routine);
+      expect(res, 'Done.');
+      expect(pressBackCount, 0);
+      expect(typeAttempts, 3);
+      expect(thirdStepPrompt, contains('type_text has failed 2 time(s)'));
+      expect(evalReasonings, contains('Message not typed yet.'));
+      expect(
+        evalReasonings,
+        contains('The response typing failed (Step 2) and no message was sent.'),
+      );
+      expect(
+        evalReasonings.any((r) => r.contains('FormatException')),
+        isFalse,
+      );
     });
   });
 }

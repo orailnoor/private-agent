@@ -14,7 +14,9 @@ import '../models/saved_skill.dart';
 import '../models/custom_skill.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
+import '../models/hitl_request.dart';
 import '../models/routine_trigger.dart';
+import 'hitl_settings_service.dart';
 import 'persona_service.dart';
 import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
@@ -72,12 +74,28 @@ class TaskExecutor {
   /// Callback to request user confirmation at sensitive checkpoints
   final Future<bool> Function(String prompt)? onConfirmationRequired;
 
+  /// Callback to request structured human input (`confirm`, `choice`, `text`)
+  /// during task or routine execution.
+  final Future<HumanInputResponse> Function(HumanInputRequest request)?
+      onHumanInputRequired;
+
+  /// Callback to deliver non-blocking progress notifications to the user.
+  final Future<bool> Function(HumanNotificationRequest notification)?
+      onNotifyHuman;
+
+  /// Optional suspend/yield wrapper invoked around [onHumanInputRequired] so
+  /// long human waits release queued screen slots and wake locks.
+  final HitlSuspendWaiter? onSuspendForHumanInput;
+
+  /// Human-readable label for the active HITL channel (e.g. `'In-App'`, `'Telegram'`).
+  final String? hitlChannelLabel;
+
   /// Set to true to cancel the running task
   bool _cancelled = false;
   Completer<void>? _cancelCompleter;
 
   /// Explicit outcome status of the latest [executeAutonomousRoutine] invocation:
-  /// `'success'`, `'failed'`, `'cancelled'`, `'timeout'`, or `'max_steps'`.
+  /// `'success'`, `'failed'`, `'cancelled'`, `'timeout'`, `'hitl_timeout'`, or `'max_steps'`.
   String? lastRoutineOutcomeStatus;
 
   TaskExecutor({
@@ -89,6 +107,10 @@ class TaskExecutor {
     this.onProgress,
     this.onRoutineProgress,
     this.onConfirmationRequired,
+    this.onHumanInputRequired,
+    this.onNotifyHuman,
+    this.onSuspendForHumanInput,
+    this.hitlChannelLabel,
   }) : _aiService = aiService,
        _screenService = screenService,
        _appLauncher = appLauncher,
@@ -177,6 +199,54 @@ Rules:
 - If stuck after 3 attempts, set is_complete=true and explain in reasoning.
 - Keep reasoning very brief (1 sentence)
 ''';
+
+  bool get isHitlEnabled =>
+      onHumanInputRequired != null || onNotifyHuman != null;
+
+  String _buildTaskSystemPrompt() {
+    if (!isHitlEnabled) return _taskSystemPrompt;
+    final buf = StringBuffer(_taskSystemPrompt);
+    final channelDesc = hitlChannelLabel ?? 'Active User Channel';
+    buf.writeln('\nHUMAN-IN-THE-LOOP TOOLS (Channel: $channelDesc):');
+    if (onNotifyHuman != null) {
+      buf.writeln(
+        '- notify_user: {"message": "concise status update", "include_screenshot": false} - Send a non-blocking update to the user and immediately continue working (do not wait for a reply).',
+      );
+    }
+    if (onHumanInputRequired != null) {
+      buf.writeln(
+        '- ask_human: {"question": "clear question for user", "input_type": "confirm|choice|text", "options": ["Option A", "Option B"], "include_screenshot": true, "sensitive": false} - Pause execution and wait for user approval, missing info, CAPTCHA/2FA/OTP (set "sensitive": true for OTP/passwords/secret codes so values are redacted from logs/memory), or a choice. Set is_complete=false when calling ask_human.',
+      );
+    }
+    buf.writeln(
+      'HITL Rules:\n'
+      '- Only call ask_human when genuinely blocked, facing ambiguity, missing required details/2FA, or before high-risk irreversible actions (purchases, deletions, unfamiliar recipients).\n'
+      '- When ask_human returns HUMAN REPLY, act immediately on the provided answer on your next step.',
+    );
+    return buf.toString();
+  }
+
+  static String _redactSensitiveText(String text, List<String> secrets) {
+    var out = text;
+    for (final s in secrets) {
+      if (s.isNotEmpty) {
+        out = out.replaceAll(s, '[REDACTED]');
+      }
+    }
+    return out;
+  }
+
+  static String _formatWaitDurationForPrompt(int? durationMs) {
+    if (durationMs == null || durationMs < 1000) return '';
+    final d = Duration(milliseconds: durationMs);
+    if (d.inMinutes >= 60) {
+      return '${d.inHours}h ${d.inMinutes % 60}m';
+    }
+    if (d.inMinutes >= 1) {
+      return '${d.inMinutes}m ${d.inSeconds % 60}s';
+    }
+    return '${d.inSeconds}s';
+  }
 
   /// Extract JSON safely even if wrapped in markdown or conversational text
   String _extractJson(String text) => AiService.extractJsonObject(text);
@@ -393,6 +463,11 @@ Rules:
       int consecutiveFailures = 0;
       String lastFailedAction = '';
       final List<ActionStep> executedSteps = [];
+      final Map<String, int> actionFailureCounts = {};
+      bool usedAskHuman = false;
+      bool skipNextScreenStall = false;
+      String? pendingHitlPromptResult;
+      final List<String> sensitiveValues = [];
 
       if (shortcut != null && shortcut.isNotEmpty) {
         results.add('Using navigation shortcut: ${shortcut.length} steps');
@@ -504,29 +579,39 @@ Rules:
         if (screenContent == null || _cancelled) {
           return 'Task cancelled.';
         }
-        if (step > 0 && screenContent == lastScreenContent) {
+        if (skipNextScreenStall) {
+          unchangedScreenCount = 0;
+          skipNextScreenStall = false;
+        } else if (step > 0 && screenContent == lastScreenContent) {
           unchangedScreenCount++;
         } else {
           unchangedScreenCount = 0;
         }
         lastScreenContent = screenContent;
+        final safeScreenForTrace =
+            _redactSensitiveText(screenContent, sensitiveValues);
         await _logExecutionDiagnostic(
           'SCREEN_DUMP_STEP_${step + 1}',
-          screenContent,
+          safeScreenForTrace,
         );
 
         // Determine executed history & previous result string
         final historyBlock = executedActionHistory.isNotEmpty
             ? '\nEXECUTED ACTIONS SO FAR:\n${executedActionHistory.skip(executedActionHistory.length > 6 ? executedActionHistory.length - 6 : 0).join('\n')}\n'
             : '';
-        final prevResultStr = step > 0 && results.isNotEmpty
-            ? '\nPREVIOUS ACTION RESULT: ${results.last}\n'
+        final effectivePrevResult =
+            pendingHitlPromptResult ??
+            (step > 0 && results.isNotEmpty ? results.last : null);
+        pendingHitlPromptResult = null;
+        final prevResultStr = effectivePrevResult != null
+            ? '\nPREVIOUS ACTION RESULT: $effectivePrevResult\n'
             : '';
 
         // Build failure hint if agent is stuck in a loop
         final failureHint = _buildLoopAndStuckWarning(
           consecutiveFailures: consecutiveFailures,
           unchangedScreenCount: unchangedScreenCount,
+          actionFailureCounts: actionFailureCounts,
         );
 
         // Check recipe step and confirmation checkpoint
@@ -580,6 +665,7 @@ CURRENT SCREEN TEXT DUMP:
 $screenContent$prevResultStr$failureHint
 Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. What is the next action?''';
 
+        final scrubbedPrompt = _redactSensitiveText(prompt, sensitiveValues);
         inFlightStepDebug = _aiService.enableVerbosePromptTrace
             ? _buildStepDebugPayload(
                 executionMode: isSandboxMode ? 'sandbox_task' : 'direct_task',
@@ -590,13 +676,14 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
                 hasMemoryBlock: memoryBlock.isNotEmpty,
                 recipeDirective: recipeDirective,
                 hasHistoryBlock: historyBlock.isNotEmpty,
-                screenContent: screenContent,
-                prompt: prompt,
+                hasHitlTools: isHitlEnabled,
+                screenContent: safeScreenForTrace,
+                prompt: scrubbedPrompt,
                 rawResponse: '',
                 tokens: 0,
               )
             : null;
-        await _logExecutionDiagnostic('AI_PROMPT_STEP_${step + 1}', prompt);
+        await _logExecutionDiagnostic('AI_PROMPT_STEP_${step + 1}', scrubbedPrompt);
 
         // 3. Get AI response — races against cancel signal so Stop works immediately
         String response;
@@ -618,7 +705,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           final aiFuture = AiService.runWithCancellationCheck(
             () => _cancelled,
             () => _aiService.sendTaskMessage(
-              _taskSystemPrompt,
+              _buildTaskSystemPrompt(),
               prompt,
               temperatureOverride: effectivePersona.temperatureOverride,
             ),
@@ -726,7 +813,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               AiService.runWithCancellationCheck(
                 () => _cancelled,
                 () => _aiService.sendTaskMessage(
-                  _taskSystemPrompt,
+                  _buildTaskSystemPrompt(),
                   prompt,
                   temperatureOverride: effectivePersona.temperatureOverride,
                 ),
@@ -840,6 +927,11 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
         }
         lastAction = action; // Track for adaptive delay
 
+        final scrubbedRawResponse = _redactSensitiveText(response, sensitiveValues);
+        final scrubbedPromptForDebug = _redactSensitiveText(
+          prompt,
+          sensitiveValues,
+        );
         final stepDebugPayload = _aiService.enableVerbosePromptTrace
             ? _buildStepDebugPayload(
                 executionMode: isSandboxMode ? 'sandbox_task' : 'direct_task',
@@ -850,14 +942,175 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
                 hasMemoryBlock: memoryBlock.isNotEmpty,
                 recipeDirective: recipeDirective,
                 hasHistoryBlock: historyBlock.isNotEmpty,
-                screenContent: screenContent,
-                prompt: prompt,
-                rawResponse: response,
+                hasHitlTools: isHitlEnabled,
+                screenContent: safeScreenForTrace,
+                prompt: scrubbedPromptForDebug,
+                rawResponse: scrubbedRawResponse,
                 tokens: stepTokens,
                 llmDurationMs: stepLlmDurationMs,
               )
             : null;
         inFlightStepDebug = stepDebugPayload;
+
+        // 4.5 Handle native HITL tools before screen-action execution / is_complete
+        if (action == SkillActionTypes.notifyUser) {
+          final notifyOutcome = await _handleNotifyUserAction(
+            params: params,
+            reasoning: reasoning,
+            taskTitle: userGoal,
+          );
+          if (_cancelled) {
+            return 'Task cancelled.';
+          }
+          final safeParams = _redactParams(params, sensitiveValues);
+          final safeResult = _redactSensitiveText(
+            notifyOutcome.resultText,
+            sensitiveValues,
+          );
+          final safeReasoning = _redactSensitiveText(reasoning, sensitiveValues);
+          results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+          executedActionHistory.add(
+            'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+          );
+          executionTrace.add({
+            'step': step + 1,
+            'action': action,
+            'params': safeParams,
+            'reasoning': safeReasoning,
+            'result': safeResult,
+            'status': notifyOutcome.success ? 'success' : 'failed',
+            if (stepDebugPayload != null) 'debug': stepDebugPayload,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          inFlightStepDebug = null;
+          _recordObservation(
+            memoryObservations,
+            stepNumber: step + 1,
+            action: action,
+            params: safeParams,
+            reasoning: safeReasoning,
+            result: safeResult,
+            success: notifyOutcome.success,
+            screenContent: screenContent,
+          );
+          if (notifyOutcome.success &&
+              activeRecipe != null &&
+              recipeStepIndex < expandedRecipeSteps.length &&
+              _shouldAdvanceRecipeStep(
+                currentStep: expandedRecipeSteps[recipeStepIndex].step,
+                executedAction: action,
+              )) {
+            recipeStepIndex++;
+          }
+          if (isComplete) {
+            final safeFinal = _redactSensitiveText(
+              finalResponse.isNotEmpty
+                  ? finalResponse
+                  : notifyOutcome.message,
+              sensitiveValues,
+            );
+            await _notificationService.showTaskCompleteNotification(
+              'Task Completed',
+              safeFinal,
+            );
+            await logTerminalHistory('Success', step + 1);
+            if (!isSandboxMode) {
+              if (!usedAskHuman) {
+                await _skillMemory.saveSkill(userGoal, executedSteps);
+              }
+              unawaited(_personaMemory.recordExecution(
+                persona: effectivePersona,
+                aiService: _aiService,
+                source: 'task',
+                goalOrQuery: userGoal,
+                outcome: 'success',
+                finalReply: safeFinal,
+                observations: memoryObservations,
+              ));
+            }
+            await _screenService.showToast('Task Complete!');
+            await _cancellableDelay(const Duration(seconds: 4));
+            return safeFinal;
+          }
+          continue;
+        }
+
+        if (action == SkillActionTypes.askHuman) {
+          usedAskHuman = true;
+          final askOutcome = await _handleAskHumanAction(
+            params: params,
+            reasoning: reasoning,
+            taskTitle: userGoal,
+            runStopwatch: runStopwatch,
+          );
+          if (askOutcome.rawSecret != null && askOutcome.rawSecret!.isNotEmpty) {
+            sensitiveValues.add(askOutcome.rawSecret!);
+          }
+          final safeParams = _redactParams(params, sensitiveValues);
+          final safeResult = askOutcome.safeResultText;
+          final safeReasoning = _redactSensitiveText(reasoning, sensitiveValues);
+          results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+          executedActionHistory.add(
+            'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+          );
+          executionTrace.add({
+            'step': step + 1,
+            'action': action,
+            'params': safeParams,
+            'reasoning': safeReasoning,
+            'result': safeResult,
+            'status': askOutcome.cancelled
+                ? 'cancelled'
+                : (askOutcome.timedOut
+                      ? 'timeout'
+                      : (askOutcome.success ? 'success' : 'failed')),
+            if (askOutcome.response.channel != null)
+              'hitl_channel': askOutcome.response.channel,
+            if (askOutcome.response.waitDurationMs != null)
+              'hitl_wait_ms': askOutcome.response.waitDurationMs,
+            if (stepDebugPayload != null) 'debug': stepDebugPayload,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          inFlightStepDebug = null;
+          _recordObservation(
+            memoryObservations,
+            stepNumber: step + 1,
+            action: action,
+            params: safeParams,
+            reasoning: safeReasoning,
+            result: safeResult,
+            success: askOutcome.success,
+            screenContent: screenContent,
+          );
+          if (askOutcome.cancelled || _cancelled) {
+            await logTerminalHistory('Cancelled', step + 1);
+            if (!isSandboxMode && memoryObservations.isNotEmpty) {
+              unawaited(_personaMemory.recordExecution(
+                persona: effectivePersona,
+                aiService: _aiService,
+                source: 'task',
+                goalOrQuery: userGoal,
+                outcome: 'cancelled',
+                finalReply: 'Task cancelled during human input wait.',
+                observations: memoryObservations,
+              ));
+            }
+            await _screenService.showToast('Task Cancelled');
+            return 'Task cancelled.';
+          }
+          skipNextScreenStall = true;
+          pendingHitlPromptResult = askOutcome.modelResultText;
+          if (askOutcome.success &&
+              activeRecipe != null &&
+              recipeStepIndex < expandedRecipeSteps.length &&
+              _shouldAdvanceRecipeStep(
+                currentStep: expandedRecipeSteps[recipeStepIndex].step,
+                executedAction: action,
+              )) {
+            recipeStepIndex++;
+          }
+          continue;
+        }
 
         // 5. Execute the action
         bool success = false;
@@ -985,9 +1238,17 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             break;
 
           case 'done':
-            final doneSummary = isDuplicatePostRecipeSend && activeRecipe != null
-                ? 'Completed "${activeRecipe.name}".'
-                : resolvedCompletionText;
+            final rawDoneSummary =
+                isDuplicatePostRecipeSend && activeRecipe != null
+                    ? 'Completed "${activeRecipe.name}".'
+                    : resolvedCompletionText;
+            final doneSummary = _redactSensitiveText(
+              rawDoneSummary,
+              sensitiveValues,
+            );
+            final safeDoneParams = _redactParams(params, sensitiveValues);
+            final safeDoneReasoning =
+                _redactSensitiveText(reasoning, sensitiveValues);
             results.add('Task complete: $doneSummary');
             _report('Task complete: $doneSummary');
             await _notificationService.showTaskCompleteNotification(
@@ -997,8 +1258,8 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.add({
               'step': step + 1,
               'action': 'done',
-              'params': params,
-              'reasoning': reasoning,
+              'params': safeDoneParams,
+              'reasoning': safeDoneReasoning,
               'result': doneSummary,
               'status': 'success',
               if (stepDebugPayload != null) 'debug': stepDebugPayload,
@@ -1010,11 +1271,11 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               memoryObservations,
               stepNumber: step + 1,
               action: action,
-              params: params,
-              reasoning: reasoning,
+              params: safeDoneParams,
+              reasoning: safeDoneReasoning,
               result: doneSummary,
               success: true,
-              screenContent: screenContent,
+              screenContent: safeScreenForTrace,
             );
             if (!isSandboxMode) {
               unawaited(_personaMemory.recordExecution(
@@ -1034,13 +1295,20 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             actionResult = 'Unknown action: $action';
         }
 
+        final safeActionParams = _redactParams(params, sensitiveValues);
+        final safeActionResult =
+            _redactSensitiveText(actionResult, sensitiveValues);
+        final safeActionReasoning =
+            _redactSensitiveText(reasoning, sensitiveValues);
+
         developer.log(
-          '=== NATIVE EXECUTION RESULT ===\n$actionResult',
+          '=== NATIVE EXECUTION RESULT ===\n$safeActionResult',
           name: 'PrivateAgent',
         );
 
         // Track consecutive failures to detect stuck loops
         if (!success) {
+          actionFailureCounts[action] = (actionFailureCounts[action] ?? 0) + 1;
           if (action == lastFailedAction) {
             consecutiveFailures++;
           } else {
@@ -1061,9 +1329,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.add({
               'step': step + 1,
               'action': action,
-              'params': params,
-              'reasoning': reasoning,
-              'result': actionResult,
+              'params': safeActionParams,
+              'reasoning': safeActionReasoning,
+              'result': safeActionResult,
               'status': 'failed',
               if (stepDebugPayload != null) 'debug': stepDebugPayload,
               'timestamp': DateTime.now().toIso8601String(),
@@ -1091,9 +1359,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.add({
             'step': step + 1,
             'action': action,
-            'params': params,
-            'reasoning': reasoning,
-            'result': '$actionResult (Recovery: ${recovery.description})',
+            'params': safeActionParams,
+            'reasoning': safeActionReasoning,
+            'result': '$safeActionResult (Recovery: ${recovery.description})',
             'status': 'failed',
             if (stepDebugPayload != null) 'debug': stepDebugPayload,
             'timestamp': DateTime.now().toIso8601String(),
@@ -1119,14 +1387,17 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             await _screenService.pressHome();
           }
 
-          results.add('Recovery step: ${recovery.description}');
+          results.add(
+            'Step ${step + 1} ($safeActionResult) failed; recovery (${recovery.action}): ${recovery.description}',
+          );
           continue;
         } else {
           consecutiveFailures = 0;
           lastFailedAction = '';
-          executedSteps.add(ActionStep(action: action, params: params));
+          actionFailureCounts[action] = 0;
+          executedSteps.add(ActionStep(action: action, params: safeActionParams));
           executedActionHistory.add(
-            'Step ${step + 1}: ${_formatActionDescription(action, params)} -> $actionResult',
+            'Step ${step + 1}: ${_formatActionDescription(action, safeActionParams)} -> $safeActionResult',
           );
 
           if (activeRecipe != null &&
@@ -1142,13 +1413,13 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           }
         }
 
-        results.add('Step ${step + 1}: $actionResult ($reasoning)');
+        results.add('Step ${step + 1}: $safeActionResult ($safeActionReasoning)');
         executionTrace.add({
           'step': step + 1,
           'action': action,
-          'params': params,
-          'reasoning': reasoning,
-          'result': actionResult,
+          'params': safeActionParams,
+          'reasoning': safeActionReasoning,
+          'result': safeActionResult,
           'status': success ? 'success' : 'failed',
           if (stepDebugPayload != null) 'debug': stepDebugPayload,
           'timestamp': DateTime.now().toIso8601String(),
@@ -1158,11 +1429,11 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           memoryObservations,
           stepNumber: step + 1,
           action: action,
-          params: params,
-          reasoning: reasoning,
-          result: actionResult,
+          params: safeActionParams,
+          reasoning: safeActionReasoning,
+          result: safeActionResult,
           success: success,
-          screenContent: screenContent,
+          screenContent: safeScreenForTrace,
         );
 
         // Provide progress feedback
@@ -1179,16 +1450,22 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           );
           await logTerminalHistory('Success', step + 1);
 
-          // Save to skill memory (skip during isolated sandbox evaluation runs)
+          // Save to skill memory (skip during isolated sandbox evaluation runs or HITL sessions)
+          final safeFinalReply = _redactSensitiveText(
+            resolvedCompletionText,
+            sensitiveValues,
+          );
           if (!isSandboxMode) {
-            await _skillMemory.saveSkill(userGoal, executedSteps);
+            if (!usedAskHuman) {
+              await _skillMemory.saveSkill(userGoal, executedSteps);
+            }
             unawaited(_personaMemory.recordExecution(
               persona: effectivePersona,
               aiService: _aiService,
               source: 'task',
               goalOrQuery: userGoal,
               outcome: 'success',
-              finalReply: resolvedCompletionText,
+              finalReply: safeFinalReply,
               observations: memoryObservations,
             ));
           }
@@ -1196,7 +1473,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           await _screenService.showToast('Task Complete!');
           // Wait 4 seconds so the user can see the result before jumping back
           await _cancellableDelay(const Duration(seconds: 4));
-          return resolvedCompletionText;
+          return safeFinalReply;
         }
       }
 
@@ -1241,6 +1518,17 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           _cancelled ? 'Cancelled' : 'Failed',
           currentStepNumber,
         );
+        if (!isSandboxMode && _cancelled && memoryObservations.isNotEmpty) {
+          unawaited(_personaMemory.recordExecution(
+            persona: effectivePersona,
+            aiService: _aiService,
+            source: 'task',
+            goalOrQuery: userGoal,
+            outcome: 'cancelled',
+            finalReply: 'Task stopped by user.',
+            observations: memoryObservations,
+          ));
+        }
       }
     }
   }
@@ -1537,6 +1825,12 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
           success = true;
           actionResult = 'Done step reached';
           break;
+        case SkillActionTypes.notifyUser:
+        case SkillActionTypes.askHuman:
+          success = true;
+          actionResult =
+              'Skipped interactive HITL step during memory replay';
+          break;
         default:
           success = false;
           actionResult = 'Unknown action: ${step.action}';
@@ -1680,52 +1974,103 @@ Has the success criteria been completely met?
 ''';
 
     final evalStopwatch = Stopwatch()..start();
-    try {
-      final res = await _raceWithCancel(
-        AiService.runWithCancellationCheck(
-          () => _cancelled,
-          () => _aiService.sendTaskMessage(evalSystemPrompt, prompt),
-        ),
-      );
-      evalStopwatch.stop();
-      final elapsedMs = evalStopwatch.elapsedMilliseconds;
-      if (res == null || _cancelled) {
+    var activePrompt = prompt;
+    int totalTokens = 0;
+    String lastRawResponse = '';
+    Object? lastParseError;
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final res = await _raceWithCancel(
+          AiService.runWithCancellationCheck(
+            () => _cancelled,
+            () => _aiService.sendTaskMessage(evalSystemPrompt, activePrompt),
+          ),
+        );
+        if (res == null || _cancelled) {
+          evalStopwatch.stop();
+          return (
+            criteriaMet: false,
+            reasoning: 'Cancelled',
+            tokens: totalTokens,
+            prompt: prompt,
+            rawResponse: lastRawResponse,
+            durationMs: evalStopwatch.elapsedMilliseconds,
+          );
+        }
+        totalTokens += res.totalTokens;
+        lastRawResponse = res.content;
+
+        final jsonStr = _extractJson(res.content);
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is! Map) {
+          throw const FormatException(
+            'Evaluator response did not contain a JSON object.',
+          );
+        }
+        evalStopwatch.stop();
+        final met = decoded['criteria_met'] == true;
+        final reasoning = decoded['reasoning']?.toString() ?? '';
+        return (
+          criteriaMet: met,
+          reasoning: reasoning,
+          tokens: totalTokens,
+          prompt: prompt,
+          rawResponse: lastRawResponse,
+          durationMs: evalStopwatch.elapsedMilliseconds,
+        );
+      } on FormatException catch (e) {
+        lastParseError = e;
+        developer.log(
+          'Success criteria parse attempt ${attempt + 1} failed: $e\nRaw: $lastRawResponse',
+          name: 'PrivateAgent',
+        );
+        if (attempt == 0 && !_cancelled) {
+          activePrompt = '''
+Your previous evaluation reply was not valid JSON (${e.message}).
+Respond with ONLY a single valid JSON object (quote ALL string values properly):
+{"criteria_met": true_or_false, "reasoning": "brief 1-sentence evaluation"}
+
+$prompt''';
+          continue;
+        }
+      } catch (e) {
+        evalStopwatch.stop();
+        developer.log('Success criteria evaluation error: $e',
+            name: 'PrivateAgent');
         return (
           criteriaMet: false,
-          reasoning: 'Cancelled',
-          tokens: 0,
+          reasoning: 'Evaluator check skipped: $e',
+          tokens: totalTokens,
           prompt: prompt,
-          rawResponse: '',
-          durationMs: elapsedMs,
+          rawResponse: lastRawResponse,
+          durationMs: evalStopwatch.elapsedMilliseconds,
         );
       }
-      final jsonStr = _extractJson(res.content);
-      final decoded = jsonDecode(jsonStr);
-      final met = decoded is Map && decoded['criteria_met'] == true;
-      final reasoning = decoded is Map
-          ? (decoded['reasoning']?.toString() ?? '')
-          : '';
-      return (
-        criteriaMet: met,
-        reasoning: reasoning,
-        tokens: res.totalTokens,
-        prompt: prompt,
-        rawResponse: res.content,
-        durationMs: elapsedMs,
-      );
-    } catch (e) {
-      evalStopwatch.stop();
-      developer.log('Success criteria evaluation error: $e',
-          name: 'PrivateAgent');
-      return (
-        criteriaMet: false,
-        reasoning: 'Evaluator error: $e',
-        tokens: 0,
-        prompt: prompt,
-        rawResponse: '',
-        durationMs: evalStopwatch.elapsedMilliseconds,
-      );
     }
+
+    evalStopwatch.stop();
+    // Safe boolean salvage if JSON formatting failed even after retry.
+    final metMatch = RegExp(
+      r'"criteria_met"\s*:\s*(true|false)',
+      caseSensitive: false,
+    ).firstMatch(lastRawResponse);
+    final salvagedMet =
+        metMatch != null && metMatch.group(1)!.toLowerCase() == 'true';
+    developer.log(
+      'Success criteria evaluation failed after retry: $lastParseError',
+      name: 'PrivateAgent',
+    );
+    return (
+      criteriaMet: salvagedMet,
+      reasoning: salvagedMet
+          ? 'Success criteria met (recovered from malformed JSON).'
+          : 'Evaluator output was malformed JSON; continuing.',
+      tokens: totalTokens,
+      prompt: prompt,
+      rawResponse: lastRawResponse,
+      durationMs: evalStopwatch.elapsedMilliseconds,
+    );
   }
 
   /// Executes an AutonomousRoutine with iterative screen evaluation, bounded guardrails,
@@ -1786,7 +2131,11 @@ Has the success criteria been completely met?
     bool historyLogged = false;
     Map<String, dynamic>? inFlightStepDebug;
     Stopwatch? activeLlmStopwatch;
-    final startedAt = DateTime.now();
+    final activeRunStopwatch = Stopwatch()..start();
+    bool hadHitlTimeout = false;
+    bool skipNextStallAndEvaluator = false;
+    String? pendingHitlPromptResult;
+    final List<String> sensitiveValues = [];
 
     final TriggerEvent? triggerEvent =
         triggerType != null && triggerType.trim().isNotEmpty
@@ -1815,9 +2164,12 @@ Has the success criteria been completely met?
       int stepsTaken, {
       String? routineOutcome,
     }) async {
-      lastRoutineOutcomeStatus ??= (routineOutcome ?? status.toLowerCase());
+      final resolvedOutcome =
+          routineOutcome ?? (hadHitlTimeout ? 'hitl_timeout' : status.toLowerCase());
+      lastRoutineOutcomeStatus ??= resolvedOutcome;
       if (historyLogged) return;
       historyLogged = true;
+      activeRunStopwatch.stop();
       if (activeLlmStopwatch != null) {
         activeLlmStopwatch!.stop();
         final partialMs = activeLlmStopwatch!.elapsedMilliseconds;
@@ -1827,8 +2179,7 @@ Has the success criteria been completely met?
       }
       if (executionTrace.isNotEmpty && executionTrace.first is Map) {
         final summary = executionTrace.first as Map<String, dynamic>;
-        summary['run_duration_ms'] =
-            DateTime.now().difference(startedAt).inMilliseconds;
+        summary['run_duration_ms'] = activeRunStopwatch.elapsedMilliseconds;
         summary['total_llm_duration_ms'] = totalLlmDurationMs;
       }
       await TaskHistoryLogger.logTask(
@@ -1975,20 +2326,7 @@ Has the success criteria been completely met?
     }
 
     // 3. Resolve recent ledger context for anti-looping / deduplication
-    final ledgerEntries = RoutineLedgerService().getRecentEntries(
-      routineId: routine.id,
-      limit: 10,
-    );
-    String ledgerContext = '';
-    if (ledgerEntries.isNotEmpty) {
-      final buffer = StringBuffer();
-      buffer.writeln('\nRECENTLY REPLIED CONTACTS (DO NOT SEND DUPLICATES):');
-      for (final entry in ledgerEntries) {
-        buffer.writeln(
-            '- ${entry.senderIdentifier}: "${entry.messageSnippet}" -> Replied: "${entry.agentReply}" [${entry.status}]');
-      }
-      ledgerContext = buffer.toString();
-    }
+    String ledgerContext = _buildLedgerContextBlock(routine.id);
 
     final maxSteps = routine.guardrails.maxStepsPerRun;
     final maxDurationSeconds = routine.guardrails.maxDurationSeconds;
@@ -2000,6 +2338,7 @@ Has the success criteria been completely met?
     int unchangedScreenCount = 0;
     int consecutiveFailures = 0;
     String lastFailedAction = '';
+    final Map<String, int> actionFailureCounts = {};
 
     // If currently inside PrivateAgent app, navigate to home first
     final currentPkg = await _screenService.getCurrentPackage();
@@ -2029,7 +2368,7 @@ Has the success criteria been completely met?
       }
 
       if (maxDurationSeconds > 0 &&
-          DateTime.now().difference(startedAt).inSeconds >= maxDurationSeconds) {
+          activeRunStopwatch.elapsed.inSeconds >= maxDurationSeconds) {
         final timeoutMsg =
             'Routine timeout reached (${maxDurationSeconds}s) before fulfilling success criteria.';
         _report(timeoutMsg);
@@ -2069,22 +2408,33 @@ Has the success criteria been completely met?
       if (screenContent == null || _cancelled) {
         return 'Routine cancelled.';
       }
-      if (step > 0 && screenContent == lastScreenContent) {
+      final justResumedFromHitl = skipNextStallAndEvaluator;
+      if (justResumedFromHitl) {
+        unchangedScreenCount = 0;
+        skipNextStallAndEvaluator = false;
+        ledgerContext = _buildLedgerContextBlock(routine.id);
+      } else if (step > 0 && screenContent == lastScreenContent) {
         unchangedScreenCount++;
       } else {
         unchangedScreenCount = 0;
       }
       lastScreenContent = screenContent;
+      final safeRoutineScreen =
+          _redactSensitiveText(screenContent, sensitiveValues);
       await _logExecutionDiagnostic(
         'ROUTINE_SCREEN_STEP_${step + 1}',
-        screenContent,
+        safeRoutineScreen,
       );
 
-      // Check success criteria evaluation after step 1 (skip mid-recipe until steps finish)
+      // Check success criteria evaluation after step 1 (skip mid-recipe until steps finish
+      // and skip immediately after resuming from an ask_human pause)
       final recipeInProgress = activeRecipe != null &&
           expandedRecipeSteps.isNotEmpty &&
           recipeStepIndex < expandedRecipeSteps.length;
-      if (step > 0 && lastAction.isNotEmpty && !recipeInProgress) {
+      if (step > 0 &&
+          lastAction.isNotEmpty &&
+          !recipeInProgress &&
+          !justResumedFromHitl) {
         _report('Evaluating screen against success criteria...');
         final evalResult = await _evaluateSuccessCriteria(
           goal: effectiveGoal,
@@ -2177,13 +2527,18 @@ Has the success criteria been completely met?
       final historyBlock = executedActionHistory.isNotEmpty
           ? '\nEXECUTED ACTIONS SO FAR:\n${executedActionHistory.skip(executedActionHistory.length > 6 ? executedActionHistory.length - 6 : 0).join('\n')}\n'
           : '';
-      final prevResultStr = step > 0 && results.isNotEmpty
-          ? '\nPREVIOUS ACTION RESULT: ${results.last}\n'
+      final effectivePrevResult =
+          pendingHitlPromptResult ??
+          (step > 0 && results.isNotEmpty ? results.last : null);
+      pendingHitlPromptResult = null;
+      final prevResultStr = effectivePrevResult != null
+          ? '\nPREVIOUS ACTION RESULT: $effectivePrevResult\n'
           : '';
 
       final failureHint = _buildLoopAndStuckWarning(
         consecutiveFailures: consecutiveFailures,
         unchangedScreenCount: unchangedScreenCount,
+        actionFailureCounts: actionFailureCounts,
       );
 
       if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
@@ -2231,6 +2586,7 @@ $screenContent$prevResultStr$failureHint
 Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the single next action to make progress toward the success criteria?
 ''';
 
+      final scrubbedPrompt = _redactSensitiveText(prompt, sensitiveValues);
       inFlightStepDebug = _aiService.enableVerbosePromptTrace
           ? _buildStepDebugPayload(
               executionMode: 'autonomous_routine',
@@ -2243,13 +2599,14 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               hasTriggerBlock: triggerContextBlock.isNotEmpty,
               hasLedgerBlock: ledgerContext.isNotEmpty,
               hasHistoryBlock: historyBlock.isNotEmpty,
-              screenContent: screenContent,
-              prompt: prompt,
+              hasHitlTools: isHitlEnabled,
+              screenContent: safeRoutineScreen,
+              prompt: scrubbedPrompt,
               rawResponse: '',
               tokens: 0,
             )
           : null;
-      await _logExecutionDiagnostic('ROUTINE_PROMPT_STEP_${step + 1}', prompt);
+      await _logExecutionDiagnostic('ROUTINE_PROMPT_STEP_${step + 1}', scrubbedPrompt);
 
       String response;
       int stepTokens = 0;
@@ -2273,7 +2630,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         final aiFuture = AiService.runWithCancellationCheck(
           () => _cancelled,
           () => _aiService.sendTaskMessage(
-            _taskSystemPrompt,
+            _buildTaskSystemPrompt(),
             prompt,
             temperatureOverride: persona.temperatureOverride,
           ),
@@ -2357,7 +2714,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
             AiService.runWithCancellationCheck(
               () => _cancelled,
               () => _aiService.sendTaskMessage(
-                _taskSystemPrompt,
+                _buildTaskSystemPrompt(),
                 prompt,
                 temperatureOverride: persona.temperatureOverride,
               ),
@@ -2435,6 +2792,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           );
       final action = isDuplicatePostRecipeSend ? 'done' : rawAction;
 
+      final scrubbedRawResponse =
+          _redactSensitiveText(response, sensitiveValues);
+      final scrubbedPromptForDebug =
+          _redactSensitiveText(prompt, sensitiveValues);
       final stepDebugPayload = _aiService.enableVerbosePromptTrace
           ? _buildStepDebugPayload(
               executionMode: 'autonomous_routine',
@@ -2447,9 +2808,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               hasTriggerBlock: triggerContextBlock.isNotEmpty,
               hasLedgerBlock: ledgerContext.isNotEmpty,
               hasHistoryBlock: historyBlock.isNotEmpty,
-              screenContent: screenContent,
-              prompt: prompt,
-              rawResponse: response,
+              hasHitlTools: isHitlEnabled,
+              screenContent: safeRoutineScreen,
+              prompt: scrubbedPromptForDebug,
+              rawResponse: scrubbedRawResponse,
               tokens: stepTokens,
               llmDurationMs: stepLlmDurationMs,
             )
@@ -2457,9 +2819,191 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
 
       inFlightStepDebug = stepDebugPayload;
 
+      if (action == SkillActionTypes.notifyUser) {
+        final notifyOutcome = await _handleNotifyUserAction(
+          params: params,
+          reasoning: reasoning,
+          taskTitle: routine.name,
+        );
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
+        final safeParams = _redactParams(params, sensitiveValues);
+        final safeResult = _redactSensitiveText(
+          notifyOutcome.resultText,
+          sensitiveValues,
+        );
+        final safeReasoning = _redactSensitiveText(reasoning, sensitiveValues);
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'action',
+          message: safeResult,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          success: notifyOutcome.success,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
+        results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+        executedActionHistory.add(
+          'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+        );
+        executionTrace.add({
+          'step': step + 1,
+          'action': action,
+          'params': safeParams,
+          'reasoning': safeReasoning,
+          'result': safeResult,
+          'status': notifyOutcome.success ? 'success' : 'failed',
+          if (stepDebugPayload != null) 'debug': stepDebugPayload,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        inFlightStepDebug = null;
+        _recordObservation(
+          memoryObservations,
+          stepNumber: step + 1,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          result: safeResult,
+          success: notifyOutcome.success,
+          screenContent: screenContent,
+        );
+        lastAction = action;
+        if (notifyOutcome.success &&
+            activeRecipe != null &&
+            recipeStepIndex < expandedRecipeSteps.length &&
+            _shouldAdvanceRecipeStep(
+              currentStep: expandedRecipeSteps[recipeStepIndex].step,
+              executedAction: action,
+            )) {
+          recipeStepIndex++;
+        }
+        if (isComplete) {
+          final safeFinal = _redactSensitiveText(
+            finalResponse.isNotEmpty
+                ? finalResponse
+                : notifyOutcome.message,
+            sensitiveValues,
+          );
+          await logTerminalHistory('Success', step + 1);
+          unawaited(_personaMemory.recordExecution(
+            persona: persona,
+            aiService: _aiService,
+            source: 'routine',
+            goalOrQuery: effectiveGoal,
+            outcome: hadHitlTimeout ? 'hitl_timeout' : 'success',
+            finalReply: safeFinal,
+            observations: memoryObservations,
+          ));
+          return safeFinal;
+        }
+        continue;
+      }
+
+      if (action == SkillActionTypes.askHuman) {
+        final askOutcome = await _handleAskHumanAction(
+          params: params,
+          reasoning: reasoning,
+          taskTitle: routine.name,
+          runStopwatch: activeRunStopwatch,
+        );
+        if (askOutcome.rawSecret != null && askOutcome.rawSecret!.isNotEmpty) {
+          sensitiveValues.add(askOutcome.rawSecret!);
+        }
+        if (askOutcome.timedOut) {
+          hadHitlTimeout = true;
+        } else if (askOutcome.success) {
+          hadHitlTimeout = false;
+        }
+        final safeParams = _redactParams(params, sensitiveValues);
+        final safeResult = askOutcome.safeResultText;
+        final safeReasoning = _redactSensitiveText(reasoning, sensitiveValues);
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'action',
+          message: safeResult,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          success: askOutcome.success,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
+        results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+        executedActionHistory.add(
+          'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+        );
+        executionTrace.add({
+          'step': step + 1,
+          'action': action,
+          'params': safeParams,
+          'reasoning': safeReasoning,
+          'result': safeResult,
+          'status': askOutcome.cancelled
+              ? 'cancelled'
+              : (askOutcome.timedOut
+                    ? 'timeout'
+                    : (askOutcome.success ? 'success' : 'failed')),
+          if (askOutcome.response.channel != null)
+            'hitl_channel': askOutcome.response.channel,
+          if (askOutcome.response.waitDurationMs != null)
+            'hitl_wait_ms': askOutcome.response.waitDurationMs,
+          if (stepDebugPayload != null) 'debug': stepDebugPayload,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        inFlightStepDebug = null;
+        _recordObservation(
+          memoryObservations,
+          stepNumber: step + 1,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          result: safeResult,
+          success: askOutcome.success,
+          screenContent: screenContent,
+        );
+        if (askOutcome.cancelled || _cancelled) {
+          await logTerminalHistory('Cancelled', step + 1);
+          if (memoryObservations.isNotEmpty) {
+            unawaited(_personaMemory.recordExecution(
+              persona: persona,
+              aiService: _aiService,
+              source: 'routine',
+              goalOrQuery: effectiveGoal,
+              outcome: 'cancelled',
+              finalReply: 'Routine cancelled during human input wait.',
+              observations: memoryObservations,
+            ));
+          }
+          return 'Routine cancelled.';
+        }
+        lastAction = action;
+        skipNextStallAndEvaluator = true;
+        pendingHitlPromptResult = askOutcome.modelResultText;
+        if (askOutcome.success &&
+            activeRecipe != null &&
+            recipeStepIndex < expandedRecipeSteps.length &&
+            _shouldAdvanceRecipeStep(
+              currentStep: expandedRecipeSteps[recipeStepIndex].step,
+              executedAction: action,
+            )) {
+          recipeStepIndex++;
+        }
+        continue;
+      }
+
       if (action == 'done' || isComplete) {
-        final doneMessage =
+        final rawDoneMessage =
             finalResponse.isNotEmpty ? finalResponse : 'Done.';
+        final doneMessage = _redactSensitiveText(
+          rawDoneMessage,
+          sensitiveValues,
+        );
+        final safeDoneReasoning =
+            _redactSensitiveText(reasoning, sensitiveValues);
+        final safeDoneParams = _redactParams(params, sensitiveValues);
         _report('Routine signaled done.');
         onRoutineProgress?.call(RoutineProgressUpdate(
           step: step + 1,
@@ -2467,7 +3011,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           kind: 'action',
           message: doneMessage,
           action: 'done',
-          reasoning: reasoning,
+          reasoning: safeDoneReasoning,
           success: true,
           llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
         ));
@@ -2475,10 +3019,12 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         executionTrace.add({
           'step': step + 1,
           'action': 'done',
-          'intent': reasoning.isNotEmpty ? reasoning : 'Routine completed',
-          'reasoning': reasoning,
+          'intent': safeDoneReasoning.isNotEmpty
+              ? safeDoneReasoning
+              : 'Routine completed',
+          'reasoning': safeDoneReasoning,
           'result': finalResponse.isNotEmpty
-              ? finalResponse
+              ? doneMessage
               : 'Routine finished successfully',
           'status': 'success',
           if (stepDebugPayload != null) 'debug': stepDebugPayload,
@@ -2489,11 +3035,11 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           memoryObservations,
           stepNumber: step + 1,
           action: 'done',
-          params: params,
-          reasoning: reasoning,
+          params: safeDoneParams,
+          reasoning: safeDoneReasoning,
           result: 'Routine finished',
           success: true,
-          screenContent: screenContent,
+          screenContent: safeRoutineScreen,
         );
         await logTerminalHistory('Success', step + 1);
         unawaited(_personaMemory.recordExecution(
@@ -2501,10 +3047,12 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           aiService: _aiService,
           source: 'routine',
           goalOrQuery: effectiveGoal,
-          outcome: 'success',
+          outcome: hadHitlTimeout ? 'hitl_timeout' : 'success',
           finalReply: finalResponse.isNotEmpty
-              ? finalResponse
-              : (reasoning.trim().isEmpty ? 'Done.' : reasoning.trim()),
+              ? doneMessage
+              : (safeDoneReasoning.trim().isEmpty
+                    ? 'Done.'
+                    : safeDoneReasoning.trim()),
           observations: memoryObservations,
         ));
         return doneMessage;
@@ -2549,17 +3097,40 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       if (action == 'type_text') {
         final textToType = params['text'] as String? ?? '';
         if (routine.executionMode == RoutineExecutionMode.supervised &&
-            onConfirmationRequired != null) {
+            (onHumanInputRequired != null || onConfirmationRequired != null)) {
           _report('Supervised approval requested: "$textToType"');
-          final approved = await _raceWithCancel(
-            onConfirmationRequired!(
-              'Approve sending message: "$textToType"?',
-            ),
-          );
-          if (_cancelled) {
-            return 'Routine cancelled.';
+          final promptText = 'Approve sending message: "$textToType"?';
+          bool approved = false;
+          if (onHumanInputRequired != null) {
+            final askOutcome = await _handleAskHumanAction(
+              params: {
+                'question': promptText,
+                'input_type': 'confirm',
+                'include_screenshot': false,
+              },
+              reasoning: 'Supervised confirmation checkpoint',
+              taskTitle: routine.name,
+              runStopwatch: activeRunStopwatch,
+            );
+            if (_cancelled || askOutcome.cancelled) {
+              return 'Routine cancelled.';
+            }
+            if (askOutcome.timedOut) {
+              hadHitlTimeout = true;
+            }
+            skipNextStallAndEvaluator = true;
+            approved = askOutcome.response.answered &&
+                askOutcome.response.approved == true;
+          } else {
+            final legacyApproved = await _raceWithCancel(
+              onConfirmationRequired!(promptText),
+            );
+            if (_cancelled) {
+              return 'Routine cancelled.';
+            }
+            approved = legacyApproved == true;
           }
-          if (approved != true) {
+          if (!approved) {
             results.add('Action rejected by user during supervised checkpoint.');
             executionTrace.add({
               'step': step + 1,
@@ -2589,17 +3160,22 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       }
 
       // Execute action
-      _report('Action (${step + 1}/$maxSteps): $action $params');
+      final safeExecParams = _redactParams(params, sensitiveValues);
+      final safeExecReasoning =
+          _redactSensitiveText(reasoning, sensitiveValues);
+      _report('Action (${step + 1}/$maxSteps): $action $safeExecParams');
       final success = await _executeActionCommand(action, params);
-      final actionDesc = _formatActionDescription(action, params);
+      final rawActionDesc = _formatActionDescription(action, params);
+      final actionDesc =
+          _redactSensitiveText(rawActionDesc, sensitiveValues);
       onRoutineProgress?.call(RoutineProgressUpdate(
         step: step + 1,
         maxSteps: maxSteps,
         kind: 'action',
         message: '$actionDesc -> ${success ? "succeeded" : "failed"}',
         action: action,
-        params: params,
-        reasoning: reasoning,
+        params: safeExecParams,
+        reasoning: safeExecReasoning,
         success: success,
         llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
       ));
@@ -2611,8 +3187,8 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       executionTrace.add({
         'step': step + 1,
         'action': action,
-        'params': params,
-        'reasoning': reasoning,
+        'params': safeExecParams,
+        'reasoning': safeExecReasoning,
         'result': success ? '$actionDesc succeeded' : '$actionDesc failed',
         'status': success ? 'success' : 'failed',
         if (stepDebugPayload != null) 'debug': stepDebugPayload,
@@ -2623,11 +3199,11 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         memoryObservations,
         stepNumber: step + 1,
         action: action,
-        params: params,
-        reasoning: reasoning,
+        params: safeExecParams,
+        reasoning: safeExecReasoning,
         result: success ? '$actionDesc succeeded' : '$actionDesc failed',
         success: success,
-        screenContent: screenContent,
+        screenContent: safeRoutineScreen,
       );
 
       if (action == 'lock_screen' && success) {
@@ -2646,10 +3222,11 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       }
 
       if (success) {
-        results.add('Step ${step + 1}: $actionDesc succeeded ($reasoning)');
+        results.add('Step ${step + 1}: $actionDesc succeeded ($safeExecReasoning)');
         consecutiveFailures = 0;
         lastFailedAction = '';
-        executedSteps.add(ActionStep(action: action, params: params));
+        actionFailureCounts[action] = 0;
+        executedSteps.add(ActionStep(action: action, params: safeExecParams));
         executedActionHistory.add(
           'Step ${step + 1}: $actionDesc -> succeeded',
         );
@@ -2695,16 +3272,17 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
               targetAppPackage: ledgerPkg,
               senderIdentifier: ledgerSender,
               messageSnippet: ledgerSnippet,
-              agentReply: sentText,
+              agentReply: _redactSensitiveText(sentText, sensitiveValues),
               status: 'sent',
             ));
           }
         }
       } else {
-        results.add('Step ${step + 1}: $actionDesc failed ($reasoning)');
+        results.add('Step ${step + 1}: $actionDesc failed ($safeExecReasoning)');
         executedActionHistory.add(
           'Step ${step + 1}: $actionDesc -> failed',
         );
+        actionFailureCounts[action] = (actionFailureCounts[action] ?? 0) + 1;
         if (action == lastFailedAction) {
           consecutiveFailures++;
         } else {
@@ -2747,7 +3325,9 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           params: recovery.params,
         ));
         await _executeActionCommand(recovery.action, recovery.params);
-        results.add('Recovery step: ${recovery.description}');
+        results.add(
+          'Step ${step + 1} ($actionDesc) failed; recovery (${recovery.action}): ${recovery.description}',
+        );
       }
     }
 
@@ -2783,6 +3363,17 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           _cancelled ? 'Cancelled' : 'Failed',
           currentStepNumber,
         );
+        if (_cancelled && memoryObservations.isNotEmpty) {
+          unawaited(_personaMemory.recordExecution(
+            persona: persona,
+            aiService: _aiService,
+            source: 'routine',
+            goalOrQuery: effectiveGoal,
+            outcome: hadHitlTimeout ? 'hitl_timeout' : 'cancelled',
+            finalReply: 'Routine stopped by user.',
+            observations: memoryObservations,
+          ));
+        }
       }
     }
   }
@@ -2790,11 +3381,31 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
   String _buildLoopAndStuckWarning({
     required int consecutiveFailures,
     required int unchangedScreenCount,
+    Map<String, int> actionFailureCounts = const {},
   }) {
     final buf = StringBuffer();
     if (consecutiveFailures >= 3) {
       buf.write(
         '\n\nWARNING: You have failed $consecutiveFailures times in a row with the same approach. You MUST try a completely different action. If open_app failed, try press_home and look for the app icon on the home screen instead. If click_text failed, use click_at with coordinates. Do NOT repeat the same failed action.',
+      );
+    }
+    final typeFailCount = actionFailureCounts[SkillActionTypes.typeText] ?? 0;
+    if (typeFailCount >= 2) {
+      buf.write(
+        '\n\nNOTE: type_text has failed $typeFailCount time(s) in this run. Stay on the current screen (do NOT press Back out of a chat/form) and first click/focus the visible message input field using click_text or exact click_at coordinates before calling type_text.',
+      );
+    }
+    String? worstAction;
+    int worstFailures = 0;
+    actionFailureCounts.forEach((act, count) {
+      if (count > worstFailures) {
+        worstFailures = count;
+        worstAction = act;
+      }
+    });
+    if (worstFailures >= 4 && worstAction != null) {
+      buf.write(
+        '\n\nWARNING: "$worstAction" has failed $worstFailures times total in this run. Try a different UI path${isHitlEnabled ? ', ask the user with ask_human,' : ''} or return action="done" explaining what is blocked instead of retrying indefinitely.',
       );
     }
     if (unchangedScreenCount >= 3) {
@@ -2810,6 +3421,10 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     required String executedAction,
   }) {
     final hint = currentStep.actionTypeHint;
+    if (executedAction == SkillActionTypes.askHuman ||
+        executedAction == SkillActionTypes.notifyUser) {
+      return hint == executedAction;
+    }
     if (executedAction == 'wait') {
       return hint == SkillActionTypes.wait;
     }
@@ -3027,7 +3642,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     final resolvedStep = expandedRecipeSteps[recipeStepIndex];
     final currentRecipeStep = resolvedStep.step;
     if (!currentRecipeStep.requiresConfirmation ||
-        onConfirmationRequired == null ||
+        (onHumanInputRequired == null && onConfirmationRequired == null) ||
         !confirmedRecipeSteps.add(recipeStepIndex)) {
       return true;
     }
@@ -3037,6 +3652,24 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         ? resolvedStep.applyParameters(currentRecipeStep.confirmationMessage!)
         : 'The agent is ready to execute: "$instruction". Proceed?';
     _report('Waiting for confirmation: $confirmPrompt');
+    if (onHumanInputRequired != null) {
+      final request = HumanInputRequest(
+        question: confirmPrompt,
+        inputType: HumanInputType.confirm,
+        timeout: HitlSettingsService().timeoutDuration,
+        originChannel: hitlChannelLabel?.toLowerCase().replaceAll('-', '_'),
+      );
+      final waiter = onSuspendForHumanInput;
+      final response = await _raceWithCancel<HumanInputResponse>(
+        waiter != null
+            ? waiter(request, () => onHumanInputRequired!(request))
+            : onHumanInputRequired!(request),
+      );
+      return response != null &&
+          response.answered &&
+          response.approved == true &&
+          !_cancelled;
+    }
     final confirmed = await _raceWithCancel(
       onConfirmationRequired!(confirmPrompt),
     );
@@ -3082,6 +3715,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     bool hasTriggerBlock = false,
     bool hasLedgerBlock = false,
     required bool hasHistoryBlock,
+    bool hasHitlTools = false,
     required String screenContent,
     required String prompt,
     required String rawResponse,
@@ -3095,6 +3729,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
       if (recipeDirective.trim().isNotEmpty) 'skill_recipe',
       if (hasLedgerBlock) 'routine_ledger',
       if (hasHistoryBlock) 'action_history',
+      if (hasHitlTools) 'hitl',
     ];
     return {
       'execution_mode': executionMode,
@@ -3215,8 +3850,248 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         return 'Wait';
       case 'done':
         return 'Done';
+      case SkillActionTypes.notifyUser:
+        return 'Notify "${params['message'] ?? ''}"';
+      case SkillActionTypes.askHuman:
+        return 'Ask human "${params['question'] ?? ''}"';
       default:
         return '$action $params';
     }
   }
+
+  String _buildLedgerContextBlock(String routineId) {
+    final entries = RoutineLedgerService().getRecentEntries(
+      routineId: routineId,
+      limit: 10,
+    );
+    if (entries.isEmpty) return '';
+    final buffer = StringBuffer();
+    buffer.writeln('\nRECENTLY REPLIED CONTACTS (DO NOT SEND DUPLICATES):');
+    for (final entry in entries) {
+      buffer.writeln(
+          '- ${entry.senderIdentifier}: "${entry.messageSnippet}" -> Replied: "${entry.agentReply}" [${entry.status}]');
+    }
+    return buffer.toString();
+  }
+
+  Map<String, dynamic> _redactParams(
+    Map<String, dynamic> params,
+    List<String> secrets,
+  ) {
+    if (secrets.isEmpty || params.isEmpty) return params;
+    final copy = Map<String, dynamic>.from(params);
+    for (final key in copy.keys.toList()) {
+      final val = copy[key];
+      if (val is String) {
+        copy[key] = _redactSensitiveText(val, secrets);
+      }
+    }
+    return copy;
+  }
+
+  Future<_HitlNotifyOutcome> _handleNotifyUserAction({
+    required Map<String, dynamic> params,
+    required String reasoning,
+    required String taskTitle,
+  }) async {
+    final msg = (params['message'] ?? params['text'] ?? reasoning)
+        .toString()
+        .trim();
+    if (msg.isEmpty) {
+      return const _HitlNotifyOutcome(
+        success: false,
+        message: '',
+        resultText: 'notify_user requires a non-empty message.',
+      );
+    }
+    final notifyHandler = onNotifyHuman;
+    if (notifyHandler == null) {
+      return _HitlNotifyOutcome(
+        success: false,
+        message: msg,
+        resultText:
+            'Human notification channel is not available for this run; continuing.',
+      );
+    }
+
+    final includeScreenshot = params['include_screenshot'] == true;
+    String? screenshotBase64;
+    if (includeScreenshot && HitlSettingsService().allowScreenshots) {
+      try {
+        screenshotBase64 = await _screenService.takeScreenshot();
+      } catch (_) {}
+    }
+    _report('Notifying user: $msg');
+    final ok = await _raceWithCancel<bool>(
+          notifyHandler(
+            HumanNotificationRequest(
+              message: msg,
+              includeScreenshot: includeScreenshot,
+              screenshotBase64: screenshotBase64,
+              taskTitle: taskTitle,
+            ),
+          ),
+        ) ??
+        false;
+    return _HitlNotifyOutcome(
+      success: ok,
+      message: msg,
+      resultText: ok
+          ? 'Notified user: "$msg"'
+          : 'Failed to deliver notification to user; continuing.',
+    );
+  }
+
+  Future<_HitlAskOutcome> _handleAskHumanAction({
+    required Map<String, dynamic> params,
+    required String reasoning,
+    required String taskTitle,
+    Stopwatch? runStopwatch,
+  }) async {
+    final question =
+        (params['question'] ?? params['prompt'] ?? params['message'] ?? reasoning)
+            .toString()
+            .trim();
+    final inputType = HumanInputType.fromName(params['input_type']);
+    final rawOptions = params['options'];
+    final options = rawOptions is List
+        ? rawOptions
+              .map((o) => o.toString().trim())
+              .where((o) => o.isNotEmpty)
+              .take(6)
+              .toList()
+        : const <String>[];
+    final includeScreenshot = params['include_screenshot'] == true;
+    final sensitive = params['sensitive'] == true;
+
+    final inputHandler = onHumanInputRequired;
+    if (inputHandler == null &&
+        !(inputType == HumanInputType.confirm &&
+            onConfirmationRequired != null)) {
+      return _HitlAskOutcome(
+        success: false,
+        cancelled: false,
+        timedOut: false,
+        response: HumanInputResponse.cancelled(
+          channel: hitlChannelLabel?.toLowerCase().replaceAll('-', '_'),
+        ),
+        modelResultText:
+            'Human-in-the-loop channel is unavailable for this run; proceed autonomously without blocking.',
+        safeResultText: 'HITL channel unavailable; skipped ask_human.',
+      );
+    }
+
+    String? screenshotBase64;
+    if (includeScreenshot && HitlSettingsService().allowScreenshots) {
+      try {
+        screenshotBase64 = await _screenService.takeScreenshot();
+      } catch (_) {}
+    }
+
+    final request = HumanInputRequest(
+      question: question.isEmpty ? 'Please confirm how to proceed.' : question,
+      inputType: inputType,
+      options: options,
+      includeScreenshot: includeScreenshot,
+      sensitive: sensitive,
+      timeout: HitlSettingsService().timeoutDuration,
+      screenshotBase64: screenshotBase64,
+      taskTitle: taskTitle,
+      originChannel: hitlChannelLabel?.toLowerCase().replaceAll('-', '_'),
+    );
+
+    _report(
+      'Waiting for human input (${hitlChannelLabel ?? 'HITL'}): ${request.question}',
+    );
+    final wasStopwatchRunning = runStopwatch?.isRunning ?? false;
+    if (wasStopwatchRunning) {
+      runStopwatch!.stop();
+    }
+
+    late final HumanInputResponse response;
+    try {
+      if (inputHandler != null) {
+        final waiter = onSuspendForHumanInput;
+        response = await _raceWithCancel<HumanInputResponse>(
+              waiter != null
+                  ? waiter(request, () => inputHandler(request))
+                  : inputHandler(request),
+            ) ??
+            HumanInputResponse.cancelled(channel: request.originChannel);
+      } else {
+        final legacyApproved = await _raceWithCancel<bool>(
+          onConfirmationRequired!(request.question),
+        );
+        if (legacyApproved == null || _cancelled) {
+          response = HumanInputResponse.cancelled(channel: request.originChannel);
+        } else {
+          response = HumanInputResponse.approvedChoice(
+            approved: legacyApproved,
+            channel: request.originChannel,
+          );
+        }
+      }
+    } finally {
+      if (wasStopwatchRunning && !_cancelled) {
+        runStopwatch!.start();
+      }
+    }
+
+    final waitDesc = _formatWaitDurationForPrompt(response.waitDurationMs);
+    final waitNote = waitDesc.isNotEmpty
+        ? ' [Resumed after waiting $waitDesc]'
+        : '';
+    final modelResult =
+        '${response.toPromptResult(redactSensitive: false)}$waitNote';
+    final safeResult =
+        '${response.toPromptResult(redactSensitive: sensitive)}$waitNote';
+    final rawSecret = (sensitive &&
+            response.answered &&
+            (response.value?.trim().isNotEmpty ?? false))
+        ? response.value!.trim()
+        : null;
+
+    return _HitlAskOutcome(
+      success: response.answered &&
+          (inputType != HumanInputType.confirm || response.approved != false),
+      cancelled: response.cancelled || _cancelled,
+      timedOut: response.timedOut,
+      response: response,
+      modelResultText: modelResult,
+      safeResultText: safeResult,
+      rawSecret: rawSecret,
+    );
+  }
+}
+
+class _HitlNotifyOutcome {
+  final bool success;
+  final String message;
+  final String resultText;
+
+  const _HitlNotifyOutcome({
+    required this.success,
+    required this.message,
+    required this.resultText,
+  });
+}
+
+class _HitlAskOutcome {
+  final bool success;
+  final bool cancelled;
+  final bool timedOut;
+  final HumanInputResponse response;
+  final String modelResultText;
+  final String safeResultText;
+  final String? rawSecret;
+
+  const _HitlAskOutcome({
+    required this.success,
+    required this.cancelled,
+    required this.timedOut,
+    required this.response,
+    required this.modelResultText,
+    required this.safeResultText,
+    this.rawSecret,
+  });
 }

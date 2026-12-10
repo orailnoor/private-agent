@@ -822,6 +822,15 @@ class ScreenAutomationService {
     }
   }
 
+  /// Bring PrivateAgent's MainActivity to the foreground (e.g. for in-app HITL prompts)
+  Future<bool> bringAppToForeground() async {
+    try {
+      return await _invoke<bool>('bringAppToForeground') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Enable or disable FLAG_KEEP_SCREEN_ON on MainActivity during active execution
   Future<bool> setKeepScreenOn(bool enabled) async {
     try {

@@ -343,6 +343,10 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
             : const Color(0xFFC2410C);
       case SkillActionTypes.useSkill:
         return palette.warningFg;
+      case SkillActionTypes.notifyUser:
+        return palette.infoFg;
+      case SkillActionTypes.askHuman:
+        return palette.warningFg;
       default:
         return palette.accentFg;
     }
@@ -369,6 +373,10 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
         return Icons.smart_button_rounded;
       case SkillActionTypes.useSkill:
         return Icons.account_tree_rounded;
+      case SkillActionTypes.notifyUser:
+        return Icons.notifications_active_rounded;
+      case SkillActionTypes.askHuman:
+        return Icons.support_agent_rounded;
       default:
         return Icons.auto_awesome_rounded;
     }

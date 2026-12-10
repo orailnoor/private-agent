@@ -5,9 +5,12 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_message.dart';
+import '../models/hitl_request.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
 import '../services/agent_runtime_service.dart';
+import '../services/hitl_settings_service.dart';
+import '../services/in_app_hitl_service.dart';
 import '../services/voice_service.dart';
 import '../widgets/message_bubble.dart';
 import '../services/telegram_service.dart';
@@ -86,18 +89,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       _scrollToBottom();
     });
-    _stopObserverDisposer = TaskQueueService().addStopObserver((_) {
-      _chatRequestGeneration++;
-      _actionHandler.cancelTask(clearQueue: false);
-      final dlgCtx = _confirmationDialogContext;
-      if (dlgCtx != null && dlgCtx.mounted) {
-        _confirmationDialogContext = null;
-        Navigator.of(dlgCtx).maybePop(false);
-      }
-      if (mounted && _isLoading) {
-        setState(() {
-          _isLoading = false;
-        });
+    _stopObserverDisposer = TaskQueueService().addStopObserver((clearQueue) {
+      final activeTask = TaskQueueService().activeTask;
+      if (activeTask == null ||
+          activeTask.source == QueuedTaskSource.homeChat ||
+          clearQueue) {
+        _chatRequestGeneration++;
+        _actionHandler.cancelTask(clearQueue: clearQueue);
+        final dlgCtx = _confirmationDialogContext;
+        if (dlgCtx != null && dlgCtx.mounted) {
+          _confirmationDialogContext = null;
+          Navigator.of(dlgCtx).maybePop(false);
+        }
+        if (clearQueue) {
+          InAppHitlService().cancelAll();
+        } else if (activeTask != null) {
+          InAppHitlService().cancelPromptsForTask(activeTask.id);
+        }
+        if (mounted && _isLoading) {
+          setState(() {
+            _isLoading = false;
+          });
+        }
       }
     });
     _initServices();
@@ -292,6 +305,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             }
           },
           onConfirmationRequired: (prompt) => _showConfirmationDialog(prompt),
+          onHumanInputRequired: (req) => InAppHitlService().requestHumanInput(
+            req,
+            taskId: TaskQueueService().currentTaskId,
+            bringToForeground: true,
+            speakText: _voiceService.speak,
+          ),
+          onNotifyHuman: (req) async {
+            await InAppHitlService().sendHumanNotification(
+              req,
+              onChatFeed: (msgText) {
+                if (mounted) {
+                  setState(() {
+                    _messages.add(
+                      ChatMessage(role: 'assistant', content: msgText),
+                    );
+                  });
+                  _scrollToBottom();
+                }
+              },
+            );
+            return true;
+          },
+          onSuspendForHumanInput: (req, waitFn) =>
+              _suspendHomeTaskForHumanInput(req, waitFn),
+          hitlChannelLabel: 'In-App',
         );
 
         final isTaskAction = action.action == 'execute_task';
@@ -371,7 +409,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted &&
+          (chatGen == _chatRequestGeneration || !TaskQueueService().isBusy)) {
         setState(() {
           _isLoading = false;
         });
@@ -379,6 +418,65 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _updateOverlayState();
       }
     }
+  }
+
+  Future<HumanInputResponse> _suspendHomeTaskForHumanInput(
+    HumanInputRequest request,
+    Future<HumanInputResponse> Function() waitFn,
+  ) async {
+    final screenService = ScreenAutomationService();
+    final preYieldPackage = await screenService.getCurrentPackage();
+    final taskId = TaskQueueService().currentTaskId;
+    return await TaskQueueService().awaitWhileYieldingScreen<HumanInputResponse>(
+      waitingReason: 'Waiting for your reply',
+      checkpointId: request.id,
+      expiresAt: DateTime.now().add(request.timeout),
+      hitlQuestion: request.question,
+      hitlOrigin: 'in_app',
+      onCancelWaiting: () {
+        if (taskId != null) {
+          InAppHitlService().cancelPromptsForTask(taskId);
+        } else {
+          InAppHitlService().cancelPrompt(request.id);
+        }
+        _actionHandler.cancelTask();
+      },
+      onCancelledFallback: () =>
+          HumanInputResponse.cancelled(channel: 'in_app'),
+      onYielded: () async {
+        await screenService.setTaskKeepAwake(false, owner: 'task_executor');
+        if (!TaskQueueService().isBusy &&
+            !RoutineSchedulerService().isRoutineRunning) {
+          await screenService.stopExecutionMode(returnToListener: true);
+        }
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+          });
+          _updateOverlayState();
+        }
+      },
+      waitFn: waitFn,
+      onResuming: (response) async {
+        if (response.cancelled) return;
+        if (mounted) {
+          setState(() {
+            _isLoading = true;
+          });
+          _updateOverlayState();
+        }
+        await screenService.wakeScreen();
+        final title = request.taskTitle ?? 'Resuming task';
+        await screenService.startExecutionMode('Resuming: $title');
+        await screenService.setTaskKeepAwake(true, owner: 'task_executor');
+        if (preYieldPackage != null &&
+            preYieldPackage.isNotEmpty &&
+            !preYieldPackage.startsWith('com.orailnoor.privateagent')) {
+          await screenService.launchPackage(preYieldPackage);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+      },
+    );
   }
 
   Future<void> _showTaskProgressOverlay(String message) async {
@@ -836,16 +934,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ValueListenableBuilder<TaskQueueSnapshot>(
                 valueListenable: TaskQueueService().snapshotNotifier,
                 builder: (context, queueSnapshot, _) {
-                  if (!_isLoading && !queueSnapshot.isBusy) {
+                  if (!_isLoading && !queueSnapshot.hasAnyTasks) {
                     return const SizedBox.shrink();
                   }
                   final activeTitle = queueSnapshot.activeTask?.title;
                   final queuedCount = queueSnapshot.queuedCount;
-                  final statusText = activeTitle != null
-                      ? (queuedCount > 0
-                            ? 'Running: $activeTitle (+$queuedCount queued)'
-                            : 'Running: $activeTitle')
-                      : 'Thinking...';
+                  final waitingTasks = queueSnapshot.waitingTasks;
+                  final firstWaiting =
+                      waitingTasks.isNotEmpty ? waitingTasks.first : null;
+                  final String statusText;
+                  if (activeTitle != null) {
+                    final extras = <String>[
+                      if (queuedCount > 0) '+$queuedCount queued',
+                      if (waitingTasks.isNotEmpty)
+                        '${waitingTasks.length} waiting input',
+                    ];
+                    statusText = extras.isEmpty
+                        ? 'Running: $activeTitle'
+                        : 'Running: $activeTitle (${extras.join(', ')})';
+                  } else if (firstWaiting != null) {
+                    statusText =
+                        'Waiting for your reply: ${firstWaiting.title}';
+                  } else {
+                    statusText = 'Thinking...';
+                  }
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(
@@ -854,16 +966,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     child: Row(
                       children: [
-                        const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.indigoAccent,
+                        if (activeTitle != null || _isLoading)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                Colors.indigoAccent,
+                              ),
                             ),
+                          )
+                        else
+                          const Icon(
+                            Icons.hourglass_bottom_rounded,
+                            size: 16,
+                            color: Colors.amber,
                           ),
-                        ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: InkWell(
@@ -895,6 +1014,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                        if (firstWaiting != null &&
+                            firstWaiting.hitlOrigin == 'in_app' &&
+                            firstWaiting.checkpointId != null) ...[
+                          const SizedBox(width: 6),
+                          TextButton(
+                            onPressed: () => InAppHitlService()
+                                .showPendingPrompt(firstWaiting.checkpointId!),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Respond',
+                              style: TextStyle(
+                                color: Colors.amber,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                         if (queuedCount > 0) ...[
                           const SizedBox(width: 6),
                           TextButton(
@@ -917,7 +1058,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         const SizedBox(width: 4),
                         TextButton.icon(
                           onPressed: () {
-                            _actionHandler.cancelTask();
+                            if (activeTitle == null &&
+                                !_isLoading &&
+                                firstWaiting != null) {
+                              TaskQueueService().cancelWaitingTask(
+                                firstWaiting.id,
+                              );
+                            } else {
+                              _actionHandler.cancelTask();
+                            }
                             if (mounted) {
                               setState(() {
                                 _isLoading = false;
@@ -1546,52 +1695,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<bool> _showConfirmationDialog(String prompt) async {
-    if (!mounted) return false;
-    try {
-      return await showDialog<bool>(
-            context: context,
-            barrierDismissible: false,
-            builder: (dialogContext) {
-              _confirmationDialogContext = dialogContext;
-              return AlertDialog(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                title: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withOpacity(0.15),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.shield_rounded, color: Colors.amber, size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    const Text('Confirmation Required', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                content: Text(prompt, style: const TextStyle(fontSize: 14, height: 1.4)),
-                actionsPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    child: const Text('Cancel Task', style: TextStyle(color: Colors.redAccent)),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Theme.of(dialogContext).primaryColor,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: const Text('Approve & Continue'),
-                  ),
-                ],
-              );
-            },
-          ) ??
-          false;
-    } finally {
-      _confirmationDialogContext = null;
-    }
+    final resp = await InAppHitlService().requestHumanInput(
+      HumanInputRequest(
+        question: prompt,
+        inputType: HumanInputType.confirm,
+        timeout: HitlSettingsService().timeoutDuration,
+        originChannel: 'in_app',
+      ),
+      taskId: TaskQueueService().currentTaskId,
+      bringToForeground: true,
+    );
+    return resp.answered && resp.approved == true;
   }
 
   Widget _buildModeButton(

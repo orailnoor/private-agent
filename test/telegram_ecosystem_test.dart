@@ -11,10 +11,12 @@ import 'package:private_agent/models/agent_action.dart';
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/custom_skill.dart';
+import 'package:private_agent/models/hitl_request.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_router_service.dart';
 import 'package:private_agent/services/persona_service.dart';
@@ -44,11 +46,12 @@ class _RecordedTelegramCall {
 
 class _FakeTelegramHttpClient extends http.BaseClient {
   final List<_RecordedTelegramCall> calls;
+  final int Function()? nextMessageId;
   int _nextMessageId = 500;
   int failSendMessageCount = 0;
   int failStatusCode = 500;
 
-  _FakeTelegramHttpClient(this.calls);
+  _FakeTelegramHttpClient(this.calls, {this.nextMessageId});
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -86,7 +89,7 @@ class _FakeTelegramHttpClient extends http.BaseClient {
       );
     }
 
-    _nextMessageId++;
+    final msgId = nextMessageId != null ? nextMessageId!() : ++_nextMessageId;
     if (endpoint == 'sendMessage' && failSendMessageCount > 0) {
       failSendMessageCount--;
       return http.StreamedResponse(
@@ -99,7 +102,7 @@ class _FakeTelegramHttpClient extends http.BaseClient {
     }
     final payload = jsonEncode({
       'ok': true,
-      'result': {'message_id': _nextMessageId},
+      'result': {'message_id': msgId},
     });
     return http.StreamedResponse(
       Stream<List<int>>.value(utf8.encode(payload)),
@@ -1330,6 +1333,138 @@ void main() {
           calls.last.jsonBody?['text'].toString(),
           contains('routine notifications are connected'),
         );
+      },
+    );
+
+    test(
+      'Telegram HITL multi-checkpoint reply_to_message routing, hitl_choice, sensitive redaction, hitlOnly & screenshot toggle',
+      () async {
+        final calls = <_RecordedTelegramCall>[];
+        SharedPreferences.setMockInitialValues({
+          'telegram_enabled': true,
+          'telegram_bot_token': 'HITL_TOKEN',
+          'telegram_last_chat_id': 'hitl_chat',
+        });
+        TelegramService.routineNotifyClientFactoryForTest =
+            () => _FakeTelegramHttpClient(calls);
+        TelegramService.resetRoutineNotificationsForTest();
+        HitlSettingsService().configureForTest(
+          timeoutMinutes: 10,
+          allowScreenshots: false,
+        );
+
+        // 1. hitlOnly suppresses automated lifecycle/progress notifications
+        await TelegramService.notifyRoutineActivity(
+          routineName: 'OTP Helper',
+          event: 'triggered',
+          notifyLevel: RoutineTelegramNotifyLevel.hitlOnly,
+        );
+        await TelegramService.notifyRoutineActivity(
+          routineName: 'OTP Helper',
+          event: 'completed',
+          notifyLevel: RoutineTelegramNotifyLevel.hitlOnly,
+        );
+        await TelegramService.flushRoutineNotificationQueueForTest();
+        expect(calls, isEmpty);
+        expect(
+          TelegramService.shouldEmitProgressForLevel(
+            RoutineTelegramNotifyLevel.hitlOnly,
+            const RoutineProgressUpdate(
+              step: 1,
+              maxSteps: 5,
+              kind: 'action',
+              action: 'open_app',
+              message: 'Opened app',
+              success: true,
+            ),
+          ),
+          isFalse,
+        );
+
+        int sharedMsgSeq = 500;
+        final telegram = TelegramService(
+          ActionHandler(),
+          _FakeEcosystemAiService(),
+          clientFactory: () => _FakeTelegramHttpClient(
+            calls,
+            nextMessageId: () => ++sharedMsgSeq,
+          ),
+        )..configureForTest(
+            botToken: 'HITL_TOKEN',
+            lastActiveChatId: 'hitl_chat',
+          );
+        addTearDown(telegram.dispose);
+
+        // 2. Concurrent checkpoints + reply_to_message targeted resolution
+        final fOtp = telegram.requestHumanInput(
+          HumanInputRequest(
+            id: 'req_otp_1',
+            question: 'Enter 6-digit OTP',
+            inputType: HumanInputType.text,
+            includeScreenshot: true,
+            screenshotBase64: base64Encode([1, 2, 3, 4]),
+            sensitive: true,
+            taskTitle: 'Bank Transfer',
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 20));
+        // allowScreenshots == false -> NO sendPhoto call uploaded!
+        expect(calls.where((c) => c.endpoint == 'sendPhoto'), isEmpty);
+        expect(calls.length, 1);
+        final otpMsgId = '501'; // _FakeTelegramHttpClient first id = 501
+
+        final fChoice = telegram.requestHumanInput(
+          HumanInputRequest(
+            id: 'req_choice_2',
+            question: 'Which inbox?',
+            inputType: HumanInputType.choice,
+            options: const ['Work Email', 'Personal Email'],
+            taskTitle: 'Send Summary',
+          ),
+        );
+        await Future.delayed(const Duration(milliseconds: 20));
+        expect(telegram.openCheckpointCount, 2);
+
+        // Swipe-reply specifically to OTP message ID (first checkpoint!)
+        await telegram.handleIncomingMessageForTest(
+          'hitl_chat',
+          '847291',
+          messageId: 'in_otp_reply',
+          replyToMessageId: otpMsgId,
+        );
+        final otpResp = await fOtp;
+        expect(otpResp.answered, isTrue);
+        expect(otpResp.value, '847291');
+        expect(telegram.openCheckpointCount, 1);
+        // Secret must NEVER be echoed back in outgoing Telegram ack/edit!
+        for (final c in calls) {
+          expect(c.jsonBody?['text']?.toString() ?? '', isNot(contains('847291')));
+        }
+
+        // Resolve choice checkpoint via inline callback button
+        await telegram.handleIncomingCallbackForTest(
+          'cb_choice_1',
+          'hitl_chat',
+          '502',
+          'hitl_choice:req_choice_2:1',
+        );
+        final choiceResp = await fChoice;
+        expect(choiceResp.answered, isTrue);
+        expect(choiceResp.value, 'Personal Email');
+        expect(telegram.openCheckpointCount, 0);
+
+        // 3. Enabling screenshots allows sendPhoto in sendHumanNotification
+        HitlSettingsService().configureForTest(allowScreenshots: true);
+        final notifyOk = await telegram.sendHumanNotification(
+          HumanNotificationRequest(
+            message: 'Uploaded receipt',
+            includeScreenshot: true,
+            screenshotBase64: base64Encode([9, 8, 7]),
+            taskTitle: 'Expenses',
+          ),
+        );
+        expect(notifyOk, isTrue);
+        expect(calls.where((c) => c.endpoint == 'sendPhoto').length, 1);
       },
     );
   });

@@ -24,7 +24,18 @@ class RecoveryEngine {
       );
     }
 
-    // 2. Keyboard is likely covering elements -> Press back to dismiss
+    // 2. Typing failure -> stay on the current screen rather than pressing Back
+    // out of an open chat or dismissing focus.
+    if (lastFailedAction == 'type_text') {
+      return RecoveryAction(
+        action: 'wait',
+        params: {},
+        description:
+            'Typing failed; stayed in place without pressing Back. Tap/focus the target input box before retrying type_text.',
+      );
+    }
+
+    // 3. Keyboard is likely covering elements -> Press back to dismiss
     if (lowerScreen.contains('gboard') || lowerScreen.contains('keyboard')) {
       return RecoveryAction(
         action: 'press_back',

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import '../models/agent_persona.dart';
 import '../models/custom_skill.dart';
+import '../models/hitl_request.dart';
 import '../services/ai_service.dart';
 import '../services/app_launcher_service.dart';
 import '../services/custom_skill_service.dart';
 import '../services/evaluation_service.dart';
+import '../services/in_app_hitl_service.dart';
 import '../services/persona_service.dart';
 import '../services/screen_automation_service.dart';
 import '../services/shizuku_service.dart';
@@ -195,6 +197,123 @@ class _EvaluationWorkbenchScreenState extends State<EvaluationWorkbenchScreen>
         );
         return res ?? false;
       },
+      onNotifyHuman: (notification) async {
+        if (mounted) {
+          setState(() => _sandboxLogs.add('[NOTIFY] ${notification.message}'));
+        }
+        return true;
+      },
+      onHumanInputRequired: (request) async {
+        if (InAppHitlService().navigatorKey.currentContext != null) {
+          return await InAppHitlService().requestHumanInput(
+            request,
+            bringToForeground: true,
+          );
+        }
+        if (!mounted) {
+          return HumanInputResponse.cancelled(channel: 'sandbox');
+        }
+        final controller = TextEditingController();
+        try {
+          final resp = await showDialog<HumanInputResponse>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: Text(
+                request.inputType == HumanInputType.confirm
+                    ? 'Sandbox Confirmation'
+                    : 'Sandbox Input Needed',
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(request.question),
+                  if (request.inputType == HumanInputType.choice &&
+                      request.options.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: request.options
+                          .map(
+                            (opt) => FilledButton.tonal(
+                              onPressed: () => Navigator.pop(
+                                ctx,
+                                HumanInputResponse.answeredValue(
+                                  opt,
+                                  channel: 'sandbox',
+                                ),
+                              ),
+                              child: Text(opt),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  if (request.inputType == HumanInputType.text) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: controller,
+                      obscureText: request.sensitive,
+                      decoration: const InputDecoration(
+                        hintText: 'Enter response...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(
+                    ctx,
+                    HumanInputResponse.cancelled(channel: 'sandbox'),
+                  ),
+                  child: const Text('Cancel'),
+                ),
+                if (request.inputType == HumanInputType.confirm) ...[
+                  TextButton(
+                    onPressed: () => Navigator.pop(
+                      ctx,
+                      HumanInputResponse.approvedChoice(
+                        approved: false,
+                        channel: 'sandbox',
+                      ),
+                    ),
+                    child: const Text('Reject'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(
+                      ctx,
+                      HumanInputResponse.approvedChoice(
+                        approved: true,
+                        channel: 'sandbox',
+                      ),
+                    ),
+                    child: const Text('Approve'),
+                  ),
+                ],
+                if (request.inputType == HumanInputType.text)
+                  FilledButton(
+                    onPressed: () => Navigator.pop(
+                      ctx,
+                      HumanInputResponse.answeredValue(
+                        controller.text.trim(),
+                        channel: 'sandbox',
+                      ),
+                    ),
+                    child: const Text('Submit'),
+                  ),
+              ],
+            ),
+          );
+          return resp ?? HumanInputResponse.cancelled(channel: 'sandbox');
+        } finally {
+          controller.dispose();
+        }
+      },
+      hitlChannelLabel: 'Sandbox',
     );
 
     _activeExecutor = executor;

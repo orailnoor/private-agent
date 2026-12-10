@@ -9,14 +9,24 @@ enum RoutineExecutionMode {
 
 enum RoutineTelegramNotifyLevel {
   off,
+  hitlOnly,
   basic,
   important,
   detailed;
+
+  bool get allowsHitl => this != RoutineTelegramNotifyLevel.off;
+
+  bool get sendsStatusSummary =>
+      this == RoutineTelegramNotifyLevel.basic ||
+      this == RoutineTelegramNotifyLevel.important ||
+      this == RoutineTelegramNotifyLevel.detailed;
 
   String get label {
     switch (this) {
       case RoutineTelegramNotifyLevel.off:
         return 'Off';
+      case RoutineTelegramNotifyLevel.hitlOnly:
+        return 'HITL Only';
       case RoutineTelegramNotifyLevel.basic:
         return 'Basic';
       case RoutineTelegramNotifyLevel.important:
@@ -30,6 +40,8 @@ enum RoutineTelegramNotifyLevel {
     switch (this) {
       case RoutineTelegramNotifyLevel.off:
         return 'Off';
+      case RoutineTelegramNotifyLevel.hitlOnly:
+        return 'HITL Only';
       case RoutineTelegramNotifyLevel.basic:
         return 'Basic';
       case RoutineTelegramNotifyLevel.important:
@@ -42,7 +54,9 @@ enum RoutineTelegramNotifyLevel {
   String get description {
     switch (this) {
       case RoutineTelegramNotifyLevel.off:
-        return 'No Telegram execution updates for this routine';
+        return 'No Telegram execution updates or HITL prompts for this routine';
+      case RoutineTelegramNotifyLevel.hitlOnly:
+        return 'Silent on status updates; only sends agent ask_human, notify_user & confirmations';
       case RoutineTelegramNotifyLevel.basic:
         return 'Start, completed, failed, stopped, paused, and postponed summary';
       case RoutineTelegramNotifyLevel.important:
@@ -53,9 +67,16 @@ enum RoutineTelegramNotifyLevel {
   }
 
   static RoutineTelegramNotifyLevel fromName(dynamic raw) {
-    final normalized = raw?.toString().trim().toLowerCase() ?? '';
+    final normalized = raw
+            ?.toString()
+            .trim()
+            .toLowerCase()
+            .replaceAll('_', '')
+            .replaceAll('-', '')
+            .replaceAll(' ', '') ??
+        '';
     for (final value in RoutineTelegramNotifyLevel.values) {
-      if (value.name == normalized) return value;
+      if (value.name.toLowerCase() == normalized) return value;
     }
     return RoutineTelegramNotifyLevel.basic;
   }

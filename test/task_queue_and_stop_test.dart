@@ -11,12 +11,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:private_agent/models/agent_persona.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/custom_skill.dart';
+import 'package:private_agent/models/hitl_request.dart';
 import 'package:private_agent/screens/task_history_screen.dart';
 import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/agent_runtime_service.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_service.dart';
 import 'package:private_agent/services/routine_scheduler_service.dart';
@@ -1374,6 +1376,179 @@ void main() {
       expect(drained.length, 1);
       expect(drained.first.content, '📩 [Telegram] open whatsapp');
       expect(runtime.takePendingUiMessages(), isEmpty);
+    });
+  });
+
+  group('HITL Suspend, Yield & WaitingTasks Queue Controls', () {
+    test('awaitWhileYieldingScreen lets queued task run immediately while first task awaits reply, and /stop preserves waiting tasks unless /stop all', () async {
+      final httpCalls = <_RecordedHttpCall>[];
+      final telegram = TelegramService(
+        ActionHandler(),
+        _StubAiService(),
+        clientFactory: () => _StubTelegramHttpClient(httpCalls),
+      )..configureForTest(botToken: 'TEST_TOKEN', lastActiveChatId: 'chat_wait');
+      addTearDown(telegram.dispose);
+
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => Duration.zero,
+      );
+      HitlSettingsService().configureForTest();
+
+      final taskAYielded = Completer<void>();
+      final replyGate = Completer<HumanInputResponse>();
+      final taskBGate = Completer<void>();
+      final taskBStarted = Completer<void>();
+      var taskBCancelled = false;
+      var taskCCompletedBeforeReply = false;
+
+      final futureA = TaskQueueService().enqueue(
+        title: 'Submit OTP Form',
+        source: QueuedTaskSource.telegram,
+        execute: () async {
+          final resp =
+              await TaskQueueService().awaitWhileYieldingScreen<HumanInputResponse>(
+            waitingReason: 'Waiting for Telegram reply',
+            checkpointId: 'cp_otp_1',
+            expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+            hitlQuestion: 'Enter 6-digit OTP',
+            hitlOrigin: 'telegram',
+            onYielded: () async {
+              if (!taskAYielded.isCompleted) taskAYielded.complete();
+            },
+            waitFn: () => replyGate.future,
+            onCancelledFallback: () =>
+                HumanInputResponse.cancelled(channel: 'telegram'),
+          );
+          return resp.answered ? 'OTP=${resp.value}' : 'Cancelled';
+        },
+      );
+
+      await taskAYielded.future;
+
+      final futureB = TaskQueueService().enqueue(
+        title: 'Quick Status Task',
+        source: QueuedTaskSource.routineScheduled,
+        onCancel: () {
+          taskBCancelled = true;
+          if (!taskBGate.isCompleted) taskBGate.complete();
+        },
+        execute: () async {
+          if (!taskBStarted.isCompleted) taskBStarted.complete();
+          await taskBGate.future;
+          return 'B stopped';
+        },
+      );
+
+      await taskBStarted.future;
+      final midSnap = TaskQueueService().snapshotNotifier.value;
+      expect(midSnap.waitingTasks.length, 1);
+      expect(midSnap.waitingTasks.first.title, 'Submit OTP Form');
+      expect(midSnap.activeTask?.title, 'Quick Status Task');
+      expect(midSnap.hasAnyTasks, isTrue);
+
+      // `/queue` shows both running and waiting sections
+      await telegram.handleIncomingMessageForTest(
+        'chat_wait',
+        '/queue',
+        messageId: 'q_wait_1',
+      );
+      final qText = httpCalls.last.body?['text']?.toString() ?? '';
+      expect(
+        qText,
+        allOf(
+          contains('Quick Status Task'),
+          contains('Waiting for Human Input'),
+          contains('Submit OTP Form'),
+        ),
+      );
+
+      // Regular `/stop` stops Quick Status Task but keeps Submit OTP Form waiting
+      await telegram.handleIncomingMessageForTest(
+        'chat_wait',
+        '/stop',
+        messageId: 'q_stop_only_active',
+      );
+      await futureB;
+      expect(TaskQueueService().waitingTasks.length, 1);
+      expect(TaskQueueService().isBusy, isFalse);
+      expect(TaskQueueService().hasAnyTasks, isTrue);
+
+      // Enqueue Task C and complete it BEFORE Task A ever receives its reply
+      final futureC = TaskQueueService().enqueue(
+        title: 'Task C While Waiting',
+        source: QueuedTaskSource.homeChat,
+        execute: () async {
+          taskCCompletedBeforeReply = true;
+          return 'C done';
+        },
+      );
+      expect(await futureC, 'C done');
+      expect(taskBCancelled, isTrue);
+      expect(taskCCompletedBeforeReply, isTrue);
+
+      // Now answer Task A and verify it reacquires the slot and completes
+      replyGate.complete(
+        HumanInputResponse.answeredValue('654321', channel: 'telegram'),
+      );
+      expect(await futureA, 'OTP=654321');
+      expect(TaskQueueService().hasAnyTasks, isFalse);
+    });
+
+    testWidgets('Queue tab renders waiting tasks and supports cancelling waiting task', (
+      WidgetTester tester,
+    ) async {
+      TaskQueueService().configureForTest(
+        startupDelayGenerator: () => Duration.zero,
+      );
+      final gate = Completer<HumanInputResponse>();
+      var cancelHookCalled = false;
+
+      final taskFuture = TaskQueueService().enqueue(
+        title: 'Approve Wire Transfer',
+        source: QueuedTaskSource.homeChat,
+        execute: () async {
+          final resp =
+              await TaskQueueService().awaitWhileYieldingScreen<HumanInputResponse>(
+            waitingReason: 'Waiting for your reply',
+            checkpointId: 'cp_ui_1',
+            expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+            hitlQuestion: 'Approve sending \$50 to Alice?',
+            hitlOrigin: 'in_app',
+            onCancelWaiting: () {
+              cancelHookCalled = true;
+              if (!gate.isCompleted) {
+                gate.complete(HumanInputResponse.cancelled(channel: 'in_app'));
+              }
+            },
+            waitFn: () => gate.future,
+            onCancelledFallback: () =>
+                HumanInputResponse.cancelled(channel: 'in_app'),
+          );
+          return resp.cancelled ? 'Cancelled wait' : 'Done';
+        },
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: TaskHistoryScreen(initialTabIndex: 1),
+        ),
+      );
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('WAITING REPLY'), findsOneWidget);
+      expect(find.text('Approve Wire Transfer'), findsOneWidget);
+      expect(find.textContaining('Approve sending \$50 to Alice?'), findsOneWidget);
+      expect(find.text('Respond'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(cancelHookCalled, isTrue);
+      expect(await tester.runAsync(() => taskFuture), 'Cancelled wait');
+      await tester.pumpAndSettle();
+      expect(find.text('No active or queued tasks'), findsOneWidget);
     });
   });
 }

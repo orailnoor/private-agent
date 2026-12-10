@@ -19,6 +19,7 @@ import 'about_screen.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import '../config/feature_flags.dart';
 import '../config/flavor_config.dart';
+import '../services/hitl_settings_service.dart';
 import '../widgets/compact_hub_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -52,6 +53,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _isSendingTelegramTest = false;
   bool _autoProceedOnPersonaTimeout = false;
   bool _attachScreenshotOnTask = false;
+  int _hitlTimeoutMinutes = HitlSettingsService.defaultTimeoutMinutes;
+  bool _hitlAllowScreenshots = HitlSettingsService.defaultAllowScreenshots;
   double _maxSteps = 15;
   bool _disableMaxSteps = false;
   late TextEditingController _maxTokensController;
@@ -99,6 +102,16 @@ class _SettingsScreenState extends State<SettingsScreen>
         widget.telegramService.autoProceedOnPersonaTimeout;
     _attachScreenshotOnTask =
         widget.telegramService.attachScreenshotOnTaskComplete;
+    _hitlTimeoutMinutes = HitlSettingsService().timeoutMinutes;
+    _hitlAllowScreenshots = HitlSettingsService().allowScreenshots;
+    HitlSettingsService().init().then((_) {
+      if (mounted) {
+        setState(() {
+          _hitlTimeoutMinutes = HitlSettingsService().timeoutMinutes;
+          _hitlAllowScreenshots = HitlSettingsService().allowScreenshots;
+        });
+      }
+    });
     _maxSteps = widget.aiService.rawMaxSteps.toDouble();
     _disableMaxSteps = widget.aiService.disableMaxSteps;
     _temperature = widget.aiService.temperature;
@@ -313,6 +326,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       clearChatId: _telegramChatIdEdited && chatIdText.isEmpty,
       autoProceedOnPersonaTimeout: _autoProceedOnPersonaTimeout,
       attachScreenshotOnTaskComplete: _attachScreenshotOnTask,
+      hitlTimeoutMinutes: _hitlTimeoutMinutes,
+      allowHitlScreenshots: _hitlAllowScreenshots,
     );
 
     widget.aiService.saveMaxSteps(_maxSteps.toInt());
@@ -1031,11 +1046,38 @@ class _SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Auto-Proceed After Persona Timeout'),
                 subtitle: const Text(
-                  'If a Telegram persona confirmation times out (2 min), continue with the suggested persona instead of cancelling',
+                  'If initial Telegram persona confirmation times out (2 min), continue with the suggested persona instead of cancelling (separate from ask_human HITL timeout below)',
                 ),
                 value: _autoProceedOnPersonaTimeout,
                 onChanged: (val) {
                   setState(() => _autoProceedOnPersonaTimeout = val);
+                  _autoSave();
+                },
+                contentPadding: EdgeInsets.zero,
+              ),
+              const SizedBox(height: 8),
+              CompactStepperField(
+                label: 'HITL Response Timeout (ask_human)',
+                value: _hitlTimeoutMinutes,
+                min: HitlSettingsService.minTimeoutMinutes,
+                max: HitlSettingsService.maxTimeoutMinutes,
+                step: 5,
+                longStep: 30,
+                suffix: 'm',
+                onChanged: (val) {
+                  setState(() => _hitlTimeoutMinutes = val);
+                  _autoSave();
+                },
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                title: const Text('Allow HITL Screenshots'),
+                subtitle: const Text(
+                  'Attach a redacted screen capture when ask_human or notify_user runs (disable for text-only privacy)',
+                ),
+                value: _hitlAllowScreenshots,
+                onChanged: (val) {
+                  setState(() => _hitlAllowScreenshots = val);
                   _autoSave();
                 },
                 contentPadding: EdgeInsets.zero,

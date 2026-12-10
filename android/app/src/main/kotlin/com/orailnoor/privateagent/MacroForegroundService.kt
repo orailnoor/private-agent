@@ -532,8 +532,12 @@ class MacroForegroundService : Service() {
                                 val text = message.optString("text", "")
                                 val chat = message.optJSONObject("chat")
                                 val chatId = chat?.optLong("id", 0)?.toString() ?: ""
+                                val replyToMsgId = message.optJSONObject("reply_to_message")
+                                    ?.optLong("message_id", 0L)
+                                    ?.takeIf { it > 0L }
+                                    ?.toString()
                                 if (text.isNotEmpty() && chatId.isNotEmpty()) {
-                                    onIncomingTelegramMessage(chatId, text, token, updateId)
+                                    onIncomingTelegramMessage(chatId, text, token, updateId, replyToMsgId)
                                 }
                             }
                             val callbackQuery = update.optJSONObject("callback_query")
@@ -574,7 +578,13 @@ class MacroForegroundService : Service() {
         }
     }
 
-    private fun onIncomingTelegramMessage(chatId: String, text: String, token: String, updateId: Long) {
+    private fun onIncomingTelegramMessage(
+        chatId: String,
+        text: String,
+        token: String,
+        updateId: Long,
+        replyToMessageId: String? = null
+    ) {
         if (updateId > 0 && updateId <= lastDispatchedUpdateId) {
             Log.d(TAG, "Skipping duplicate updateId=$updateId")
             return
@@ -587,7 +597,7 @@ class MacroForegroundService : Service() {
                 .apply()
         }
 
-        Log.d(TAG, "Incoming Telegram message (updateId=$updateId): '$text' from chat $chatId")
+        Log.d(TAG, "Incoming Telegram message (updateId=$updateId, replyTo=${replyToMessageId ?: "none"}): '$text' from chat $chatId")
 
         // Save last active chat ID in preferences
         getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -600,13 +610,16 @@ class MacroForegroundService : Service() {
             .apply()
 
         // Handle emergency stop directly (/stop, /stop all, or natural-language stop commands)
+        // Quote-replies (replyToMessageId != null) must reach Dart so replying "cancel" to a specific
+        // HITL prompt cancels/resolves only that prompt instead of triggering global stop.
         val normalizedCmd = text.trim().lowercase()
         val slashCmd = normalizedCmd.split(Regex("\\s+")).firstOrNull()?.split("@")?.firstOrNull() ?: ""
+        val isExplicitSlashStop = slashCmd == "/stop"
         val isStopAllCmd = normalizedCmd == "/stop all" ||
             normalizedCmd == "stop all" ||
             normalizedCmd == "clear queue"
         val isStopCurrentCmd = !isStopAllCmd && (
-            slashCmd == "/stop" ||
+            isExplicitSlashStop ||
             normalizedCmd == "stop" ||
             normalizedCmd == "stop task" ||
             normalizedCmd == "stop current" ||
@@ -617,7 +630,7 @@ class MacroForegroundService : Service() {
             normalizedCmd == "abort task"
         )
 
-        if (isStopAllCmd || isStopCurrentCmd) {
+        if ((replyToMessageId.isNullOrEmpty() || isExplicitSlashStop) && (isStopAllCmd || isStopCurrentCmd)) {
             Log.d(TAG, "Telegram stop requested (clearQueue=$isStopAllCmd): '$text'")
             if (!(MainActivity.isDartReady && MainActivity.channelSink != null)) {
                 MainActivity.dispatchEmergencyStop(this, clearQueue = isStopAllCmd)
@@ -634,7 +647,7 @@ class MacroForegroundService : Service() {
                 return
             }
             val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
-            MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
+            MainActivity.dispatchTelegramMessage(this, chatId, text, msgId, replyToMessageId)
             return
         }
 
@@ -644,10 +657,10 @@ class MacroForegroundService : Service() {
         acquireLocks()
         AgentEngineManager.ensureEngineRunningAsync(applicationContext)
 
-        // Only surface the edge Stop overlay immediately if the screen is already interactive;
-        // if locked/asleep, avoid waking the screen unnecessarily before Persona Confirmation completes.
+        // Avoid flipping into execution mode / full-screen notification for quote-replies
+        // answering an existing HITL prompt; TaskQueue resume handles execution mode when needed.
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (pm?.isInteractive == true) {
+        if (pm?.isInteractive == true && replyToMessageId.isNullOrEmpty()) {
             isExecutingRoutine = true
             AgentAccessibilityService.acquireKeepAwake("fgs_execution")
             val preview = if (text.length > 40) "${text.take(40)}..." else text
@@ -657,7 +670,7 @@ class MacroForegroundService : Service() {
 
         // Dispatch via persistent queue/channel bridge with ACK guarantee
         val msgId = if (updateId > 0) "${updateId}_${chatId}" else "${System.currentTimeMillis()}_${chatId}"
-        MainActivity.dispatchTelegramMessage(this, chatId, text, msgId)
+        MainActivity.dispatchTelegramMessage(this, chatId, text, msgId, replyToMessageId)
     }
 
     private fun onIncomingTelegramCallback(

@@ -139,4 +139,49 @@ object AgentEngineManager {
             false
         }
     }
+
+    /**
+     * Brings an Activity to foreground reliably even when PrivateAgent is
+     * paused in the background under Android 12–16 BAL restrictions.
+     */
+    fun launchActivityFromBackground(context: Context, intent: Intent): Boolean {
+        val appCtx = context.applicationContext
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        )
+
+        AgentAccessibilityService.instance?.let { acc ->
+            try {
+                acc.startActivity(intent)
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "AccessibilityService foreground launch failed: ${e.message}")
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val options = ActivityOptions.makeBasic().apply {
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                }
+                val pi = PendingIntent.getActivity(
+                    appCtx,
+                    (System.currentTimeMillis() and 0x7FFF).toInt(),
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    options.toBundle()
+                )
+                pi.send()
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "BAL PendingIntent foreground launch failed: ${e.message}")
+            }
+        }
+
+        return launchActivitySafely(appCtx, intent)
+    }
 }

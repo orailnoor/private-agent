@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import '../models/autonomous_routine.dart';
+import '../models/hitl_request.dart';
 import '../models/routine_trigger.dart';
 import 'routine_service.dart';
 import 'screen_automation_service.dart';
@@ -11,6 +12,25 @@ import 'task_queue_service.dart';
 import 'telegram_service.dart';
 import 'trigger_registry.dart';
 
+class _RoutineRunContext {
+  final String runId;
+  final String routineId;
+  final bool isManual;
+  final String? triggerType;
+  final Map<String, dynamic>? triggerPayload;
+  bool isSuspended = false;
+  String? lastOutcomeStatus;
+  VoidCallback? onCancel;
+
+  _RoutineRunContext({
+    required this.runId,
+    required this.routineId,
+    required this.isManual,
+    this.triggerType,
+    this.triggerPayload,
+  });
+}
+
 class RoutineSchedulerService {
   static final RoutineSchedulerService _instance =
       RoutineSchedulerService._internal();
@@ -18,15 +38,14 @@ class RoutineSchedulerService {
   RoutineSchedulerService._internal();
 
   static const _channel = MethodChannel('com.privateagent/accessibility');
+  static const Object _routineRunZoneKey = #privateAgentRoutineRunId;
   final ScreenAutomationService _screenService = ScreenAutomationService();
   final RoutineService _routineService = RoutineService();
 
   bool _initialized = false;
-  bool _isRoutineRunning = false;
-  String? _activeRunningRoutineId;
-  bool _activeRunIsManual = false;
-  String? _activeRunTriggerType;
-  Map<String, dynamic>? _activeRunTriggerPayload;
+  final Map<String, _RoutineRunContext> _activeRuns = {};
+  String? _latestRunId;
+  int _runSequence = 0;
 
   final Map<String, DateTime> _lastTriggeredAt = {};
   final Set<String> _seenEventIds = {};
@@ -49,13 +68,17 @@ class RoutineSchedulerService {
   VoidCallback? onCancelExecutionCallback;
 
   /// Optional callback returning an explicit structured outcome
-  /// (`'success'`, `'failed'`, `'cancelled'`, `'timeout'`, `'max_steps'`)
+  /// (`'success'`, `'failed'`, `'cancelled'`, `'timeout'`, `'max_steps'`, `'hitl_timeout'`)
   /// for the most recently completed routine execution.
   String? Function()? onGetLastRoutineOutcomeCallback;
 
   /// Callback when a Telegram message is received natively
-  void Function(String chatId, String text, {String? messageId})?
-      onTelegramMessageCallback;
+  void Function(
+    String chatId,
+    String text, {
+    String? messageId,
+    String? replyToMessageId,
+  })? onTelegramMessageCallback;
 
   /// Callback when a Telegram inline keyboard callback_query is received natively
   void Function(String callbackId, String chatId, String messageId, String data)?
@@ -63,20 +86,54 @@ class RoutineSchedulerService {
 
   bool get isRoutineRunning {
     final activeSource = TaskQueueService().activeTask?.source;
-    return _isRoutineRunning ||
+    return _activeRuns.values.any((r) => !r.isSuspended) ||
         activeSource == QueuedTaskSource.routineScheduled ||
         activeSource == QueuedTaskSource.routineManual ||
         activeSource == QueuedTaskSource.externalTrigger;
   }
 
-  String? get activeRunningRoutineId =>
-      _activeRunningRoutineId ?? TaskQueueService().activeTask?.routineId;
+  String? get activeRunningRoutineId {
+    final activeRoutine = TaskQueueService().activeTask?.routineId;
+    if (activeRoutine != null) return activeRoutine;
+    for (final ctx in _activeRuns.values) {
+      if (!ctx.isSuspended) return ctx.routineId;
+    }
+    return null;
+  }
+
+  _RoutineRunContext? get _currentZoneRunContext {
+    final runId = Zone.current[_routineRunZoneKey] as String?;
+    if (runId != null && _activeRuns.containsKey(runId)) {
+      return _activeRuns[runId];
+    }
+    return _latestRunId != null ? _activeRuns[_latestRunId] : null;
+  }
+
+  /// Registers the cancellation hook for the routine currently executing in
+  /// this zone, isolating concurrent suspended/active routine runs.
+  void registerCurrentRunCancelHandler(VoidCallback onCancel) {
+    final runId = Zone.current[_routineRunZoneKey] as String?;
+    if (runId != null) {
+      _activeRuns[runId]?.onCancel = onCancel;
+    }
+  }
+
+  /// Records the structured execution outcome for the routine currently
+  /// executing in this zone.
+  void setCurrentRunOutcome(String? outcome) {
+    final runId = Zone.current[_routineRunZoneKey] as String?;
+    if (runId != null) {
+      _activeRuns[runId]?.lastOutcomeStatus = outcome;
+    }
+  }
 
   @visibleForTesting
   void resetTriggerStateForTest({DateTime Function()? clock}) {
     _lastTriggeredAt.clear();
     _seenEventIds.clear();
     _seenEventIdOrder.clear();
+    _activeRuns.clear();
+    _latestRunId = null;
     _clockForTest = clock;
     onGetLastRoutineOutcomeCallback = null;
   }
@@ -159,8 +216,14 @@ class RoutineSchedulerService {
           final chatId = call.arguments['chatId'] as String? ?? '';
           final text = call.arguments['text'] as String? ?? '';
           final msgId = call.arguments['messageId'] as String?;
+          final replyToMsgId = call.arguments['replyToMessageId'] as String?;
           if (chatId.isNotEmpty && text.isNotEmpty) {
-            onTelegramMessageCallback?.call(chatId, text, messageId: msgId);
+            onTelegramMessageCallback?.call(
+              chatId,
+              text,
+              messageId: msgId,
+              replyToMessageId: replyToMsgId,
+            );
           }
           return true;
         case 'onTelegramCallbackReceived':
@@ -541,6 +604,7 @@ class RoutineSchedulerService {
                 ? QueuedTaskSource.externalTrigger
                 : QueuedTaskSource.routineScheduled));
 
+    VoidCallback? perRunCancel;
     return TaskQueueService().enqueue(
       title: routine.name,
       source: effectiveSource,
@@ -549,13 +613,18 @@ class RoutineSchedulerService {
       triggerPayload: triggerPayload,
       onQueued: onQueued,
       onCancel: () {
-        onCancelExecutionCallback?.call();
+        if (perRunCancel != null) {
+          perRunCancel!();
+        } else {
+          onCancelExecutionCallback?.call();
+        }
       },
       execute: () => _executeQueuedRoutine(
         routine,
         isManual: isManual,
         triggerType: effectiveType,
         triggerPayload: triggerPayload,
+        onBindRunCancel: (fn) => perRunCancel = fn,
       ),
     );
   }
@@ -566,7 +635,8 @@ class RoutineSchedulerService {
     AutonomousRoutine routine,
     RoutineProgressUpdate update,
   ) {
-    if (_activeRunIsManual && _activeRunTriggerType != 'telegram') {
+    final runCtx = _currentZoneRunContext;
+    if (runCtx != null && runCtx.isManual && runCtx.triggerType != 'telegram') {
       return;
     }
     final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
@@ -576,9 +646,124 @@ class RoutineSchedulerService {
     unawaited(TelegramService.notifyRoutineProgress(
       routine: latestRoutine,
       update: update,
-      triggerType: _activeRunTriggerType,
-      triggerPayload: _activeRunTriggerPayload,
+      triggerType: runCtx?.triggerType,
+      triggerPayload: runCtx?.triggerPayload,
     ));
+  }
+
+  /// Suspends the current routine execution around a blocking HITL wait,
+  /// releasing keep-awake locks & screen slot and cleanly restoring state on
+  /// resume.
+  Future<HumanInputResponse> suspendCurrentRunForHitl({
+    required AutonomousRoutine routine,
+    required HumanInputRequest request,
+    required Future<HumanInputResponse> Function() waitFn,
+    required bool isInAppChannel,
+    Future<void> Function()? onUnlockIfStillLocked,
+    Future<void> Function(String? preYieldPackage)? onAfterInAppResume,
+  }) async {
+    final runCtx = _currentZoneRunContext;
+    final runId = runCtx?.runId;
+    String? preYieldPackage;
+    if (isInAppChannel) {
+      preYieldPackage = await _screenService.getCurrentPackage();
+    }
+
+    final expiresAt = DateTime.now().add(request.timeout);
+
+    return await TaskQueueService().awaitWhileYieldingScreen<HumanInputResponse>(
+      waitingReason: 'Waiting for human reply',
+      checkpointId: request.id,
+      expiresAt: expiresAt,
+      hitlQuestion: request.question,
+      hitlOrigin: isInAppChannel ? 'in_app' : 'telegram',
+      onCancelWaiting: runCtx?.onCancel ?? onCancelExecutionCallback,
+      onCancelledFallback: () => HumanInputResponse.cancelled(
+        channel: isInAppChannel ? 'in_app' : 'telegram',
+      ),
+      onYielded: () async {
+        if (runId != null && _activeRuns.containsKey(runId)) {
+          _activeRuns[runId]!.isSuspended = true;
+        }
+        await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
+        await _screenService.setTaskKeepAwake(
+          false,
+          owner: 'routine_scheduler',
+        );
+        if (!TaskQueueService().isBusy) {
+          await _screenService.setKeepScreenOn(false);
+          await _screenService.stopExecutionMode(returnToListener: true);
+        }
+      },
+      waitFn: waitFn,
+      onResuming: (response) async {
+        if (runId != null && _activeRuns.containsKey(runId)) {
+          _activeRuns[runId]!.isSuspended = false;
+        }
+        if (response.cancelled) return;
+
+        // Re-check active-user policy before taking screen focus back after a
+        // remote Telegram HITL wait.
+        final isAutomated =
+            !(runCtx?.isManual ?? false) && !isInAppChannel;
+        if (isAutomated &&
+            routine.activeUserPolicy != RoutineActiveUserPolicy.runImmediately) {
+          final userActive =
+              await _screenService.isUserInteracting(windowMs: 30000);
+          if (userActive &&
+              routine.activeUserPolicy == RoutineActiveUserPolicy.skip) {
+            runCtx?.onCancel?.call();
+            return;
+          }
+          if (userActive &&
+              routine.activeUserPolicy == RoutineActiveUserPolicy.postpone5m) {
+            if (routine.telegramNotifyLevel.allowsHitl) {
+              unawaited(
+                TelegramService.notifyHitlResumed(
+                  routineName: routine.name,
+                  message:
+                      '⏳ User is active on phone; waiting briefly before resuming "${routine.name}"...',
+                ),
+              );
+            }
+            for (int i = 0; i < 6; i++) {
+              await Future<void>.delayed(const Duration(seconds: 5));
+              if (!await _screenService.isUserInteracting(windowMs: 15000)) {
+                break;
+              }
+            }
+          }
+        }
+
+        await _screenService.setKeepScreenOn(true);
+        await _screenService.setTaskKeepAwake(true, owner: 'routine_scheduler');
+        await _screenService.setTaskKeepAwake(true, owner: 'routine_executor');
+        final isInteractive = await _screenService.isScreenInteractive();
+        final isLocked = await _screenService.isKeyguardLocked();
+        if (!isInteractive || isLocked) {
+          await _screenService.wakeScreen();
+          await _screenService.dismissKeyguard();
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          if (onUnlockIfStillLocked != null &&
+              await _screenService.isKeyguardLocked()) {
+            await onUnlockIfStillLocked();
+          }
+        }
+        await _screenService.startExecutionMode('Resuming: ${routine.name}');
+
+        if (isInAppChannel && onAfterInAppResume != null) {
+          await onAfterInAppResume(preYieldPackage);
+        }
+
+        if (!isInAppChannel && routine.telegramNotifyLevel.allowsHitl) {
+          unawaited(
+            TelegramService.notifyHitlResumed(
+              routineName: routine.name,
+            ),
+          );
+        }
+      },
+    );
   }
 
   Future<String> _executeQueuedRoutine(
@@ -586,6 +771,7 @@ class RoutineSchedulerService {
     bool isManual = false,
     String? triggerType,
     Map<String, dynamic>? triggerPayload,
+    void Function(VoidCallback cancelFn)? onBindRunCancel,
   }) async {
     // 1. Active-user gating right before taking screen focus for automated triggers
     if (!isManual) {
@@ -601,7 +787,7 @@ class RoutineSchedulerService {
               status: 'postponed',
               failureReason: 'Postponed due to active user interaction',
             );
-            if (routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
+            if (routine.telegramNotifyLevel.sendsStatusSummary) {
               unawaited(TelegramService.notifyRoutineActivity(
                 routineName: routine.name,
                 event: 'postponed',
@@ -637,8 +823,7 @@ class RoutineSchedulerService {
       }
     }
 
-    if (!isManual &&
-        routine.telegramNotifyLevel != RoutineTelegramNotifyLevel.off) {
+    if (!isManual && routine.telegramNotifyLevel.sendsStatusSummary) {
       unawaited(TelegramService.notifyRoutineActivity(
         routineName: routine.name,
         event: 'triggered',
@@ -649,11 +834,24 @@ class RoutineSchedulerService {
       ));
     }
 
-    _isRoutineRunning = true;
-    _activeRunningRoutineId = routine.id;
-    _activeRunIsManual = isManual;
-    _activeRunTriggerType = triggerType;
-    _activeRunTriggerPayload = triggerPayload;
+    final runId =
+        'run_${DateTime.now().microsecondsSinceEpoch}_${++_runSequence}';
+    final runCtx = _RoutineRunContext(
+      runId: runId,
+      routineId: routine.id,
+      isManual: isManual,
+      triggerType: triggerType,
+      triggerPayload: triggerPayload,
+    );
+    _activeRuns[runId] = runCtx;
+    _latestRunId = runId;
+    onBindRunCancel?.call(() {
+      if (runCtx.onCancel != null) {
+        runCtx.onCancel!();
+      } else {
+        onCancelExecutionCallback?.call();
+      }
+    });
 
     bool wasLockedInitially = false;
 
@@ -674,25 +872,31 @@ class RoutineSchedulerService {
       // 4. Start native Foreground Service with ongoing notification & Emergency Stop
       await _screenService.startExecutionMode('Executing: ${routine.name}');
 
-      // 5. Run the actual loop via callback
+      // 5. Run the actual loop via callback inside isolated run zone
       final wasEnabledBeforeRun =
           (_routineService.getRoutineById(routine.id) ?? routine).isEnabled;
       String result = 'Executed';
-      if (onExecuteRoutineWithTriggerCallback != null) {
-        result = await onExecuteRoutineWithTriggerCallback!(
-          routine,
-          wasLockedInitially: wasLockedInitially,
-          triggerType: triggerType,
-          triggerPayload: triggerPayload,
-        );
-      } else if (onExecuteRoutineCallback != null) {
-        result = await onExecuteRoutineCallback!(
-          routine,
-          wasLockedInitially: wasLockedInitially,
-        );
-      }
+      await runZoned<Future<void>>(
+        () async {
+          if (onExecuteRoutineWithTriggerCallback != null) {
+            result = await onExecuteRoutineWithTriggerCallback!(
+              routine,
+              wasLockedInitially: wasLockedInitially,
+              triggerType: triggerType,
+              triggerPayload: triggerPayload,
+            );
+          } else if (onExecuteRoutineCallback != null) {
+            result = await onExecuteRoutineCallback!(
+              routine,
+              wasLockedInitially: wasLockedInitially,
+            );
+          }
+        },
+        zoneValues: {_routineRunZoneKey: runId},
+      );
 
-      final explicitOutcome = onGetLastRoutineOutcomeCallback?.call();
+      final explicitOutcome =
+          runCtx.lastOutcomeStatus ?? onGetLastRoutineOutcomeCallback?.call();
       final outcomeStatus = classifyExecutionOutcome(
         result,
         explicitOutcome: explicitOutcome,
@@ -713,7 +917,7 @@ class RoutineSchedulerService {
 
       final effectiveNotifyLevel =
           (updatedRoutine ?? routine).telegramNotifyLevel;
-      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
+      if (!isManual && effectiveNotifyLevel.sendsStatusSummary) {
         final telegramEvent = outcomeStatus == 'cancelled'
             ? 'cancelled'
             : (isSuccess ? 'completed' : 'failed');
@@ -755,7 +959,7 @@ class RoutineSchedulerService {
           wasEnabledBeforeRun && updatedRoutine != null && !updatedRoutine.isEnabled;
       final effectiveNotifyLevel =
           (updatedRoutine ?? routine).telegramNotifyLevel;
-      if (!isManual && effectiveNotifyLevel != RoutineTelegramNotifyLevel.off) {
+      if (!isManual && effectiveNotifyLevel.sendsStatusSummary) {
         unawaited(TelegramService.notifyRoutineActivity(
           routineName: routine.name,
           event: 'failed',
@@ -778,11 +982,16 @@ class RoutineSchedulerService {
       }
       return 'Error: $e';
     } finally {
+      _activeRuns.remove(runId);
+      if (_latestRunId == runId) {
+        _latestRunId = _activeRuns.keys.isNotEmpty ? _activeRuns.keys.last : null;
+      }
+
       // 6. Release keep-screen-on & bright wake lock; defer re-lock/listener transition
       //    when another queued task is immediately waiting behind this one.
       final hasMoreQueued = TaskQueueService().hasQueuedTasks;
       await _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler');
-      if (!hasMoreQueued) {
+      if (!hasMoreQueued && !TaskQueueService().isBusy) {
         await _screenService.setKeepScreenOn(false);
         await _screenService.stopExecutionMode(returnToListener: true);
 
@@ -797,12 +1006,6 @@ class RoutineSchedulerService {
         await _screenService.setShowWhenLocked(true);
       }
 
-      _isRoutineRunning = false;
-      _activeRunningRoutineId = null;
-      _activeRunIsManual = false;
-      _activeRunTriggerType = null;
-      _activeRunTriggerPayload = null;
-
       // 8. Reschedule next recurring interval & sync trigger index (reflecting auto-pause if any)
       final latestRoutine = _routineService.getRoutineById(routine.id) ?? routine;
       await scheduleRoutine(latestRoutine);
@@ -811,15 +1014,22 @@ class RoutineSchedulerService {
 
   /// Emergency cancel currently active routine (and optionally clear the queue).
   void cancelActiveRoutine({bool clearQueue = false}) {
+    final hadNonSuspended = _activeRuns.values.any((r) => !r.isSuspended);
     if (clearQueue) {
       TaskQueueService().cancelAll();
     } else {
       TaskQueueService().cancelCurrent();
     }
-    if (_isRoutineRunning) {
-      onCancelExecutionCallback?.call();
+    if (hadNonSuspended) {
+      for (final ctx in _activeRuns.values.where((r) => !r.isSuspended).toList()) {
+        if (ctx.onCancel != null) {
+          ctx.onCancel!();
+        } else {
+          onCancelExecutionCallback?.call();
+        }
+      }
     }
-      if (!TaskQueueService().isBusy) {
+    if (!TaskQueueService().isBusy) {
       unawaited(
         _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler'),
       );
