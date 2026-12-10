@@ -1531,10 +1531,70 @@ void main() {
 
       final transfer = TransferBundleService();
       final selection = transfer.resolveExportDependencies(
-        selectedRoutineIds: const {'r_a', 'r_b'},
+        directSkillIds: const {},
+        directPersonaIds: const {},
+        directRoutineIds: const {'r_a', 'r_b'},
       );
       final bundle = transfer.buildBundle(selection);
       expect(bundle.routines.map((r) => r.id).toList(), ['r_b', 'r_a']);
+
+      // Simulate device B having [r_local_first, r_a(local second)] and importing bundle [r_b(new), r_a(overwrite)]
+      final incomingBundle = TransferBundle(
+        routines: const [
+          AutonomousRoutine(
+            id: 'r_b',
+            name: 'Beta Imported',
+            description: 'B',
+            personaId: 'general_assistant',
+            goalPrompt: 'B',
+            successCriteria: 'Done',
+          ),
+          AutonomousRoutine(
+            id: 'r_a',
+            name: 'Alpha Updated',
+            description: 'A2',
+            personaId: 'general_assistant',
+            goalPrompt: 'A2',
+            successCriteria: 'Done',
+          ),
+        ],
+      );
+      RoutineService().configureForTest(
+        initialRoutines: const [
+          AutonomousRoutine(
+            id: 'r_local_first',
+            name: 'Local First',
+            description: 'Keep #1',
+            personaId: 'general_assistant',
+            goalPrompt: 'First',
+            successCriteria: 'Done',
+          ),
+          AutonomousRoutine(
+            id: 'r_a',
+            name: 'Alpha Old',
+            description: 'Old',
+            personaId: 'general_assistant',
+            goalPrompt: 'Old',
+            successCriteria: 'Done',
+          ),
+        ],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+
+      final plan = transfer.analyzeBundleJson(jsonEncode(incomingBundle.toJson()));
+      for (final r in plan.routineReviews) {
+        if (r.id == 'r_a') {
+          r.conflictAction = ImportConflictAction.overwrite;
+        }
+      }
+      await transfer.applyImportPlan(plan, syncRoutineSchedules: false);
+
+      expect(
+        RoutineService().getAllRoutines().map((r) => r.id).toList(),
+        ['r_local_first', 'r_a', 'r_b'],
+      );
+      expect(RoutineService().getRoutineById('r_a')?.name, 'Alpha Updated');
     });
   });
 }
