@@ -9,7 +9,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
 1. **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)**
    - System Overview & Core Philosophy
    - Complete File-by-File Inventory (`lib/`, `android/`, `local_plugins/`, `test/`)
-   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines, FIFO Queue & Floating Stop Pill, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
+   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines, FIFO Queue with HITL Suspend/Yield & Floating Stop Pill, Agentic HITL Channels, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
    - Native `MethodChannel` & `EventChannel` Reference
    - On-Device Storage Locations & File Formats
 2. **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)**
@@ -19,7 +19,8 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
    - Scalable Multi-Trigger Routine & Lockscreen Lifecycle
    - 3-Tier Persona Memory Retrieval, Reflection & Condensation Pipeline
    - LLM Skill/Persona Composer, Draft Lifecycle & Evaluation Workbench
-   - Unified FIFO Queue & Multi-Surface Stop Flow
+   - Unified FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
+   - Agentic Human-in-the-Loop (`ask_human` & `notify_user`) Origin-Aware Routing Flow
    - Dual-Channel CI/CD Build & Signing Pipeline
 3. **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)**
    - Dual-Channel Product Flavors (`stable` vs `beta`) & Side-by-Side Coexistence
@@ -51,7 +52,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
               │                                           │
               ▼                                           ▼
  ┌──────────────────────────┐               ┌──────────────────────────────────────────────┐
- │ PersonaRouterService     │──────────────▶│ TaskQueueService (Global FIFO + Jitter)      │
+ │ PersonaRouterService     │──────────────▶│ TaskQueueService (FIFO + Suspend/Yield Pool)  │
  │ (Auto / Pin / @Override) │               │ + Multi-Surface Stop (Pill / Notif / /stop)  │
  └──────────────────────────┘               └─────────────────────┬────────────────────────┘
                                                                   │
@@ -59,19 +60,19 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
                     ▼                                             ▼                       ▼
      ┌────────────────────────────┐               ┌──────────────────────────┐   ┌────────────────┐
      │ SkillMemory & SkillRouter  │               │      TaskExecutor        │   │ PersonaMemory  │
-     │ (Jaccard Replay & Recipes) │◀─────────────▶│ (Loop + Success Eval +   │◀─▶│ (3-Tier Facts, │
-     └────────────────────────────┘               │  Anti-Loop Run Ledger)   │   │  Contacts/Logs)│
+     │ (Jaccard Replay & Recipes) │◀─────────────▶│ (Loop + Evaluator +      │◀─▶│ (3-Tier Facts, │
+     └────────────────────────────┘               │  HITL + Run Ledger)      │   │  Contacts/Logs)│
                                                   └─────────────┬────────────┘   └────────────────┘
                                                                 │
-                              ┌─────────────────────────────────┴─────────────────────────┐
-                              ▼                                                           ▼
-                ┌───────────────────────────┐                               ┌───────────────────────────┐
-                │ Screen Perception & AI    │                               │ Native Execution Engine   │
-                │ - AccessibilityNodeTree   │                               │ - Accessibility Gestures  │
-                │ - Screen Compressor       │                               │ - Floating Stop Pill      │
-                │ - AiService (JSON Repair) │                               │ - Keep-Awake & Relock     │
-                │ - RecoveryEngine          │                               │ - Shizuku / OS Intents    │
-                └───────────────────────────┘                               └───────────────────────────┘
+                              ┌─────────────────────────────────┼─────────────────────────┐
+                              ▼                                 ▼                         ▼
+                ┌───────────────────────────┐    ┌──────────────────────────┐ ┌───────────────────────────┐
+                │ Screen Perception & AI    │    │ HITL Channel Bridges     │ │ Native Execution Engine   │
+                │ - AccessibilityNodeTree   │    │ - InAppHitlService       │ │ - Accessibility Gestures  │
+                │ - Screen Compressor       │    │ - TelegramService        │ │ - Floating Stop Pill      │
+                │ - AiService (JSON Repair) │    │ - HitlSettingsService    │ │ - Keep-Awake & Relock     │
+                │ - RecoveryEngine          │    └──────────────────────────┘ │ - Shizuku / OS Intents    │
+                └───────────────────────────┘                                 └───────────────────────────┘
 ```
 
 ---
@@ -91,7 +92,7 @@ private-ai-agent/
 │               ├── AndroidManifest.xml      # Permissions, receivers, NotificationListener, FGS, Accessibility
 │               ├── kotlin/com/orailnoor/privateagent/
 │               │   ├── AgentAccessibilityService.kt       # UI tree dump, gestures, keep-awake & Stop pill
-│               │   ├── AgentEngineManager.kt              # Single persistent cached FlutterEngine + BAL launch
+│               │   ├── AgentEngineManager.kt              # Single persistent cached FlutterEngine + BAL foreground launch
 │               │   ├── AgentNotificationListenerService.kt# Native new_notification listener + 2s dedupe
 │               │   ├── BootReceiver.kt                    # Boot/update service restore + boot_completed triggers
 │               │   ├── CallTriggerReceiver.kt             # PHONE_STATE ringing / missed_call coalescing receiver
@@ -118,17 +119,18 @@ private-ai-agent/
 │   ├── config/
 │   │   ├── feature_flags.dart               # Compile-time toggles (floatingOverlayEnabled)
 │   │   └── flavor_config.dart               # Runtime stable/beta package & label resolution
-│   ├── models/                              # 10 data models (Actions, Personas, Skills, Memory, Triggers, Bundles)
+│   ├── models/                              # 11 data models (Actions, Personas, Skills, HITL, Memory, Triggers, Bundles)
 │   ├── screens/                             # 12 UI screens (Home, Onboarding, Settings, About, Hub, Studios, Workbench, etc.)
-│   ├── services/                            # 28 services (AI, Runtime, Queue, Routers, Memory, Triggers, Telegram, etc.)
+│   ├── services/                            # 34 services (AI, Runtime, Queue, HITL, Routers, Memory, Triggers, Telegram, etc.)
 │   ├── utils/
 │   │   └── json_helpers.dart                # Defensive type coercion for LLM/persisted JSON
 │   └── widgets/
 │       ├── ai_composer_sheet.dart           # Conversational LLM Skill/Persona Composer modal
+│       ├── compact_hub_ui.dart              # Responsive compact cards, steppers, pills & action footers
 │       └── message_bubble.dart              # Markdown chat bubbles with persona badge & action chips
 ├── local_plugins/                           # Vendored flutter_overlay_window & agent_native scaffold
-├── test/                                    # 8 unit & widget test suites (94 tests)
-└── pubspec.yaml                             # App version (1.0.7+2032), Dart SDK ^3.10.3 & dependencies
+├── test/                                    # 13 unit & widget test suites (143 tests)
+└── pubspec.yaml                             # App version (1.1.0+2033), Dart SDK ^3.10.3 & dependencies
 ```
 
 ---
