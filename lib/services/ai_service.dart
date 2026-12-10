@@ -222,12 +222,14 @@ class AiService {
         (code >= 97 && code <= 102);
   }
 
-  /// Removes JS comments and trailing commas outside strings, and escapes raw
-  /// control characters and invalid backslashes inside strings.
+  /// Removes JS comments and trailing commas outside strings, quotes bare
+  /// unquoted string values after `:`, and escapes raw control characters and
+  /// invalid backslashes inside strings.
   static String _sanitizeJsonSyntax(String input) {
     final out = StringBuffer();
     var inString = false;
     var escaped = false;
+    var justSawColon = false;
 
     for (var i = 0; i < input.length; i++) {
       final ch = input[i];
@@ -297,6 +299,49 @@ class AiService {
         continue;
       }
 
+      if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+        out.write(ch);
+        continue;
+      }
+
+      if (justSawColon) {
+        justSawColon = false;
+        if (ch != '"' &&
+            ch != '{' &&
+            ch != '[' &&
+            ch != '}' &&
+            ch != ']' &&
+            ch != ',') {
+          final primLen = _matchJsonPrimitiveLength(input, i);
+          if (primLen > 0) {
+            out.write(input.substring(i, i + primLen));
+            i += primLen - 1;
+            continue;
+          }
+
+          if (ch == "'") {
+            final sqEnd = _findSingleQuotedEnd(input, i);
+            if (sqEnd != -1) {
+              final inner = input
+                  .substring(i + 1, sqEnd)
+                  .replaceAll("\\'", "'");
+              out.write(jsonEncode(inner));
+              i = sqEnd;
+              continue;
+            }
+          }
+
+          final bareEnd = _findUnquotedValueEnd(input, i);
+          var rawVal = input.substring(i, bareEnd).trimRight();
+          if (rawVal.endsWith('"') && '"'.allMatches(rawVal).length == 1) {
+            rawVal = rawVal.substring(0, rawVal.length - 1).trimRight();
+          }
+          out.write(jsonEncode(rawVal));
+          i = bareEnd - 1;
+          continue;
+        }
+      }
+
       // Skip trailing commas before closing '}' or ']'
       if (ch == ',') {
         var look = i + 1;
@@ -329,6 +374,8 @@ class AiService {
 
       if (ch == '"') {
         inString = true;
+      } else if (ch == ':') {
+        justSawColon = true;
       }
       out.write(ch);
     }
@@ -337,6 +384,150 @@ class AiService {
       out.write('\\\\');
     }
     return out.toString();
+  }
+
+  static int _skipWsAndComments(String input, int idx) {
+    var look = idx;
+    while (look < input.length) {
+      final ch = input[look];
+      if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+        look++;
+      } else if (ch == '/' &&
+          look + 1 < input.length &&
+          input[look + 1] == '/') {
+        look += 2;
+        while (look < input.length && input[look] != '\n') {
+          look++;
+        }
+      } else if (ch == '/' &&
+          look + 1 < input.length &&
+          input[look + 1] == '*') {
+        look += 2;
+        while (look + 1 < input.length &&
+            !(input[look] == '*' && input[look + 1] == '/')) {
+          look++;
+        }
+        look = (look + 1 < input.length) ? look + 2 : input.length;
+      } else {
+        break;
+      }
+    }
+    return look;
+  }
+
+  static bool _looksLikeObjectKeyStart(String input, int quoteIdx) {
+    if (quoteIdx >= input.length || input[quoteIdx] != '"') return false;
+    var escaped = false;
+    for (var k = quoteIdx + 1; k < input.length; k++) {
+      final ch = input[k];
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '\n' || ch == '\r') {
+        return false;
+      } else if (ch == '"') {
+        final after = _skipWsAndComments(input, k + 1);
+        return after < input.length && input[after] == ':';
+      }
+    }
+    return false;
+  }
+
+  static int _matchJsonPrimitiveLength(String input, int start) {
+    int? len;
+    if (input.startsWith('true', start)) {
+      len = 4;
+    } else if (input.startsWith('false', start)) {
+      len = 5;
+    } else if (input.startsWith('null', start)) {
+      len = 4;
+    } else {
+      final numMatch = RegExp(
+        r'-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?',
+      ).matchAsPrefix(input, start);
+      if (numMatch != null) {
+        len = numMatch.end - start;
+      }
+    }
+    if (len == null || len == 0) return 0;
+
+    var after = start + len;
+    while (after < input.length &&
+        (input[after] == ' ' || input[after] == '\t')) {
+      after++;
+    }
+    if (after >= input.length) return len;
+    final boundary = input[after];
+    if (boundary == ',' || boundary == '}' || boundary == ']') {
+      return len;
+    }
+    if (boundary == '/' &&
+        after + 1 < input.length &&
+        (input[after + 1] == '/' || input[after + 1] == '*')) {
+      return len;
+    }
+    if (boundary == '\n' || boundary == '\r') {
+      final next = _skipWsAndComments(input, after);
+      if (next >= input.length ||
+          input[next] == '}' ||
+          input[next] == ']' ||
+          input[next] == ',' ||
+          (input[next] == '"' && _looksLikeObjectKeyStart(input, next))) {
+        return len;
+      }
+    }
+    return 0;
+  }
+
+  static int _findSingleQuotedEnd(String input, int start) {
+    var escaped = false;
+    for (var k = start + 1; k < input.length; k++) {
+      final ch = input[k];
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '\n' || ch == '\r') {
+        return -1;
+      } else if (ch == "'") {
+        return k;
+      }
+    }
+    return -1;
+  }
+
+  static int _findUnquotedValueEnd(String input, int start) {
+    for (var k = start; k < input.length; k++) {
+      final ch = input[k];
+      if (ch == '\n' || ch == '\r') {
+        final next = _skipWsAndComments(input, k + 1);
+        if (next >= input.length ||
+            input[next] == '}' ||
+            input[next] == ']' ||
+            (input[next] == '"' && _looksLikeObjectKeyStart(input, next))) {
+          return k;
+        }
+      } else if (ch == ',') {
+        final next = _skipWsAndComments(input, k + 1);
+        if (next >= input.length ||
+            input[next] == '}' ||
+            input[next] == ']' ||
+            (input[next] == '"' && _looksLikeObjectKeyStart(input, next))) {
+          return k;
+        }
+      } else if (ch == '}' || ch == ']') {
+        final next = _skipWsAndComments(input, k + 1);
+        if (next >= input.length ||
+            input[next] == ',' ||
+            input[next] == '}' ||
+            input[next] == ']' ||
+            (input[next] == '"' && _looksLikeObjectKeyStart(input, next))) {
+          return k;
+        }
+      }
+    }
+    return input.length;
   }
 
   static bool _isWhitespaceOrCommentStart(String text, int index) {

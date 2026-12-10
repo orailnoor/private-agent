@@ -463,6 +463,7 @@ Rules:
       int consecutiveFailures = 0;
       String lastFailedAction = '';
       final List<ActionStep> executedSteps = [];
+      final Map<String, int> actionFailureCounts = {};
       bool usedAskHuman = false;
       bool skipNextScreenStall = false;
       String? pendingHitlPromptResult;
@@ -610,6 +611,7 @@ Rules:
         final failureHint = _buildLoopAndStuckWarning(
           consecutiveFailures: consecutiveFailures,
           unchangedScreenCount: unchangedScreenCount,
+          actionFailureCounts: actionFailureCounts,
         );
 
         // Check recipe step and confirmation checkpoint
@@ -811,7 +813,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
               AiService.runWithCancellationCheck(
                 () => _cancelled,
                 () => _aiService.sendTaskMessage(
-                  _taskSystemPrompt,
+                  _buildTaskSystemPrompt(),
                   prompt,
                   temperatureOverride: effectivePersona.temperatureOverride,
                 ),
@@ -1306,6 +1308,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
 
         // Track consecutive failures to detect stuck loops
         if (!success) {
+          actionFailureCounts[action] = (actionFailureCounts[action] ?? 0) + 1;
           if (action == lastFailedAction) {
             consecutiveFailures++;
           } else {
@@ -1326,9 +1329,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             executionTrace.add({
               'step': step + 1,
               'action': action,
-              'params': params,
-              'reasoning': reasoning,
-              'result': actionResult,
+              'params': safeActionParams,
+              'reasoning': safeActionReasoning,
+              'result': safeActionResult,
               'status': 'failed',
               if (stepDebugPayload != null) 'debug': stepDebugPayload,
               'timestamp': DateTime.now().toIso8601String(),
@@ -1356,9 +1359,9 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           executionTrace.add({
             'step': step + 1,
             'action': action,
-            'params': params,
-            'reasoning': reasoning,
-            'result': '$actionResult (Recovery: ${recovery.description})',
+            'params': safeActionParams,
+            'reasoning': safeActionReasoning,
+            'result': '$safeActionResult (Recovery: ${recovery.description})',
             'status': 'failed',
             if (stepDebugPayload != null) 'debug': stepDebugPayload,
             'timestamp': DateTime.now().toIso8601String(),
@@ -1384,11 +1387,14 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             await _screenService.pressHome();
           }
 
-          results.add('Recovery step: ${recovery.description}');
+          results.add(
+            'Step ${step + 1} ($safeActionResult) failed; recovery (${recovery.action}): ${recovery.description}',
+          );
           continue;
         } else {
           consecutiveFailures = 0;
           lastFailedAction = '';
+          actionFailureCounts[action] = 0;
           executedSteps.add(ActionStep(action: action, params: safeActionParams));
           executedActionHistory.add(
             'Step ${step + 1}: ${_formatActionDescription(action, safeActionParams)} -> $safeActionResult',
@@ -1968,52 +1974,103 @@ Has the success criteria been completely met?
 ''';
 
     final evalStopwatch = Stopwatch()..start();
-    try {
-      final res = await _raceWithCancel(
-        AiService.runWithCancellationCheck(
-          () => _cancelled,
-          () => _aiService.sendTaskMessage(evalSystemPrompt, prompt),
-        ),
-      );
-      evalStopwatch.stop();
-      final elapsedMs = evalStopwatch.elapsedMilliseconds;
-      if (res == null || _cancelled) {
+    var activePrompt = prompt;
+    int totalTokens = 0;
+    String lastRawResponse = '';
+    Object? lastParseError;
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final res = await _raceWithCancel(
+          AiService.runWithCancellationCheck(
+            () => _cancelled,
+            () => _aiService.sendTaskMessage(evalSystemPrompt, activePrompt),
+          ),
+        );
+        if (res == null || _cancelled) {
+          evalStopwatch.stop();
+          return (
+            criteriaMet: false,
+            reasoning: 'Cancelled',
+            tokens: totalTokens,
+            prompt: prompt,
+            rawResponse: lastRawResponse,
+            durationMs: evalStopwatch.elapsedMilliseconds,
+          );
+        }
+        totalTokens += res.totalTokens;
+        lastRawResponse = res.content;
+
+        final jsonStr = _extractJson(res.content);
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is! Map) {
+          throw const FormatException(
+            'Evaluator response did not contain a JSON object.',
+          );
+        }
+        evalStopwatch.stop();
+        final met = decoded['criteria_met'] == true;
+        final reasoning = decoded['reasoning']?.toString() ?? '';
+        return (
+          criteriaMet: met,
+          reasoning: reasoning,
+          tokens: totalTokens,
+          prompt: prompt,
+          rawResponse: lastRawResponse,
+          durationMs: evalStopwatch.elapsedMilliseconds,
+        );
+      } on FormatException catch (e) {
+        lastParseError = e;
+        developer.log(
+          'Success criteria parse attempt ${attempt + 1} failed: $e\nRaw: $lastRawResponse',
+          name: 'PrivateAgent',
+        );
+        if (attempt == 0 && !_cancelled) {
+          activePrompt = '''
+Your previous evaluation reply was not valid JSON (${e.message}).
+Respond with ONLY a single valid JSON object (quote ALL string values properly):
+{"criteria_met": true_or_false, "reasoning": "brief 1-sentence evaluation"}
+
+$prompt''';
+          continue;
+        }
+      } catch (e) {
+        evalStopwatch.stop();
+        developer.log('Success criteria evaluation error: $e',
+            name: 'PrivateAgent');
         return (
           criteriaMet: false,
-          reasoning: 'Cancelled',
-          tokens: 0,
+          reasoning: 'Evaluator check skipped: $e',
+          tokens: totalTokens,
           prompt: prompt,
-          rawResponse: '',
-          durationMs: elapsedMs,
+          rawResponse: lastRawResponse,
+          durationMs: evalStopwatch.elapsedMilliseconds,
         );
       }
-      final jsonStr = _extractJson(res.content);
-      final decoded = jsonDecode(jsonStr);
-      final met = decoded is Map && decoded['criteria_met'] == true;
-      final reasoning = decoded is Map
-          ? (decoded['reasoning']?.toString() ?? '')
-          : '';
-      return (
-        criteriaMet: met,
-        reasoning: reasoning,
-        tokens: res.totalTokens,
-        prompt: prompt,
-        rawResponse: res.content,
-        durationMs: elapsedMs,
-      );
-    } catch (e) {
-      evalStopwatch.stop();
-      developer.log('Success criteria evaluation error: $e',
-          name: 'PrivateAgent');
-      return (
-        criteriaMet: false,
-        reasoning: 'Evaluator error: $e',
-        tokens: 0,
-        prompt: prompt,
-        rawResponse: '',
-        durationMs: evalStopwatch.elapsedMilliseconds,
-      );
     }
+
+    evalStopwatch.stop();
+    // Safe boolean salvage if JSON formatting failed even after retry.
+    final metMatch = RegExp(
+      r'"criteria_met"\s*:\s*(true|false)',
+      caseSensitive: false,
+    ).firstMatch(lastRawResponse);
+    final salvagedMet =
+        metMatch != null && metMatch.group(1)!.toLowerCase() == 'true';
+    developer.log(
+      'Success criteria evaluation failed after retry: $lastParseError',
+      name: 'PrivateAgent',
+    );
+    return (
+      criteriaMet: salvagedMet,
+      reasoning: salvagedMet
+          ? 'Success criteria met (recovered from malformed JSON).'
+          : 'Evaluator output was malformed JSON; continuing.',
+      tokens: totalTokens,
+      prompt: prompt,
+      rawResponse: lastRawResponse,
+      durationMs: evalStopwatch.elapsedMilliseconds,
+    );
   }
 
   /// Executes an AutonomousRoutine with iterative screen evaluation, bounded guardrails,
@@ -2281,6 +2338,7 @@ Has the success criteria been completely met?
     int unchangedScreenCount = 0;
     int consecutiveFailures = 0;
     String lastFailedAction = '';
+    final Map<String, int> actionFailureCounts = {};
 
     // If currently inside PrivateAgent app, navigate to home first
     final currentPkg = await _screenService.getCurrentPackage();
@@ -2480,6 +2538,7 @@ Has the success criteria been completely met?
       final failureHint = _buildLoopAndStuckWarning(
         consecutiveFailures: consecutiveFailures,
         unchangedScreenCount: unchangedScreenCount,
+        actionFailureCounts: actionFailureCounts,
       );
 
       if (activeRecipe != null && expandedRecipeSteps.isNotEmpty) {
@@ -2655,7 +2714,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
             AiService.runWithCancellationCheck(
               () => _cancelled,
               () => _aiService.sendTaskMessage(
-                _taskSystemPrompt,
+                _buildTaskSystemPrompt(),
                 prompt,
                 temperatureOverride: persona.temperatureOverride,
               ),
@@ -3166,6 +3225,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         results.add('Step ${step + 1}: $actionDesc succeeded ($safeExecReasoning)');
         consecutiveFailures = 0;
         lastFailedAction = '';
+        actionFailureCounts[action] = 0;
         executedSteps.add(ActionStep(action: action, params: safeExecParams));
         executedActionHistory.add(
           'Step ${step + 1}: $actionDesc -> succeeded',
@@ -3222,6 +3282,7 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         executedActionHistory.add(
           'Step ${step + 1}: $actionDesc -> failed',
         );
+        actionFailureCounts[action] = (actionFailureCounts[action] ?? 0) + 1;
         if (action == lastFailedAction) {
           consecutiveFailures++;
         } else {
@@ -3264,7 +3325,9 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
           params: recovery.params,
         ));
         await _executeActionCommand(recovery.action, recovery.params);
-        results.add('Recovery step: ${recovery.description}');
+        results.add(
+          'Step ${step + 1} ($actionDesc) failed; recovery (${recovery.action}): ${recovery.description}',
+        );
       }
     }
 
@@ -3318,11 +3381,31 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
   String _buildLoopAndStuckWarning({
     required int consecutiveFailures,
     required int unchangedScreenCount,
+    Map<String, int> actionFailureCounts = const {},
   }) {
     final buf = StringBuffer();
     if (consecutiveFailures >= 3) {
       buf.write(
         '\n\nWARNING: You have failed $consecutiveFailures times in a row with the same approach. You MUST try a completely different action. If open_app failed, try press_home and look for the app icon on the home screen instead. If click_text failed, use click_at with coordinates. Do NOT repeat the same failed action.',
+      );
+    }
+    final typeFailCount = actionFailureCounts[SkillActionTypes.typeText] ?? 0;
+    if (typeFailCount >= 2) {
+      buf.write(
+        '\n\nNOTE: type_text has failed $typeFailCount time(s) in this run. Stay on the current screen (do NOT press Back out of a chat/form) and first click/focus the visible message input field using click_text or exact click_at coordinates before calling type_text.',
+      );
+    }
+    String? worstAction;
+    int worstFailures = 0;
+    actionFailureCounts.forEach((act, count) {
+      if (count > worstFailures) {
+        worstFailures = count;
+        worstAction = act;
+      }
+    });
+    if (worstFailures >= 4 && worstAction != null) {
+      buf.write(
+        '\n\nWARNING: "$worstAction" has failed $worstFailures times total in this run. Try a different UI path${isHitlEnabled ? ', ask the user with ask_human,' : ''} or return action="done" explaining what is blocked instead of retrying indefinitely.',
       );
     }
     if (unchangedScreenCount >= 3) {

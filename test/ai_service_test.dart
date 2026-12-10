@@ -182,5 +182,52 @@ Line two with \\d+ digits",
       expect(seqAi.calls, 2);
       expect(seqAi.seenMinMaxTokens, [4096, 8192]);
     });
+
+    test('quotes unquoted bare string values and handles prose starting with numbers or booleans', () {
+      const bareReasoning = '''
+{
+  "criteria_met": false,
+  "reasoning": The response typing failed (Step 4) and no message was sent.
+}
+''';
+      final decoded1 =
+          jsonDecode(AiService.extractJsonObject(bareReasoning))
+              as Map<String, dynamic>;
+      expect(decoded1['criteria_met'], isFalse);
+      expect(
+        decoded1['reasoning'],
+        'The response typing failed (Step 4) and no message was sent.',
+      );
+
+      const missingOpeningQuoteOnly = '''
+{
+  "criteria_met": false,
+  "reasoning": Typing failed, no reply.",
+  "step": 4
+}
+''';
+      final decoded2 =
+          jsonDecode(AiService.extractJsonObject(missingOpeningQuoteOnly))
+              as Map<String, dynamic>;
+      expect(decoded2['criteria_met'], isFalse);
+      expect(decoded2['reasoning'], 'Typing failed, no reply.');
+      expect(decoded2['step'], 4);
+
+      const proseNumberAndBool = '''
+{
+  "ok": true,
+  "count": 4,
+  "note": 4 steps failed after click,
+  "summary": true cause is unfocused EditText
+}
+''';
+      final decoded3 =
+          jsonDecode(AiService.extractJsonObject(proseNumberAndBool))
+              as Map<String, dynamic>;
+      expect(decoded3['ok'], isTrue);
+      expect(decoded3['count'], 4);
+      expect(decoded3['note'], '4 steps failed after click');
+      expect(decoded3['summary'], 'true cause is unfocused EditText');
+    });
   });
 }

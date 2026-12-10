@@ -529,30 +529,62 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun typeText(text: String, fieldHint: String? = null): Boolean {
-        for (window in windows) {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val orderedWindows = windows.sortedByDescending { it.isFocused }
+
+        for (window in orderedWindows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
             val root = window.root ?: continue
             if (root.packageName?.toString() == ownPackageName) {
                 root.recycle()
                 continue
             }
 
-            var editNode = findEditableNode(root, fieldHint)
-            if (editNode == null && !fieldHint.isNullOrEmpty()) {
-                editNode = findEditableNode(root, null)
+            // 1. Prefer an explicit hint match on visible editable nodes.
+            val hintedNode = if (!fieldHint.isNullOrEmpty()) {
+                findEditableNode(root, fieldHint, requireVisible = true)
+            } else {
+                null
+            }
+            if (hintedNode != null && trySetTextOnNode(hintedNode, args)) {
+                root.recycle()
+                return true
             }
 
-            if (editNode != null) {
-                markAgentAction()
-                editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                val args = Bundle()
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                val success = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            // 2. Otherwise prefer the currently focused input field in this window.
+            val focusedNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focusedNode != null) {
+                val ok = focusedNode.isEditable &&
+                    focusedNode.isVisibleToUser &&
+                    trySetTextOnNode(focusedNode, args)
+                focusedNode.recycle()
+                if (ok) {
+                    root.recycle()
+                    return true
+                }
+            }
+
+            // 3. Fallback: first visible editable node in the window, then any editable.
+            val fallbackNode = findEditableNode(root, null, requireVisible = true)
+                ?: findEditableNode(root, null, requireVisible = false)
+            if (fallbackNode != null && trySetTextOnNode(fallbackNode, args)) {
                 root.recycle()
-                return success
+                return true
             }
             root.recycle()
         }
         return false
+    }
+
+    private fun trySetTextOnNode(node: AccessibilityNodeInfo, args: Bundle): Boolean {
+        markAgentAction()
+        if (!node.isFocused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     /** Submit the focused field through the IME, with keyboard-aware fallbacks. */
@@ -620,10 +652,11 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun findEditableNode(
         node: AccessibilityNodeInfo,
-        hint: String?
+        hint: String?,
+        requireVisible: Boolean = true
     ): AccessibilityNodeInfo? {
-        if (node.isEditable) {
-            if (hint == null) return node
+        if (node.isEditable && (!requireVisible || node.isVisibleToUser)) {
+            if (hint.isNullOrEmpty()) return node
             val text = node.text?.toString() ?: ""
             val desc = node.contentDescription?.toString() ?: ""
             val hintText = node.hintText?.toString() ?: ""
@@ -633,13 +666,11 @@ class AgentAccessibilityService : AccessibilityService() {
             ) {
                 return node
             }
-            // If no hint match but this is the first editable, return it
-            if (hint.isNullOrEmpty()) return node
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findEditableNode(child, hint)
+            val found = findEditableNode(child, hint, requireVisible)
             if (found != null) return found
             child.recycle()
         }

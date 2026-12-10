@@ -93,6 +93,9 @@ void main() {
   late List<String> typedTexts;
   late List<String> logToNativeCalls;
   late bool Function(String text)? clickByTextOverride;
+  late bool Function(String text)? typeTextOverride;
+  late List<Map<String, dynamic>>? screenDumpOverride;
+  late int pressBackCount;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -101,6 +104,9 @@ void main() {
     typedTexts = [];
     logToNativeCalls = [];
     clickByTextOverride = null;
+    typeTextOverride = null;
+    screenDumpOverride = null;
+    pressBackCount = 0;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProviderChannel, (MethodCall call) async {
@@ -126,12 +132,14 @@ void main() {
         case 'setKeepScreenOn':
         case 'setTaskKeepAwake':
         case 'setShowWhenLocked':
-        case 'pressBack':
         case 'pressHome':
         case 'scroll':
         case 'swipe':
         case 'wakeScreen':
         case 'dismissKeyguard':
+          return true;
+        case 'pressBack':
+          pressBackCount++;
           return true;
         case 'logToNative':
           final msg = (call.arguments as Map?)?['message']?.toString() ?? '';
@@ -144,7 +152,7 @@ void main() {
         case 'typeText':
           final text = (call.arguments as Map?)?['text']?.toString() ?? '';
           typedTexts.add(text);
-          return true;
+          return typeTextOverride?.call(text) ?? true;
         case 'isKeyguardLocked':
         case 'isNotificationAccessEnabled':
         case 'checkOverlayPermission':
@@ -161,30 +169,31 @@ void main() {
         case 'getCurrentPackage':
           return 'com.example.target';
         case 'dumpScreen':
-          return [
-            {
-              'text': 'Submit Report',
-              'contentDescription': '',
-              'className': 'android.widget.Button',
-              'isClickable': true,
-              'isEditable': false,
-              'isScrollable': false,
-              'bounds': {'left': 100, 'top': 500, 'right': 400, 'bottom': 600},
-              'index': 0,
-              'depth': 1,
-            },
-            {
-              'text': 'Battery 92 percent',
-              'contentDescription': '',
-              'className': 'android.widget.TextView',
-              'isClickable': false,
-              'isEditable': false,
-              'isScrollable': false,
-              'bounds': {'left': 0, 'top': 0, 'right': 200, 'bottom': 40},
-              'index': 1,
-              'depth': 1,
-            },
-          ];
+          return screenDumpOverride ??
+              [
+                {
+                  'text': 'Submit Report',
+                  'contentDescription': '',
+                  'className': 'android.widget.Button',
+                  'isClickable': true,
+                  'isEditable': false,
+                  'isScrollable': false,
+                  'bounds': {'left': 100, 'top': 500, 'right': 400, 'bottom': 600},
+                  'index': 0,
+                  'depth': 1,
+                },
+                {
+                  'text': 'Battery 92 percent',
+                  'contentDescription': '',
+                  'className': 'android.widget.TextView',
+                  'isClickable': false,
+                  'isEditable': false,
+                  'isScrollable': false,
+                  'bounds': {'left': 0, 'top': 0, 'right': 200, 'bottom': 40},
+                  'index': 1,
+                  'depth': 1,
+                },
+              ];
         default:
           return null;
       }
@@ -1234,6 +1243,118 @@ void main() {
       expect(actionLoopCalls.length, 3);
       expect(evaluatorCalls, isEmpty);
       expect(exec.lastRoutineOutcomeStatus, 'hitl_timeout');
+    });
+
+    test('type_text failure does not trigger press_back even with keyboard visible, warns after repeated failures, and evaluator retries malformed JSON', () async {
+      CustomSkillService().configureForTest(
+        initialSkills: const [],
+        directoryProvider: () async => tempDir,
+        skipDiskIo: true,
+      );
+      await PersonaService().init();
+
+      screenDumpOverride = [
+        {
+          'text': 'Type a message (Gboard keyboard)',
+          'contentDescription': '',
+          'className': 'android.widget.EditText',
+          'isClickable': true,
+          'isEditable': true,
+          'isScrollable': false,
+          'bounds': {'left': 50, 'top': 1800, 'right': 900, 'bottom': 1950},
+          'index': 0,
+          'depth': 1,
+        },
+      ];
+      int typeAttempts = 0;
+      typeTextOverride = (_) {
+        typeAttempts++;
+        return typeAttempts >= 3; // Fails on first two attempts, succeeds on 3rd
+      };
+
+      int evalAttempts = 0;
+      final evalReasonings = <String>[];
+      int stepCallCount = 0;
+      String? thirdStepPrompt;
+
+      final ai = _StubTraceAiService((sys, prompt, idx) {
+        if (sys.contains('task evaluation auditor')) {
+          evalAttempts++;
+          if (evalAttempts == 1) {
+            return 'Here is my analysis: not json at all';
+          }
+          if (evalAttempts == 2) {
+            // Repaired seamlessly via parse retry
+            return jsonEncode({
+              'criteria_met': false,
+              'reasoning': 'Message not typed yet.',
+            });
+          }
+          if (evalAttempts == 3) {
+            // Unquoted value repaired directly by extractJsonObject
+            return '{\n  "criteria_met": false,\n  "reasoning": The response typing failed (Step 2) and no message was sent.\n}';
+          }
+          return jsonEncode({
+            'criteria_met': true,
+            'reasoning': 'Message typed successfully.',
+          });
+        }
+
+        stepCallCount++;
+        if (stepCallCount <= 2) {
+          return jsonEncode({
+            'action': 'type_text',
+            'params': {'text': 'Sure, we can discuss.'},
+            'reasoning': 'Type reply in chat',
+            'is_complete': false,
+          });
+        }
+        thirdStepPrompt ??= prompt;
+        return jsonEncode({
+          'action': 'type_text',
+          'params': {'text': 'Sure, we can discuss.'},
+          'reasoning': 'Focus and retry typing reply',
+          'is_complete': false,
+        });
+      });
+
+      const routine = AutonomousRoutine(
+        id: 'type_recovery_eval_retry',
+        name: 'WhatsApp Reply Routine',
+        description: 'Tests type_text recovery without press_back and evaluator JSON resilience',
+        personaId: 'general_assistant',
+        goalPrompt: 'Reply to query on screen',
+        successCriteria: 'Reply typed in field',
+        guardrails: RoutineGuardrails(maxStepsPerRun: 6),
+        isEnabled: true,
+      );
+
+      final exec = TaskExecutor(
+        aiService: ai,
+        screenService: ScreenAutomationService(),
+        appLauncher: AppLauncherService(),
+        shizukuService: ShizukuService(),
+        onRoutineProgress: (u) {
+          if (u.kind == 'evaluator' && u.reasoning != null) {
+            evalReasonings.add(u.reasoning!);
+          }
+        },
+      );
+
+      final res = await exec.executeAutonomousRoutine(routine);
+      expect(res, 'Done.');
+      expect(pressBackCount, 0);
+      expect(typeAttempts, 3);
+      expect(thirdStepPrompt, contains('type_text has failed 2 time(s)'));
+      expect(evalReasonings, contains('Message not typed yet.'));
+      expect(
+        evalReasonings,
+        contains('The response typing failed (Step 2) and no message was sent.'),
+      );
+      expect(
+        evalReasonings.any((r) => r.contains('FormatException')),
+        isFalse,
+      );
     });
   });
 }
