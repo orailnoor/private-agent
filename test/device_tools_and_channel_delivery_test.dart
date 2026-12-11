@@ -726,9 +726,12 @@ void main() {
       expect(executor.lastTaskAttachments.length, 1);
       expect(executor.lastTaskAttachments.single.deliveredLive, isTrue);
 
-      // Verify prompt injected origin rules & dynamic tools
-      expect(ai.recordedPrompts.first, contains('ORIGIN CHANNEL: Telegram'));
-      expect(ai.recordedPrompts.first, contains('deliver_media'));
+      // Verify system prompt injected origin rules & dynamic tools
+      expect(
+        ai.recordedSystemPrompts.first,
+        contains('ORIGIN CHANNEL: Telegram'),
+      );
+      expect(ai.recordedSystemPrompts.first, contains('deliver_media'));
 
       // Dynamic tools must not poison rigid UI SkillMemory cache
       final saved = await SkillMemoryService().findSkill(
@@ -771,7 +774,10 @@ void main() {
       expect(executor.lastTaskAttachments.single.mediaType, 'photo');
       expect(executor.lastTaskAttachments.single.path, samplePhotoFile.path);
       expect(executor.lastTaskAttachments.single.deliveredLive, isFalse);
-      expect(ai.recordedPrompts.first, contains('ORIGIN CHANNEL: In-App Chat'));
+      expect(
+        ai.recordedSystemPrompts.first,
+        contains('ORIGIN CHANNEL: In-App Chat'),
+      );
     });
 
     test('explicit external WhatsApp target does not force deliver_media back to Telegram', () async {
