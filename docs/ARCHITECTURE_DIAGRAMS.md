@@ -20,7 +20,7 @@ graph TB
         RuntimeSvc["AgentRuntimeService"]
         PersonaRouter["PersonaRouterService (Auto / Pin / @Override)"]
         TriggerReg["TriggerRegistry & RoutineSchedulerService"]
-        TaskQueue["TaskQueueService (Global FIFO + waitingTasks Suspend/Yield + Jitter)"]
+        TaskQueue["TaskQueueService (Automated Priority + FIFO Barriers + Suspend/Yield + Jitter)"]
     end
 
     subgraph Flutter_Execution["Automation, Memory & Authoring (lib/)"]
@@ -190,8 +190,8 @@ sequenceDiagram
     else Subscribed trigger match
         Index->>Bridge: Persist to ACK queue + Ensure headless FlutterEngine
         Bridge->>Sched: onTriggerEvent / onRoutineTriggered
-        Sched->>Sched: Match filters, active window, cooldown & TriggerQueuePolicy
-        Sched->>Queue: Enqueue (externalTrigger / routineScheduled) + jitter
+        Sched->>Sched: Match enabled routines in #1..#N sequence order (filters, window, cooldown, policy)
+        Sched->>Queue: Enqueue (externalTrigger / routineScheduled + priorityRank) & settle burst
         Queue->>Sched: Check isUserInteracting(30s) & activeUserPolicy
         alt User is touching screen
             alt postpone5m
@@ -247,7 +247,7 @@ flowchart LR
     end
 
     subgraph Replication["Unified Transfer Hub (privateagent_bundle_v1)"]
-        Promote --> Export["Export Bundle (Auto Dependency Graph + Memory Toggle)"]
+        Promote --> Export["Export Bundle (Canonical Order + Dependency Graph + Memory Toggle)"]
         Store --> Export
         Export --> Import["Import Review (Diffs + Skip / Clone ID Remap / Overwrite Replace or Merge)"]
     end
@@ -255,16 +255,21 @@ flowchart LR
 
 ---
 
-## 6. Unified FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
+## 6. Unified Priority & FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
 
 ```mermaid
 flowchart TD
-    Triggers["Concurrent Requests (Home Chat + Telegram + Overlay + Alarms + Event Triggers)"] --> Queue["TaskQueueService.enqueue (FIFO, max 25, 500-2500ms jitter)"]
-    Queue -->|"Active Task Running"| StopUI["Show Native Edge-Docked Stop Pill (+N Badge) + Notification Emergency Stop"]
-    Queue -->|"Active Task calls ask_human"| Yield["yieldExecutionSlotForWait -> Move to waitingTasks + Release Locks"]
-    Yield -->|"Other Triggers / Chats Arrive"| Queue
+    Triggers["Concurrent Requests (Home Chat + Telegram + Overlay + Alarms + Event Triggers)"] --> Enqueue["TaskQueueService.enqueue (max 25, 500-2500ms jitter)"]
+    Enqueue -->|"Interactive (homeChat / telegram / routineManual / overlay)"| FIFOBarrier["Append strictly FIFO at tail (priorityRank = null; acts as barrier)"]
+    Enqueue -->|"Automated (routineScheduled / externalTrigger)"| AutoSort["Insert sorted by (priorityRank, enqueueSeq) in automated segment behind last interactive barrier"]
+    Reorder["RoutineService.reorderRoutines / save / delete / import"] -->|"reprioritizePendingRoutines()"| AutoSort
+    FIFOBarrier --> Dispatch["Idle startup settling swaps in higher-priority burst arrivals before launch"]
+    AutoSort --> Dispatch
+    Dispatch -->|"Active Task Running"| StopUI["Show Native Edge-Docked Stop Pill (+N Badge) + Notification Emergency Stop"]
+    Dispatch -->|"Active Task calls ask_human"| Yield["yieldExecutionSlotForWait -> Move to waitingTasks + Release Locks"]
+    Yield -->|"Other Triggers / Chats Arrive"| Enqueue
     Yield -->|"Human Replies or Expiry Timeout"| Resume["reacquireExecutionSlotAfterWait -> _resumeQueue (Ahead of _queue)"]
-    Resume --> Queue
+    Resume --> Dispatch
 
     StopSignal1["Tap Stop Pill / Notification Stop / Home Stop / Telegram '/stop' or 'stop'"] --> CancelCurr["TaskQueueService.cancelCurrent()"]
     CancelCurr --> Abort["Abort Startup Jitter + Complete _cancelCompleter + Notify Stop Observers"]
