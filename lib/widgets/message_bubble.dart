@@ -1,6 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:share_plus/share_plus.dart';
+import '../models/agent_tool.dart';
 import '../models/chat_message.dart';
+import '../services/device_tools_service.dart';
 
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
@@ -10,6 +15,7 @@ class MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = message.isUser;
+    final attachments = message.actionResult?.attachments ?? const <TaskAttachment>[];
 
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -42,7 +48,9 @@ class MessageBubble extends StatelessWidget {
                 ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.15 : 0.02),
+              color: Colors.black.withOpacity(
+                Theme.of(context).brightness == Brightness.dark ? 0.15 : 0.02,
+              ),
               blurRadius: 8,
               offset: const Offset(0, 3),
             ),
@@ -68,14 +76,16 @@ class MessageBubble extends StatelessWidget {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primary.withOpacity(0.12),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.12),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primary.withOpacity(0.28),
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .withOpacity(0.28),
                             width: 1,
                           ),
                         ),
@@ -176,6 +186,11 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
               ),
+            if (attachments.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              for (final att in attachments)
+                _AttachmentCard(attachment: att),
+            ],
             // Timestamp
             const SizedBox(height: 4),
             Text(
@@ -203,5 +218,159 @@ class MessageBubble extends StatelessWidget {
     final hour = dt.hour.toString().padLeft(2, '0');
     final minute = dt.minute.toString().padLeft(2, '0');
     return '$hour:$minute';
+  }
+}
+
+class _AttachmentCard extends StatelessWidget {
+  final TaskAttachment attachment;
+
+  const _AttachmentCard({required this.attachment});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isPhoto = attachment.mediaType == 'photo' ||
+        attachment.mediaType == 'image' ||
+        attachment.mediaType == 'screenshot';
+    final hasLocalFile =
+        attachment.path.isNotEmpty && File(attachment.path).existsSync();
+    final hasBase64 =
+        attachment.base64Data != null && attachment.base64Data!.isNotEmpty;
+
+    Widget? imagePreview;
+    if (isPhoto) {
+      if (hasLocalFile) {
+        imagePreview = ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 220),
+            child: Image.file(
+              File(attachment.path),
+              fit: BoxFit.cover,
+              width: double.infinity,
+              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+            ),
+          ),
+        );
+      } else if (hasBase64) {
+        try {
+          imagePreview = ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: Image.memory(
+                base64Decode(attachment.base64Data!),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              ),
+            ),
+          );
+        } catch (_) {}
+      }
+    }
+
+    final iconData = isPhoto
+        ? Icons.photo_rounded
+        : (attachment.mediaType == 'audio'
+            ? Icons.audiotrack_rounded
+            : (attachment.mediaType == 'video'
+                ? Icons.videocam_rounded
+                : Icons.insert_drive_file_rounded));
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.onSurface.withValues(alpha: 0.1),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (imagePreview != null) ...[
+            imagePreview,
+            const SizedBox(height: 8),
+          ],
+          Row(
+            children: [
+              Icon(iconData, size: 18, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      attachment.fileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (attachment.caption != null &&
+                        attachment.caption!.trim().isNotEmpty)
+                      Text(
+                        attachment.caption!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (hasLocalFile) ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () async {
+                    final opened = await DeviceToolsService()
+                        .openFileWithSystem(attachment.path);
+                    if (!opened && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No app available to open this file.'),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('Open', style: TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 4),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () async {
+                    await Share.shareXFiles([
+                      XFile(attachment.path, mimeType: attachment.mimeType),
+                    ]);
+                  },
+                  icon: const Icon(Icons.share_rounded, size: 15),
+                  label: const Text('Share', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }

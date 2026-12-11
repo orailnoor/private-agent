@@ -20,6 +20,8 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import '../config/feature_flags.dart';
 import '../config/flavor_config.dart';
 import '../services/hitl_settings_service.dart';
+import '../services/device_tools_service.dart';
+import '../services/hardware_settings_service.dart';
 import '../widgets/compact_hub_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -70,9 +72,14 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _canDrawOverlays = false;
   bool _canUseFullScreenIntent = true;
   bool _isNotificationAccessGranted = false;
+  bool _isNotificationPolicyGranted = false;
   bool _isReceiveSmsGranted = false;
   bool _isCallLogGranted = false;
   bool _isAccessibilityEnabled = false;
+  bool _allowBgCamera = true;
+  bool _allowBgMic = true;
+  bool _allowBgLocation = true;
+  List<Map<String, dynamic>> _safFolders = const [];
   final ScrollController _scrollController = ScrollController();
 
   final PersonaService _personaService = PersonaService();
@@ -131,6 +138,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     _checkPermissions();
     _loadBackgroundSettings();
+    _loadDeviceToolsState();
     _syncTelegramChatIdFromPrefs();
     _loadAppVersionInfo();
     if (FeatureFlags.floatingOverlayEnabled) {
@@ -264,9 +272,30 @@ class _SettingsScreenState extends State<SettingsScreen>
     } catch (_) {}
   }
 
+  Future<void> _loadDeviceToolsState() async {
+    final hw = HardwareSettingsService();
+    await hw.init();
+    final folders = await DeviceToolsService().getSafFolders();
+    final dndAccess =
+        await DeviceToolsService().isNotificationPolicyAccessGranted();
+    if (!mounted) return;
+    setState(() {
+      _allowBgCamera = hw.allowBackgroundCamera;
+      _allowBgMic = hw.allowBackgroundMic;
+      _allowBgLocation = hw.allowBackgroundLocation;
+      _safFolders = folders;
+      _isNotificationPolicyGranted = dndAccess;
+    });
+  }
+
   Future<void> _checkPermissions() async {
     final perms = {
+      'Camera': Permission.camera,
       'Microphone': Permission.microphone,
+      'Photos & Media': Permission.photos,
+      'Videos': Permission.videos,
+      'Audio Files': Permission.audio,
+      'Location': Permission.location,
       'Contacts': Permission.contacts,
       'Phone': Permission.phone,
       'SMS': Permission.sms,
@@ -286,20 +315,25 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     final notifAccess =
         await widget.screenAutomationService.isNotificationAccessEnabled();
+    final dndPolicyAccess =
+        await DeviceToolsService().isNotificationPolicyAccessGranted();
     final accessibilityEnabled =
         await widget.screenAutomationService.isServiceRunning();
     final nativePerms =
         await widget.screenAutomationService.checkNativePermissions(const [
       'android.permission.RECEIVE_SMS',
       'android.permission.READ_CALL_LOG',
+      'android.permission.READ_SMS',
     ]);
     if (mounted) {
       setState(() {
         _isOverlayPermissionGranted = overlayGranted;
         _isNotificationAccessGranted = notifAccess;
+        _isNotificationPolicyGranted = dndPolicyAccess;
         _isAccessibilityEnabled = accessibilityEnabled;
         _isReceiveSmsGranted =
-            nativePerms['android.permission.RECEIVE_SMS'] ?? false;
+            (nativePerms['android.permission.RECEIVE_SMS'] ?? false) ||
+                (nativePerms['android.permission.READ_SMS'] ?? false);
         _isCallLogGranted =
             nativePerms['android.permission.READ_CALL_LOG'] ?? false;
       });
@@ -1326,9 +1360,20 @@ class _SettingsScreenState extends State<SettingsScreen>
           _buildSettingsCard(
             icon: Icons.security_outlined,
             title: 'App Permissions',
-            subtitle: 'Required for automation, microphone, and contacts',
+            subtitle:
+                'Camera, storage media, location, microphone, contacts & triggers',
             isDark: isDark,
             children: _buildPermissionTiles(),
+          ),
+
+          // Device Access & SAF Folders Card
+          _buildSettingsCard(
+            icon: Icons.folder_shared_outlined,
+            title: 'Device Access & Storage (SAF)',
+            subtitle:
+                'Scoped Storage approved folders and background hardware access',
+            isDark: isDark,
+            children: _buildDeviceAccessAndSafTiles(),
           ),
 
           // Personas & Custom Skills Card
@@ -1369,9 +1414,120 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  List<Widget> _buildDeviceAccessAndSafTiles() {
+    final hw = HardwareSettingsService();
+    return [
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Allow Camera in Background Tasks'),
+        subtitle: const Text(
+          'Lets autonomous routines invoke take_photo (brief foreground wake fallback on Android 14+)',
+          style: TextStyle(fontSize: 12),
+        ),
+        value: _allowBgCamera,
+        onChanged: (val) async {
+          setState(() => _allowBgCamera = val);
+          await hw.setAllowBackgroundCamera(val);
+        },
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Allow Microphone in Background Tasks'),
+        subtitle: const Text(
+          'Lets autonomous routines record audio clips via record_audio',
+          style: TextStyle(fontSize: 12),
+        ),
+        value: _allowBgMic,
+        onChanged: (val) async {
+          setState(() => _allowBgMic = val);
+          await hw.setAllowBackgroundMic(val);
+        },
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Allow Location in Background Tasks'),
+        subtitle: const Text(
+          'Lets autonomous routines read GPS coordinates via get_location',
+          style: TextStyle(fontSize: 12),
+        ),
+        value: _allowBgLocation,
+        onChanged: (val) async {
+          setState(() => _allowBgLocation = val);
+          await hw.setAllowBackgroundLocation(val);
+        },
+      ),
+      const Divider(height: 20),
+      Row(
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Approved SAF Folders',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  'Grant persistent read/write access to specific folders (e.g. Documents) without All-Files access.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: () async {
+              final added = await DeviceToolsService().addSafFolder();
+              if (added != null) {
+                await _loadDeviceToolsState();
+              }
+            },
+            icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+            label: const Text('Add Folder'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      if (_safFolders.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            'No SAF folders approved yet. App Workspace and MediaStore collections remain available.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        )
+      else
+        for (final folder in _safFolders)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.folder_outlined),
+            title: Text(folder['name']?.toString() ?? 'Folder'),
+            subtitle: Text(
+              'saf://${folder['alias']} (${folder['canWrite'] == true ? 'Read/Write' : 'Read-only'})',
+              style: const TextStyle(fontSize: 11.5),
+            ),
+            trailing: IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              tooltip: 'Revoke folder access',
+              onPressed: () async {
+                final id = folder['id']?.toString() ?? '';
+                await DeviceToolsService().removeSafFolder(id);
+                await _loadDeviceToolsState();
+              },
+            ),
+          ),
+    ];
+  }
+
   List<Widget> _buildPermissionTiles() {
     final permissionMap = {
+      'Camera': Permission.camera,
       'Microphone': Permission.microphone,
+      'Photos & Media': Permission.photos,
+      'Videos': Permission.videos,
+      'Audio Files': Permission.audio,
+      'Location': Permission.location,
       'Contacts': Permission.contacts,
       'Phone': Permission.phone,
       'SMS': Permission.sms,
@@ -1379,7 +1535,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     };
 
     final icons = {
+      'Camera': Icons.camera_alt_outlined,
       'Microphone': Icons.mic,
+      'Photos & Media': Icons.photo_library_outlined,
+      'Videos': Icons.video_library_outlined,
+      'Audio Files': Icons.library_music_outlined,
+      'Location': Icons.location_on_outlined,
       'Contacts': Icons.contacts,
       'Phone': Icons.phone,
       'SMS': Icons.sms,
@@ -1535,6 +1696,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                     const ['android.permission.READ_CALL_LOG'],
                   );
                   await _checkPermissions();
+                },
+                child: const Text('Grant'),
+              ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.do_not_disturb_on_outlined),
+        title: const Text('Do Not Disturb Policy Access (Optional)'),
+        subtitle: Text(
+          _isNotificationPolicyGranted
+              ? 'Granted: set_dnd & Silent ringer controls active'
+              : 'Optional: required to toggle Do Not Disturb or Silent mode',
+          style: TextStyle(
+            color: _isNotificationPolicyGranted
+                ? Theme.of(context).colorScheme.primary
+                : Colors.orange,
+            fontSize: 12,
+          ),
+        ),
+        trailing: _isNotificationPolicyGranted
+            ? Icon(
+                Icons.check_circle,
+                color: Theme.of(context).colorScheme.primary,
+              )
+            : TextButton(
+                onPressed: () async {
+                  await DeviceToolsService().openNotificationPolicySettings();
                 },
                 child: const Text('Grant'),
               ),

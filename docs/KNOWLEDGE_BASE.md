@@ -283,7 +283,7 @@ When an active HITL channel is available and permitted (`isHitlEnabled`), `_buil
 ### 4.10 Telegram Ecosystem Integration
 - **Native Poller (`MacroForegroundService`):** Long-polls `getUpdates` (`timeout: 20`, `allowed_updates: ["message", "callback_query"]`), persists `last_dispatched_update_id`, captures `reply_to_message.message_id`, answers callbacks immediately, and dispatches emergency stop commands directly when Dart isn't attached yet (forwarding quote-replied `"cancel"` messages to Dart so users can cancel individual open HITL prompts).
 - **Interactive Confirmations & Concurrent HITL Checkpoints:** `_promptPersonaConfirmation()` displays inline persona pickers (`pc:`, `pp:`, `px:`) with a 2-minute timer (safe cancel by default, or auto-proceed if `telegram_auto_proceed_persona_timeout` is enabled). `requestConfirmation()` and `requestHumanInput()` register concurrent `_PendingCheckpoint` entries keyed by unique `reqId` and sent Telegram `message_id` (`confirm_approve:`, `confirm_reject:`, `hitl_choice:<id>:<idx>`, `hitl_cancel:<id>`), supporting swipe/quote-reply resolution via `replyToMessageId`, free-text/edit replies, and configurable `HitlSettingsService` timeouts (`5–300m`, default `10m`) + screenshot gating.
-- **Rich Output & Media:** `chunkMessage()` splits replies over 4096 chars cleanly on paragraph/line/space boundaries and retries without `parse_mode` on Markdown errors. `take_screenshot` uploads Base64 JPEG screenshots (`sendPhotoBytes`), while `send_media` queries Android `MediaStore` (`queryDeviceMedia` + `copyMediaToCache`) and uploads via `sendPhoto` / `sendVideo` / `sendDocument` up to Telegram's 50 MB limit.
+- **Rich Output & Media:** `chunkMessage()` splits replies over 4096 chars cleanly on paragraph/line/space boundaries and retries without `parse_mode` on Markdown errors. `take_screenshot` uploads Base64 JPEG screenshots (`sendPhotoBytes`), while `send_media` / `deliver_media` and `TaskAttachment` uploads route via `sendPhoto` / `sendVideo` / `sendAudio` (`sendAudioFile`) / `sendDocument` up to Telegram's 50 MB limit without duplicating live mid-task uploads (`deliveredLive: true`). Autonomous routines can emit media via `TelegramService.notifyRoutineMedia()` when `telegramNotifyLevel` permits.
 
 ### 4.11 Unified Transfer Hub (`privateagent_bundle_v1`)
 `TransferBundleService` resolves transitive dependencies (`Routine` → `Persona` + `unlockSkillId` → `assignedSkillIds` → recursive `referencedSkillIds`), preserves canonical `RoutineService.getAllRoutines()` sequence order in exported `routines`, omits transient draft/rollback snapshots, optionally embeds `persona_memories`, and analyzes conflicts during import with `Skip`, `Clone` (remapping cloned persona IDs onto bundled memories), and `Overwrite` (`overwriteReplacesMemory` Replace vs Merge). During `applyImportedRoutines()`, overwritten routines keep their existing local priority slot while net-new or cloned routines append at `#N+1` in exported bundle order.
@@ -303,6 +303,22 @@ When an active HITL channel is available and permitted (`isHitlEnabled`), `_buil
   - `TaskExecutor` pauses `runStopwatch` during `ask_human` waits and injects `HUMAN REPLY: ... [Resumed after waiting <duration>]` or safe wrap-up guidance on timeout (`'hitl_timeout'`), keeping `'hitl_timeout'` neutral toward `pauseOnConsecutiveFailures`.
   - `_shouldAdvanceRecipeStep` does not prematurely advance a `CustomSkill` recipe step across HITL turns, and `unchangedScreenCount` does not falsely escalate recovery during prompt turns.
   - When `sensitive: true` is set, raw values (e.g., OTPs or passwords) are passed once to the immediate LLM decision and scrubbed (`_redactSensitiveText`) from `TaskHistoryLogger`, `PersonaMemoryService`, UI trace dialogs, and model history.
+
+### 4.14 Native Device Tools, Scoped Storage + SAF & Origin-Channel Media Delivery (Issue #34)
+- **Unified Tool Layer (`AgentToolRegistry`, `DeviceToolsService`, `lib/models/agent_tool.dart`):**
+  - Exposes structured tools consistently across `AiService`, `ActionHandler`, `TaskExecutor` (`executeTask` and `executeAutonomousRoutine`, even when Accessibility Screen Control is disabled), `SkillActionTypes`, and `LlmComposerService`.
+  - **Files & Media:** `list_files`, `read_file`, `write_file`, `delete_file`, `query_media`, `deliver_media` (`path: "latest_capture"` shortcut).
+  - **Camera, Audio & Torch:** `take_photo` (primary Camera2 via `NativeCameraHelper` + AE/AF settle, with stock Camera + `MediaStore` fallback), `record_audio` (`NativeHardwareHelper`), `toggle_flashlight`, `take_screenshot`.
+  - **Telemetry, Location, Clipboard & Controls:** `get_device_status`, `get_location` (`LocationManager` + `Geocoder`), `clipboard_read`, `clipboard_write`, `set_volume`, `set_brightness`, `set_alarm`, `set_timer`, `toggle_wifi`, `toggle_bluetooth`, `set_ringer_mode`, `set_dnd`.
+  - **Personal Info & OS:** `read_notifications` (`AgentNotificationListenerService` 50-item ring buffer + active notifications), `read_sms`, `read_call_log` (`NativeCommsQueryHelper` with `PhoneLookup`), `list_installed_apps`, `search_contact`, `create_contact`, `run_adb_command`.
+- **Play-Store-Safe Scoped Storage + SAF (No `MANAGE_EXTERNAL_STORAGE`):**
+  - File operations in `NativeFileStorageHelper` are strictly scoped to the app workspace (`filesDir/agent_workspace/`), `MediaStore` collections (`Images`, `Video`, `Audio`, `Downloads`), and user-granted Storage Access Framework trees (`ACTION_OPEN_DOCUMENT_TREE` addressable as `saf://<alias>/...`). `MANAGE_EXTERNAL_STORAGE` is never requested.
+- **Origin-Channel Delivery & UI Attachments:**
+  - `TaskOriginContext` tags each task (`homeChat`, `telegram`, `overlay`, `routineManual`, `routineAutomated`). Generic requests such as "take a photo and share with me" deliver media directly back to the originating channel (`TelegramService` upload or In-App `MessageBubble` `_AttachmentCard` with image preview, Open, and Share buttons) instead of opening Android's Share Sheet or WhatsApp unless explicitly requested.
+  - `SkillMemoryService` skips auto-recording rigid UI coordinate replays whenever dynamic tools (`_usedDynamicTools`) run during a task.
+- **Safety Gates & Built-In Upgrade Sync (`HardwareSettingsService`):**
+  - `delete_file` (outside `workspace/tmp/`) and overwriting existing files outside `workspace/` require `ask_human` confirmation. Automated background routines check `allowBackgroundCamera`, `allowBackgroundMic`, and `allowBackgroundLocation` toggles before hardware capture.
+  - `CustomSkillService.syncBuiltInTemplates()` and `PersonaService.syncDefaultPersonaSkillLinks()` non-destructively add newly introduced built-in skills (`capture_and_share_photo`, `save_note_to_file`, `find_and_share_file`, `device_health_check`, `read_unread_notifications`, `record_and_share_audio`, `toggle_flashlight`, `share_current_location`) while preserving user customizations and honoring `dismissed_builtin_skill_ids`.
 
 ---
 
@@ -331,6 +347,15 @@ When an active HITL channel is available and permitted (`isHitlEnabled`), `_buil
 ### `EventChannel("com.privateagent/accessibility_events")` (Kotlin → Dart)
 Streams manual touch/scroll events (`{"type": "click", "text": ..., "x": ..., "y": ...}` and `{"type": "scroll"}`) for `TeachModeService`, excluding `ownPackageName` interactions.
 
+### `MethodChannel("com.privateagent/device_tools")` (Dart → Kotlin)
+
+| Category | Method Names |
+| :--- | :--- |
+| **Scoped Storage & SAF** | `listFiles`, `fileExists`, `readFile`, `writeFile`, `deleteFile`, `queryDeviceMedia`, `copyMediaToCache`, `openFileWithSystem`, `addSafFolder`, `getSafFolders`, `removeSafFolder` |
+| **Camera, Audio & Hardware** | `takePhoto`, `recordAudio`, `stopAudioRecording`, `toggleFlashlight`, `getDeviceStatus`, `getLocation` |
+| **Clipboard, Ringer, DND & Panels** | `clipboardRead`, `clipboardWrite`, `setRingerMode`, `setDnd`, `isNotificationPolicyAccessGranted`, `openNotificationPolicySettings`, `openWifiPanel`, `openBluetoothSettings` |
+| **Notifications & Comms** | `readNotifications`, `readSms`, `readCallLog` |
+
 ---
 
 ## 6. File System & Storage Locations
@@ -345,7 +370,8 @@ Streams manual touch/scroll events (`{"type": "click", "text": ..., "x": ..., "y
 - `task_history.jsonl`: Append-only execution trace records with token counts, step reasoning, and evaluator outcomes.
 - `chat_history_sessions.json`: Saved conversational chat sessions from `HomeScreen`.
 - `overlay_chat_handoff/<microsecond>.json`: Atomic handoff packets passed from `OverlayApp` isolate to `HomeScreen`.
+- `agent_workspace/` (`filesDir/agent_workspace/`): Scoped read/write workspace (`captures/`, `tmp/`, notes, and agent files).
 
 ### Android Preferences
-- `FlutterSharedPreferences`: API credentials (`api_key`, `api_base_url`, `api_model`, `api_max_steps`, `api_disable_max_steps`, `api_temperature`, `api_max_tokens`, `api_use_screen_compression`, `api_use_system_prompt`), `active_persona_id`, `auto_persona_mode`, `themeMode`, `onboarding_completed`, `background_service_enabled`, Telegram & HITL settings (`telegram_bot_token`, `telegram_enabled`, `telegram_last_chat_id`, `telegram_auto_proceed_persona_timeout`, `telegram_attach_task_screenshot`, `hitl_timeout_minutes`, `hitl_allow_screenshots`).
-- `PrivateAgentPrefs` (Native Kotlin): `active_trigger_index` (`TriggerIndexPrefs`), `alarm_keys_<routineId>`, `last_dispatched_update_id`, Call state machine keys (`call_last_state`, `call_ringing_number`, `call_was_offhook`, `call_ringing_emitted`), and persistent cold-start ACK queues (`pending_routines`, `pending_routine_queue`, `pending_trigger_events`, `pending_telegram_queue`, `pending_telegram_callbacks`, `pending_stop`).
+- `FlutterSharedPreferences`: API credentials (`api_key`, `api_base_url`, `api_model`, `api_max_steps`, `api_disable_max_steps`, `api_temperature`, `api_max_tokens`, `api_use_screen_compression`, `api_use_system_prompt`), `active_persona_id`, `auto_persona_mode`, `themeMode`, `onboarding_completed`, `background_service_enabled`, Telegram & HITL settings (`telegram_bot_token`, `telegram_enabled`, `telegram_last_chat_id`, `telegram_auto_proceed_persona_timeout`, `telegram_attach_task_screenshot`, `hitl_timeout_minutes`, `hitl_allow_screenshots`), Hardware & Built-in Sync settings (`allow_bg_camera`, `allow_bg_mic`, `allow_bg_location`, `builtin_skill_catalog_version`, `persona_skill_sync_version`, `dismissed_builtin_skill_ids`).
+- `PrivateAgentPrefs` (Native Kotlin): `active_trigger_index` (`TriggerIndexPrefs`), `alarm_keys_<routineId>`, `last_dispatched_update_id`, Call state machine keys (`call_last_state`, `call_ringing_number`, `call_was_offhook`, `call_ringing_emitted`), persisted SAF folder grants (`saf_folder_grants`), and persistent cold-start ACK queues (`pending_routines`, `pending_routine_queue`, `pending_trigger_events`, `pending_telegram_queue`, `pending_telegram_callbacks`, `pending_stop`).

@@ -103,6 +103,13 @@ class LlmComposerService {
     'photo_camera',
     'account_balance',
     'work',
+    'folder',
+    'mic',
+    'flashlight_on',
+    'location_on',
+    'notifications',
+    'memory',
+    'content_paste',
   };
 
   static const Set<String> _validPersonaIcons = {
@@ -755,7 +762,7 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
     "id": "snake_case_id",
     "name": "Human Readable Name",
     "description": "Clear goal & capability description for intent matching",
-    "icon": "star|chat|play_circle_filled|wifi|alarm|shopping_cart|email|navigation|settings|photo_camera|account_balance|work",
+    "icon": "star|chat|play_circle_filled|wifi|alarm|shopping_cart|email|navigation|settings|photo_camera|account_balance|work|folder|mic|flashlight_on|location_on|notifications|memory|content_paste",
     "category": "General|Messaging|Media|Finance|System|Social|Utility",
     "trigger_keywords": ["keyword1", "keyword2"],
     "parameters": [
@@ -773,7 +780,7 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
         "instruction": "Clear action instruction with optional {param} placeholders",
         "target_app_package": "com.example.app or null",
         "expected_element_hint": "Visible text/button hint or null",
-        "action_type_hint": "open_app|click_text|click_at|type_text|press_enter|scroll|swipe|press_back|press_home|wait|use_skill|custom",
+        "action_type_hint": "open_app|click_text|click_at|type_text|press_enter|scroll|swipe|press_back|press_home|wait|take_photo|record_audio|toggle_flashlight|take_screenshot|list_files|read_file|write_file|delete_file|query_media|deliver_media|get_device_status|get_location|clipboard_read|clipboard_write|read_notifications|read_sms|read_call_log|list_installed_apps|search_contact|create_contact|set_volume|set_brightness|set_alarm|set_timer|toggle_wifi|toggle_bluetooth|set_ringer_mode|set_dnd|run_adb_command|use_skill|custom",
         "requires_confirmation": false,
         "confirmation_message": "Confirm action with {param}? or null",
         "referenced_skill_id": "optional_existing_skill_id_when_action_is_use_skill",
@@ -798,7 +805,7 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
 }
 
 RULES:
-1. NEVER invent non-canonical action_type_hint values. Use ONLY: open_app, click_text, click_at, type_text, press_enter, scroll, swipe, press_back, press_home, wait, use_skill, custom.
+1. NEVER invent non-canonical action_type_hint values. Use ONLY canonical values: UI actions (open_app, click_text, click_at, type_text, press_enter, scroll, swipe, press_back, press_home, wait), native tools (take_photo, record_audio, toggle_flashlight, take_screenshot, list_files, read_file, write_file, delete_file, query_media, deliver_media, get_device_status, get_location, clipboard_read, clipboard_write, read_notifications, read_sms, read_call_log, list_installed_apps, search_contact, create_contact, set_volume, set_brightness, set_alarm, set_timer, toggle_wifi, toggle_bluetooth, set_ringer_mode, set_dnd, run_adb_command), or composition (use_skill, custom). Prefer native device/file/camera tools over brittle UI tapping whenever available.
 2. Reuse existing skills with "use_skill" + "referenced_skill_id" whenever a sub-task is already covered in existing_skills.
 3. Keep "requires_confirmation": false by default on all steps; set "requires_confirmation": true ONLY when the user explicitly requests a confirmation checkpoint or an existing skill being enhanced already enables it.
 4. Parameterize user-specific inputs with {variable_name} placeholders matching declared parameters.
@@ -832,7 +839,7 @@ STRICT RESPONSE FORMAT (JSON ONLY, NO MARKDOWN):
         {
           "step_number": 1,
           "instruction": "Step instruction",
-          "action_type_hint": "open_app|click_text|type_text|custom",
+          "action_type_hint": "open_app|click_text|type_text|take_photo|list_files|read_file|write_file|deliver_media|get_device_status|read_notifications|custom",
           "requires_confirmation": false
         }
       ]

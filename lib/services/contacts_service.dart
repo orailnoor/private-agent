@@ -54,4 +54,43 @@ class ContactsService {
 
     return buffer.toString();
   }
+
+  /// Create a new device contact when Contacts write permission is granted.
+  Future<({bool success, String message})> createContact({
+    required String name,
+    String? phone,
+    String? email,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      return (success: false, message: 'Contact name cannot be empty.');
+    }
+    final granted = await FlutterContacts.requestPermission(readonly: false);
+    if (!granted) {
+      return (
+        success: false,
+        message: 'Contacts write permission was denied.',
+      );
+    }
+    try {
+      final parts = trimmedName.split(RegExp(r'\s+'));
+      final contact = Contact()
+        ..name.first = parts.first
+        ..name.last = parts.length > 1 ? parts.sublist(1).join(' ') : ''
+        ..phones = (phone != null && phone.trim().isNotEmpty)
+            ? [Phone(phone.trim())]
+            : []
+        ..emails = (email != null && email.trim().isNotEmpty)
+            ? [Email(email.trim())]
+            : [];
+      final inserted = await contact.insert();
+      return (
+        success: true,
+        message:
+            'Saved contact "${inserted.displayName.isNotEmpty ? inserted.displayName : trimmedName}".',
+      );
+    } catch (e) {
+      return (success: false, message: 'Failed to create contact: $e');
+    }
+  }
 }

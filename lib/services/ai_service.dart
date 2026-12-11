@@ -4,6 +4,7 @@ import 'dart:developer' as developer;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_action.dart';
+import 'agent_tool_registry.dart';
 
 class AiResponse {
   final String content;
@@ -724,15 +725,16 @@ SIMPLE ACTIONS (single step only):
 - press_back: {} - Press the back button
 - lock_screen: {} - Lock the phone screen (ONLY use when the user deliberately asks to lock the phone)
 - take_screenshot: {} - Captures the current screen and shares it as an image
-- send_media: {"media_type": "photo|video|document|any", "query": "optional keyword or filename", "latest": true} - Finds a matching photo, video, or file on the phone to send back
+- send_media: {"media_type": "photo|video|document|audio|any", "query": "optional keyword or filename", "latest": true} - Finds a matching photo, video, audio, or file on the phone to send back
 
 MULTI-STEP TASK (for anything that requires more than one action):
-- execute_task: {"goal": "description of the full task"} - Automatically reads screen, taps, scrolls, types step by step
+- execute_task: {"goal": "description of the full task"} - Automatically combines native tools (camera photo, audio recording, filesystem read/write/list, flashlight, telemetry, location, notifications, SMS, call log, clipboard, media delivery) AND screen UI automation step by step
 
 CRITICAL RULES:
-1. If the user request contains "and" or involves MULTIPLE steps (open + search, open + send, open + find, etc.), you MUST use execute_task. NEVER use open_app for these.
-2. execute_task handles everything: opening apps, finding elements, clicking, typing, scrolling, and reading screen information.
+1. If the user request contains "and" or involves MULTIPLE steps (e.g., take a photo and share with me, read a file and summarize, open + search, open + send), you MUST use execute_task. NEVER use open_app for these.
+2. execute_task handles everything: native hardware/camera/file tools, delivering media back to the originating chat channel, opening apps, finding elements, clicking, typing, scrolling, and reading screen information.
 3. If the request matches any ACTIVE PERSONA CUSTOM SKILLS listed below, ALWAYS use execute_task with a clear goal so the skill recipe executes.
+4. When the user asks to "share with me" or "send me" media/files without naming WhatsApp or another external app, respond via the originating channel context rather than opening external share sheets.
 
 Examples of when to use execute_task:
 - "Create a new alarm for 7 AM" → execute_task with goal "Create a new alarm for 7 AM"
@@ -873,6 +875,12 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     String? ecosystemContext,
   }) {
     final buf = StringBuffer(basePrompt);
+    if (basePrompt == _systemPrompt) {
+      buf.write(
+        '\n\nEXTENDED SINGLE-STEP TOOLS (also available inside execute_task):\n'
+        '${AgentToolRegistry().buildSingleStepToolsPrompt()}',
+      );
+    }
     if (appendix != null && appendix.trim().isNotEmpty) {
       buf.write('\n\nACTIVE PERSONA INSTRUCTIONS:\n${appendix.trim()}');
     }

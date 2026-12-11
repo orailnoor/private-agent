@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_persona.dart';
+import 'hardware_settings_service.dart';
 import 'persona_memory_service.dart';
 
 class PersonaService {
@@ -73,11 +74,88 @@ class PersonaService {
     if (_personas.isEmpty) {
       _personas = _getDefaultPersonas();
       await _saveAll();
+    } else {
+      await syncDefaultPersonaSkillLinks();
     }
 
     _updateActiveNotifier();
     personasChangedNotifier.value++;
     _isLoaded = true;
+  }
+
+  /// Additively links newly introduced built-in skills onto matching default
+  /// personas when upgrading existing installs, skipping dismissed skills.
+  Future<void> syncDefaultPersonaSkillLinks({
+    HardwareSettingsService? settings,
+  }) async {
+    final hw = settings ?? HardwareSettingsService();
+    await hw.init();
+    if (hw.syncedPersonaVersion >=
+        HardwareSettingsService.currentBuiltinCatalogVersion) {
+      return;
+    }
+
+    final dismissed = hw.dismissedBuiltinSkillIds;
+    const personaDefaults = <String, List<String>>{
+      'general_assistant': [
+        'whatsapp_send',
+        'youtube_search',
+        'wifi_toggle',
+        'capture_and_share_photo',
+        'save_note_to_file',
+        'find_and_share_file',
+        'device_health_check',
+        'read_unread_notifications',
+        'record_and_share_audio',
+        'toggle_flashlight',
+        'share_current_location',
+      ],
+      'messaging_specialist': [
+        'whatsapp_send',
+        'read_unread_notifications',
+        'find_and_share_file',
+      ],
+      'device_operator': [
+        'wifi_toggle',
+        'device_health_check',
+        'toggle_flashlight',
+        'save_note_to_file',
+        'share_current_location',
+      ],
+      'media_agent': [
+        'youtube_search',
+        'capture_and_share_photo',
+        'find_and_share_file',
+        'record_and_share_audio',
+      ],
+    };
+
+    var changed = false;
+    for (int i = 0; i < _personas.length; i++) {
+      final p = _personas[i];
+      if (p.isDraft) continue;
+      final additions = personaDefaults[p.id];
+      if (additions == null) continue;
+      final merged = List<String>.from(p.assignedSkillIds);
+      for (final skillId in additions) {
+        if (!dismissed.contains(skillId) && !merged.contains(skillId)) {
+          merged.add(skillId);
+          changed = true;
+        }
+      }
+      if (merged.length != p.assignedSkillIds.length) {
+        _personas[i] = p.copyWith(assignedSkillIds: merged);
+      }
+    }
+
+    if (changed) {
+      await _saveAll();
+      _updateActiveNotifier();
+      personasChangedNotifier.value++;
+    }
+    await hw.setSyncedPersonaVersion(
+      HardwareSettingsService.currentBuiltinCatalogVersion,
+    );
   }
 
   List<AgentPersona> getAllPersonas({bool includeDrafts = false}) {
@@ -438,7 +516,19 @@ class PersonaService {
         avatarIcon: 'smart_toy',
         systemPromptModifier:
             'You are an all-around Android automation assistant. Maintain clear and helpful reasoning.',
-        assignedSkillIds: ['whatsapp_send', 'youtube_search', 'wifi_toggle'],
+        assignedSkillIds: [
+          'whatsapp_send',
+          'youtube_search',
+          'wifi_toggle',
+          'capture_and_share_photo',
+          'save_note_to_file',
+          'find_and_share_file',
+          'device_health_check',
+          'read_unread_notifications',
+          'record_and_share_audio',
+          'toggle_flashlight',
+          'share_current_location',
+        ],
         isDefault: true,
       ),
       AgentPersona(
@@ -449,27 +539,42 @@ class PersonaService {
         avatarIcon: 'chat',
         systemPromptModifier:
             'You are a messaging specialist. Prioritize communication accuracy and always verify recipient contact names carefully before sending.',
-        assignedSkillIds: ['whatsapp_send'],
+        assignedSkillIds: [
+          'whatsapp_send',
+          'read_unread_notifications',
+          'find_and_share_file',
+        ],
       ),
       AgentPersona(
         id: 'device_operator',
         name: 'Device Operator',
         description:
-            'Expert in system settings, Wi-Fi, Bluetooth, volume, alarms, and OS controls.',
+            'Expert in system settings, Wi-Fi, Bluetooth, volume, alarms, hardware sensors, files, and OS controls.',
         avatarIcon: 'settings_suggest',
         systemPromptModifier:
-            'You are a device settings operator. Execute system modifications concisely and confirm status changes cleanly.',
-        assignedSkillIds: ['wifi_toggle'],
+            'You are a device settings operator. Execute system and hardware operations concisely and confirm status changes cleanly.',
+        assignedSkillIds: [
+          'wifi_toggle',
+          'device_health_check',
+          'toggle_flashlight',
+          'save_note_to_file',
+          'share_current_location',
+        ],
       ),
       AgentPersona(
         id: 'media_agent',
         name: 'Media & Entertainment',
         description:
-            'Specialized in YouTube, music, media browsing, and video playback.',
+            'Specialized in camera capture, audio clips, media files, YouTube, and playback.',
         avatarIcon: 'play_circle_filled',
         systemPromptModifier:
-            'You are a media navigation assistant. Help find videos, podcasts, and media efficiently.',
-        assignedSkillIds: ['youtube_search'],
+            'You are a media and camera assistant. Help capture, locate, and deliver photos, audio, videos, and files efficiently.',
+        assignedSkillIds: [
+          'youtube_search',
+          'capture_and_share_photo',
+          'find_and_share_file',
+          'record_and_share_audio',
+        ],
       ),
     ];
   }

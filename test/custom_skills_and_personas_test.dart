@@ -83,6 +83,24 @@ void main() {
       expect(SkillActionTypes.normalize('sub_skill'), SkillActionTypes.useSkill);
       expect(SkillActionTypes.normalize('unknown_action'), SkillActionTypes.custom);
       expect(SkillActionTypes.normalize(''), isNull);
+
+      // Hardware, file system, and origin delivery aliases/labels
+      expect(SkillActionTypes.normalize('take_picture'), SkillActionTypes.takePhoto);
+      expect(SkillActionTypes.normalize('capture_photo'), SkillActionTypes.takePhoto);
+      expect(SkillActionTypes.normalize('camera'), SkillActionTypes.takePhoto);
+      expect(SkillActionTypes.normalize('flashlight'), SkillActionTypes.toggleFlashlight);
+      expect(SkillActionTypes.normalize('torch'), SkillActionTypes.toggleFlashlight);
+      expect(SkillActionTypes.normalize('device_status'), SkillActionTypes.getDeviceStatus);
+      expect(SkillActionTypes.normalize('battery'), SkillActionTypes.getDeviceStatus);
+      expect(SkillActionTypes.normalize('location'), SkillActionTypes.getLocation);
+      expect(SkillActionTypes.normalize('send_media'), SkillActionTypes.deliverMedia);
+      expect(SkillActionTypes.normalize('send_file'), SkillActionTypes.deliverMedia);
+      expect(SkillActionTypes.normalize('share_media'), SkillActionTypes.deliverMedia);
+      expect(SkillActionTypes.normalize('search_contacts'), SkillActionTypes.searchContact);
+
+      expect(SkillActionTypes.label(SkillActionTypes.takePhoto), 'Take Photo');
+      expect(SkillActionTypes.label(SkillActionTypes.deliverMedia), 'Deliver Media');
+      expect(SkillActionTypes.label(SkillActionTypes.writeFile), 'Write File');
     });
 
     test('SkillMatchResult accurately replaces parameters in recipe templates',

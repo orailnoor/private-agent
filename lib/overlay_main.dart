@@ -19,6 +19,7 @@ import 'services/persona_memory_service.dart';
 import 'services/persona_router_service.dart';
 import 'services/custom_skill_service.dart';
 import 'services/routine_service.dart';
+import 'models/agent_tool.dart';
 import 'models/chat_message.dart';
 import 'widgets/message_bubble.dart';
 import 'config/flavor_config.dart';
@@ -255,6 +256,7 @@ class _OverlayAppState extends State<OverlayApp> {
         screenService: _screenService,
         appLauncher: _appLauncher,
         shizukuService: _shizukuService,
+        originContext: TaskOriginContext.overlay(),
         onProgress: (msg) {
           log("Overlay Task Progress: $msg");
           if (mounted) {
@@ -287,9 +289,26 @@ class _OverlayAppState extends State<OverlayApp> {
           .then((res) {
             log("Overlay Task Finished");
             if (mounted) {
+              final atts = _executor?.lastTaskAttachments ?? const <TaskAttachment>[];
+              final actionRes = atts.isNotEmpty
+                  ? AgentActionResult(
+                      actionType: 'execute_task',
+                      success: true,
+                      details: res,
+                      metadata: {
+                        'attachments': atts
+                            .map((a) => a.toJson(includeBase64: true))
+                            .toList(),
+                        'media_type': atts.last.mediaType,
+                        'file_path': atts.last.path,
+                        'file_name': atts.last.fileName,
+                      },
+                    )
+                  : null;
               final resultMessage = ChatMessage(
                 role: 'assistant',
                 content: res,
+                actionResult: actionRes,
                 personaName: targetPersona.name,
               );
               setState(() {
