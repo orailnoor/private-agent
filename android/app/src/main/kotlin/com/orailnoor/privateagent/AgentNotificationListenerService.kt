@@ -231,7 +231,7 @@ class AgentNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        val payload = HashMap<String, Any>(entry).apply {
+        val payload = HashMap<String, Any?>(entry).apply {
             remove("is_active")
         }
 
