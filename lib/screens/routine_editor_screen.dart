@@ -452,18 +452,51 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen>
   Widget build(BuildContext context) {
     final palette = HubPalette.of(context);
 
+    final editingRank = widget.routineToEdit == null
+        ? null
+        : _routineService.getPriorityRank(widget.routineToEdit!.id);
+
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 50,
         centerTitle: false,
-        title: Text(
-          widget.routineToEdit == null ? 'New Routine' : 'Edit Routine',
-          style: TextStyle(
-            fontWeight: FontWeight.w700,
-            fontSize: 16.5,
-            color: palette.textPrimary,
-          ),
-          overflow: TextOverflow.ellipsis,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                widget.routineToEdit == null ? 'New Routine' : 'Edit Routine',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 16.5,
+                  color: palette.textPrimary,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (editingRank != null) ...[
+              const SizedBox(width: 8),
+              Container(
+                key: const Key('routine_editor_rank_chip'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: palette.accentBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: palette.accentFg.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  'Seq #${editingRank + 1}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: palette.accentFg,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
         actions: [
           IconButton(

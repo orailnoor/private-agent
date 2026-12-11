@@ -264,9 +264,24 @@ class RoutineSchedulerService {
   /// Drain any pending routine or event triggers queued before Dart handler became ready
   Future<void> drainPendingRoutines() async {
     await drainPendingStop();
+    await _routineService.init();
     final pendingWithPayload = await _screenService.getPendingRoutineTriggers();
     if (pendingWithPayload.isNotEmpty) {
-      for (final item in pendingWithPayload) {
+      final indexed = pendingWithPayload.asMap().entries.toList();
+      indexed.sort((a, b) {
+        final aRank = _routineService.getPriorityRank(
+              a.value['routine_id']?.toString() ?? '',
+            ) ??
+            (1 << 30);
+        final bRank = _routineService.getPriorityRank(
+              b.value['routine_id']?.toString() ?? '',
+            ) ??
+            (1 << 30);
+        final cmp = aRank.compareTo(bRank);
+        return cmp != 0 ? cmp : a.key.compareTo(b.key);
+      });
+      for (final entry in indexed) {
+        final item = entry.value;
         final routineId = item['routine_id']?.toString() ?? '';
         if (routineId.isEmpty) continue;
         final triggerType = item['trigger_type']?.toString();
@@ -286,7 +301,15 @@ class RoutineSchedulerService {
       }
     } else {
       final pendingRoutines = await _screenService.getPendingRoutines();
-      for (final routineId in pendingRoutines) {
+      final indexed = pendingRoutines.asMap().entries.toList();
+      indexed.sort((a, b) {
+        final aRank = _routineService.getPriorityRank(a.value) ?? (1 << 30);
+        final bRank = _routineService.getPriorityRank(b.value) ?? (1 << 30);
+        final cmp = aRank.compareTo(bRank);
+        return cmp != 0 ? cmp : a.key.compareTo(b.key);
+      });
+      for (final entry in indexed) {
+        final routineId = entry.value;
         if (routineId.isNotEmpty) {
           unawaited(triggerRoutine(routineId));
         }
@@ -604,11 +627,16 @@ class RoutineSchedulerService {
                 ? QueuedTaskSource.externalTrigger
                 : QueuedTaskSource.routineScheduled));
 
+    final priorityRank = effectiveSource.isAutomatedRoutine
+        ? _routineService.getPriorityRank(routine.id)
+        : null;
+
     VoidCallback? perRunCancel;
     return TaskQueueService().enqueue(
       title: routine.name,
       source: effectiveSource,
       routineId: routine.id,
+      priorityRank: priorityRank,
       triggerType: effectiveType,
       triggerPayload: triggerPayload,
       onQueued: onQueued,

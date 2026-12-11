@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/autonomous_routine.dart';
 import '../models/routine_trigger.dart';
+import 'task_queue_service.dart';
 
 class RoutineService {
   static final RoutineService _instance = RoutineService._internal();
@@ -97,6 +98,63 @@ class RoutineService {
     return null;
   }
 
+  /// Returns the 0-based global sequence priority index (`0` = `#1`, highest)
+  /// for [routineId], or `null` if not found.
+  int? getPriorityRank(String routineId) {
+    for (int i = 0; i < _routines.length; i++) {
+      if (_routines[i].id == routineId) return i;
+    }
+    return null;
+  }
+
+  Map<String, int> _buildRankMap() => {
+        for (int i = 0; i < _routines.length; i++) _routines[i].id: i,
+      };
+
+  void _syncQueuePriorities() {
+    TaskQueueService().reprioritizePendingRoutines(_buildRankMap());
+  }
+
+  /// Reorders routines atomically to match [orderedIds] (`0` = highest priority).
+  /// Any routine created concurrently that is absent from [orderedIds] is
+  /// preserved at the end; deleted IDs are ignored safely.
+  Future<void> reorderRoutines(List<String> orderedIds) async {
+    await init();
+    if (_routines.length <= 1) return;
+
+    final byId = {for (final r in _routines) r.id: r};
+    final reordered = <AutonomousRoutine>[];
+    final seen = <String>{};
+
+    for (final id in orderedIds) {
+      final routine = byId[id];
+      if (routine != null && seen.add(id)) {
+        reordered.add(routine);
+      }
+    }
+    for (final r in _routines) {
+      if (seen.add(r.id)) {
+        reordered.add(r);
+      }
+    }
+
+    bool changed = reordered.length != _routines.length;
+    if (!changed) {
+      for (int i = 0; i < _routines.length; i++) {
+        if (_routines[i].id != reordered[i].id) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+
+    _routines = reordered;
+    await _saveAll();
+    _syncQueuePriorities();
+    routinesChangedNotifier.value++;
+  }
+
   List<AutonomousRoutine> findReferencingPersona(String personaId) {
     return _routines.where((r) => r.personaId == personaId).toList();
   }
@@ -123,6 +181,7 @@ class RoutineService {
       _routines[idx] = normalized;
     } else {
       _routines.add(normalized);
+      _syncQueuePriorities();
     }
     await _saveAll();
     routinesChangedNotifier.value++;
@@ -132,6 +191,7 @@ class RoutineService {
     await init();
     _routines.removeWhere((r) => r.id == id);
     await _saveAll();
+    _syncQueuePriorities();
     routinesChangedNotifier.value++;
   }
 
@@ -208,6 +268,7 @@ class RoutineService {
       }
     }
     await _saveAll();
+    _syncQueuePriorities();
     routinesChangedNotifier.value++;
   }
 

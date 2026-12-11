@@ -533,7 +533,9 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -551,7 +553,6 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
@@ -574,6 +575,25 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                           ],
                         ),
                       ),
+                      if (task.priorityRank != null)
+                        Container(
+                          key: Key('queue_priority_badge_${task.id}'),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'Seq #${task.priorityRank! + 1}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.amber.shade300
+                                  : Colors.amber.shade900,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 6),
