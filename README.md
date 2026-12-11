@@ -14,7 +14,7 @@
   - [3. Custom Skills, Composable Recipes, Teach Mode & AI Composer](#3-custom-skills-composable-recipes-teach-mode--ai-composer)
   - [4. Evaluation Workbench (Diff, Dry-Run & Live Sandbox)](#4-evaluation-workbench-diff-dry-run--live-sandbox)
   - [5. Autonomous Routines & Scalable Multi-Trigger System](#5-autonomous-routines--scalable-multi-trigger-system)
-  - [6. Unified FIFO Queue, HITL Suspend & Yield & Emergency Stop](#6-unified-fifo-queue-hitl-suspend--yield--emergency-stop)
+  - [6. Unified Priority & FIFO Queue, HITL Suspend & Yield & Emergency Stop](#6-unified-priority--fifo-queue-hitl-suspend--yield--emergency-stop)
   - [7. Agentic Human-in-the-Loop (HITL) Tools & Channel Routing](#7-agentic-human-in-the-loop-hitl-tools--channel-routing)
   - [8. Telegram Remote Ecosystem & Media Sharing](#8-telegram-remote-ecosystem--media-sharing)
   - [9. Unified Transfer Hub (Import / Export Bundles)](#9-unified-transfer-hub-import--export-bundles)
@@ -32,7 +32,7 @@
 PrivateAgent operates on a **Perception → Cognition → Action** feedback loop powered by a single persistent cached `FlutterEngine` (`AgentEngineManager`):
 
 1. **Command or Trigger Arrives:** Issued via in-app Chat/Agent mode, voice dictation (`speech_to_text`), Telegram Bot polling, exact `AlarmManager` schedule, or a native Android event listener (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`).
-2. **Routing & Queue Serialization:** `PersonaRouterService` resolves the right `AgentPersona` and ecosystem intent (`routine`, `skill_or_task`, `direct_action`, `media_share`, or `chat`). UI-control tasks enter `TaskQueueService` (a global FIFO queue with `500–2500ms` randomized startup jitter) so concurrent triggers never fight over the screen.
+2. **Routing & Queue Serialization:** `PersonaRouterService` resolves the right `AgentPersona` and ecosystem intent (`routine`, `skill_or_task`, `direct_action`, `media_share`, or `chat`). UI-control tasks enter `TaskQueueService` (a global queue with `500–2500ms` randomized startup jitter that keeps interactive requests strictly FIFO while ordering automated routines by global `#1..#N` priority behind interactive barriers) so concurrent triggers never fight over the screen.
 3. **Fast Replay or Scoped Skill Matching:** `SkillMemoryService` checks `skills_memory.jsonl` for reliable Jaccard-matched UI macros (zero token cost). Otherwise, `SkillRouterService` routes against the resolved persona's scoped `CustomSkill` recipes and extracts parameters.
 4. **Dynamic Perception & Memory Injection:** `AgentAccessibilityService` traverses `AccessibilityWindowInfo` / `AccessibilityNodeInfo` hierarchies (filtering out PrivateAgent's own Stop pill and invisible nodes), computes exact bounding-box center coordinates, and compresses the UI dump. `PersonaMemoryService` injects relevant facts, contact profiles, and recent episodes matching both the task and live screen content.
 5. **Resilient LLM Reasoning, HITL Checkpoints & Recovery:** `AiService` calls your configured LLM endpoint, strips reasoning `<think>` tags, repairs malformed or truncated JSON (including unquoted strings/newlines) using string-aware bracket/escape recovery, and executes screen actions (`click_text`, `click_at`, `type_text`, `press_enter`, `scroll`, `swipe`, `open_app`, `lock_screen`, etc.) alongside dynamic `notify_user` and `ask_human` HITL tools with `RecoveryEngine` fallbacks and optional Shizuku ADB commands.
@@ -50,8 +50,8 @@ PrivateAgent operates on a **Perception → Cognition → Action** feedback loop
 - **Evaluation Workbench:** Inspect field/step diffs, run parameter extraction dry-runs, and execute live on-device sandbox tests without polluting live memory or settings.
 - **Teach Mode (by Demonstration):** Capture real taps and scrolls via Android Accessibility events (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`) into editable skill drafts.
 - **Agentic Human-in-the-Loop (HITL) Tools (`ask_human` & `notify_user`):** Lets the LLM pause on genuine ambiguity, missing 2FA/OTP details, or risky actions (`confirm`, `choice`, or free `text` input with optional screenshots and `sensitive: true` log/memory redaction) or emit non-blocking `notify_user` progress updates—automatically routed **In-App** for local runs or to **Telegram** for remote and background routine runs.
-- **Autonomous Routines & Scalable Multi-Trigger Engine:** Combine time schedules (`time_interval`, `time_daily`) with event triggers (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`), `{{trigger.*}}` prompt templates, cooldowns, active hours, 5-level `RoutineTelegramNotifyLevel` (`Off`, `HITL Only`, `Basic`, `Important`, `Detailed`), lockscreen-aware active-user gating, extended guardrails (`1–100` steps, `1–60` min), and FNV-1a anti-looping deduplication.
-- **Unified FIFO Queue, Suspend & Yield & Floating Stop Pill:** Serializes screen automation tasks, suspends long-waiting `ask_human` runs into `waitingTasks` while releasing wake/overlay locks so other tasks keep running, resumes answered runs ahead of unstarted queued items, and renders an edge-docked draggable **`⏹ Stop`** pill (`+N` queued badge) over any app without extra overlay permissions.
+- **Autonomous Routines, Global Priority & Scalable Multi-Trigger Engine:** Combine time schedules (`time_interval`, `time_daily`) with event triggers (`new_notification`, `new_sms`, `incoming_call`, `boot_completed`), global `#1..#N` drag-and-drop sequence priority ordering, `{{trigger.*}}` prompt templates, cooldowns, active hours, 5-level `RoutineTelegramNotifyLevel` (`Off`, `HITL Only`, `Basic`, `Important`, `Detailed`), lockscreen-aware active-user gating, extended guardrails (`1–100` steps, `1–60` min), and FNV-1a anti-looping deduplication.
+- **Unified Priority & FIFO Queue, Suspend & Yield & Floating Stop Pill:** Serializes screen automation tasks, orders pending automated routines by global sequence rank behind any earlier interactive tasks (`Chat`, `Telegram`, `Manual Run`, `Overlay`), suspends long-waiting `ask_human` runs into `waitingTasks` while releasing wake/overlay locks so other tasks keep running, resumes answered runs ahead of unstarted queued items, and renders an edge-docked draggable **`⏹ Stop`** pill (`+N` queued badge) over any app without extra overlay permissions.
 - **24/7 Telegram Ecosystem & Media Sharing:** Native background polling with inline-keyboard confirmations, concurrent multi-checkpoint HITL routing via `reply_to_message` swipe-replies, full slash command suite (`/personas`, `/skills`, `/routines`, `/queue`, `/stop`, `/screenshot`), 4096-char chunking, extracted `final_response` summaries, and `MediaStore` photo/video/document sharing.
 - **Unified Transfer Hub (`privateagent_bundle_v1`):** Selectively export/import Personas, Skills, Routines, and Persona Memories with automatic dependency resolution, conflict diffing, and `Skip` / `Clone` / `Overwrite` (`Replace` or `Merge` memory) strategies.
 - **Dual-Channel Signed Builds:** Side-by-side `PrivateAgent` (`stable`) and `PrivateAgent Beta` (`beta`) installs with persistent keystore signing for seamless in-place updates.
@@ -265,7 +265,12 @@ Every routine and trigger also supports:
 }
 ```
 
-#### Studio Features in `RoutineEditorScreen`
+#### Studio & Sequence Ordering Features (`SkillsPersonasScreen` & `RoutineEditorScreen`)
+- **Global Execution Priority & Drag-and-Drop Reordering (`#1..#N`):**
+  - Every routine card in the **Routines** tab displays its true global `#1`, `#2`, ... sequence badge (preserved accurately even under Search or `All` / `Enabled` / `Paused` filters), and `RoutineEditorScreen` shows a read-only `Seq #N` chip when editing existing routines.
+  - Tap **Reorder** (shown whenever 2+ routines exist) to open a single-column **Reorder Execution Sequence** drag-and-drop sheet (`ReorderableListView`) and drag handles to reorder execution priority.
+  - When multiple routines share or match the same trigger event (or when buffered native alarms drain on wakeup), they execute sequentially in `#1..#N` order.
+  - Pausing/re-enabling keeps a routine's sequence slot, deleting compacts remaining ranks, and newly created or cloned routines append at `#N+1`.
 - **Quick Starter Templates:** One-tap presets for *WhatsApp Auto-Responder*, *WhatsApp Notification Auto-Responder*, *Missed Call Follow-up*, *Incoming SMS Assistant*, and *Post-Boot Startup Routine*.
 - **Installed-App Multi-Picker & Inline Lazy Permission Chips:** Only prompts for specialized permissions (`Notification Access`, `Receive SMS`, `Phone State`, `Call Log`, `Contacts`, `Exact Alarms`) when you actually add a trigger that uses them.
 - **Dry-Run Trigger Simulator (`Test Trigger`):** Craft synthetic notification, SMS, call, boot, or timer payloads (and toggle `User Active` simulation) to preview trigger matching, cooldown/window checks, `{{trigger.*}}` template rendering, and the exact `TRIGGER EVENT` block injected into the LLM prompt.
@@ -273,17 +278,21 @@ Every routine and trigger also supports:
 
 ---
 
-### 6. Unified FIFO Queue, HITL Suspend & Yield & Emergency Stop
+### 6. Unified Priority & FIFO Queue, HITL Suspend & Yield & Emergency Stop
 
 All UI automation requests—from **Home Chat**, **Telegram**, **Floating Overlay**, **Scheduled Alarms**, **Manual Runs**, and **External Event Triggers**—flow through `TaskQueueService` (`maxQueueSize = 25`):
 
-- **Serialized Execution & Startup Jitter:** Each queued task waits a cancellable `500–2500ms` random startup delay (and `MacroAlarmScheduler` adds `0–3000ms` alarm jitter) so simultaneous triggers never race for screen focus or lockscreen state.
-- **Suspend & Yield for HITL (`waitingTasks` & `_resumeQueue`):** When a running task calls `ask_human`, it yields the active screen/wake-lock slot cleanly and moves to `waitingTasks` with an expiry countdown (`5–300m`, default `10m`) and an isolated per-run execution context. Other queued tasks or new triggers (even for the same routine) run uninterrupted; once the user replies, the suspended run enters `_resumeQueue` ahead of unstarted queued items and restores its foreground target app (in-app) or wakes/re-checks `active_user_policy` (Telegram).
+- **Automated Priority with Interactive FIFO Barriers:**
+  - Interactive tasks (`Home Chat`, `Telegram`, `Manual Run`, `Overlay`) always append strictly FIFO and act as **queue barriers**.
+  - Automated routines (`routineScheduled`, `externalTrigger`) sort by global sequence rank `#1..#N` (with FIFO tie-breaking for equal-rank `allowStack` triggers) within the automated segment behind any earlier interactive task—never interrupting a running task or jumping ahead of an earlier interactive request.
+  - *Example:* If pending queue is `[Routine #4, Chat_1, Routine #5]` and `Routine #1` triggers, it inserts behind `Chat_1` as `[Routine #4, Chat_1, Routine #1, Routine #5]`.
+  - **Live Reprioritization & Startup Burst Settling:** Reordering routines updates pending automated queue segments immediately, and `500–2500ms` idle startup jitter (`0–3000ms` alarm jitter) lets near-simultaneous triggers settle so the highest-priority burst arrival starts first.
+- **Suspend & Yield for HITL (`waitingTasks` & `_resumeQueue`):** When a running task calls `ask_human`, it yields the active screen/wake-lock slot cleanly and moves to `waitingTasks` with an expiry countdown (`5–300m`, default `10m`) and an isolated per-run execution context. Other queued tasks or new triggers (even for the same routine) run uninterrupted; once the user replies, the suspended run enters `_resumeQueue` ahead of unstarted queued items (including higher-ranked automated entries) and restores its foreground target app (in-app) or wakes/re-checks `active_user_policy` (Telegram).
 - **Native Floating Stop Pill (`AgentAccessibilityService`):** Whenever a task or routine is active, Android renders a draggable, edge-docked **`⏹ Stop`** handle (`TYPE_ACCESSIBILITY_OVERLAY`) over any third-party app—requiring **no extra `SYSTEM_ALERT_WINDOW` permission**. Shows a `+N` badge when tasks are waiting, and is automatically excluded from `dumpScreen()` and `getCurrentPackage()` so the AI never sees or taps it.
 - **Two Stop Scopes:**
   - **Stop Current Task (Advance Queue):** Tap the floating **`⏹ Stop`** pill, tap Notification **Emergency Stop**, tap **Stop** in Home Screen, or send `/stop`, `"stop"`, `"stop task"`, `"cancel task"`, or `"abort"` via Telegram (quote-replying `"cancel"` to a specific HITL prompt targets only that checkpoint instead of killing active execution). Aborts delays, HTTP/AI races, and pre-queue confirmation prompts immediately, then starts the next queued task.
   - **Stop All & Clear Queue:** Send `/stop all`, `"stop all"`, or `"clear queue"` in Telegram, or tap **Clear All** in the **Queue** tab (`TaskHistoryScreen`), flushing both queued and `waitingTasks` entries.
-- **Execution Queue & Rich History (`TaskHistoryScreen`):** View the active task, **`WAITING FOR HUMAN INPUT`** cards (with expiry countdown, origin badge, **Respond**, and **Cancel** actions), queued task sources (`Telegram`, `Scheduled Routine`, `Manual Routine`, `App Chat`, `Overlay`, `External Trigger`), step-by-step reasoning/evaluator traces with `ask_human`/`notify_user` badges and per-step/total LLM latency timings, and 1-tap **Copy Trace**.
+- **Execution Queue & Rich History (`TaskHistoryScreen`):** View the active task, **`WAITING FOR HUMAN INPUT`** cards (with expiry countdown, origin badge, **Respond**, and **Cancel** actions), queued task sources (`Telegram`, `Scheduled Routine`, `Manual Routine`, `App Chat`, `Overlay`, `External Trigger`) with `Seq #N` priority badges on queued automated routines, step-by-step reasoning/evaluator traces with `ask_human`/`notify_user` badges and per-step/total LLM latency timings, and 1-tap **Copy Trace**.
 
 ---
 
@@ -350,6 +359,7 @@ Open **Import / Export Hub** (`TransferHubScreen`) from Settings or the Personas
   - **Overwrite:** Updates existing items; choose whether imported persona memory **Replaces** local memory (default) or **Merges** with local facts/contacts/episodes.
   - **Clone:** Imports under a new generated ID and remaps any bundled persona memory cleanly to the cloned persona ID.
   - **Skip:** Keeps your local item untouched.
+- **Routine Sequence Preservation:** Bundle exports preserve your global routine execution sequence; on import, **Overwrite** updates routines in their existing local slot while net-new or **Clone**d routines append at `#N+1` in exported bundle order.
 - **Native Storage I/O:** Export via Android Share Sheet or directly to public `Downloads/` via `MediaStore`, and import by pasting JSON or picking `.json` files via Android SAF (`pickJsonFile`).
 
 ---
@@ -406,7 +416,7 @@ Android 13+ blocks Accessibility access for manually installed APKs by default:
 
 - **[Knowledge Base Index](KNOWLEDGE_BASE.md)** — Quick project overview, architecture map, and release cheatsheet.
 - **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)** — Complete file-by-file inventory, subsystem deep-dives, MethodChannel/EventChannel API reference, and storage schemas.
-- **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)** — Mermaid diagrams for system architecture, cognitive loop, Telegram ecosystem, multi-trigger routines, 3-tier memory, composer/workbench, FIFO queue/stop, and CI/CD.
+- **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)** — Mermaid diagrams for system architecture, cognitive loop, Telegram ecosystem, multi-trigger routines, 3-tier memory, composer/workbench, priority & FIFO queue/stop, HITL origin routing, and CI/CD.
 - **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)** — Product flavors, keystore signing, GitHub Actions pipeline, and upgrade guidance.
 - **Feature Design Specifications:**
   - [Autonomous Routines & Scheduler](docs/AUTONOMOUS_ROUTINES_PLAN.md)
@@ -427,19 +437,19 @@ flutter analyze
 flutter test
 ```
 
-Test files (**13 suites, 143 tests**):
+Test files (**13 suites, 154 tests**):
 - `test/about_screen_test.dart` — About screen summary card, live version retrieval, GitHub/docs/releases links, and contributor credits
 - `test/ai_service_test.dart` — String-aware JSON extraction/repair (including unquoted strings/newlines), structured JSON retries, NVIDIA model filtering
-- `test/autonomous_routines_test.dart` — Routine serialization, 5-level `RoutineTelegramNotifyLevel`, extended guardrails (`1–100` steps / `1–60m`), neutral `hitl_timeout`, FNV-1a anti-looping ledger, structured trace logging
-- `test/compact_hub_ui_test.dart` — Compact hub card components, stepper controls, and responsive layout primitives
+- `test/autonomous_routines_test.dart` — Routine serialization, 5-level `RoutineTelegramNotifyLevel`, extended guardrails (`1–100` steps / `1–60m`), neutral `hitl_timeout`, global `reorderRoutines()` persistence, paused rank retention, deletion compaction, import overwrite/append placement, FNV-1a anti-looping ledger, structured trace logging
+- `test/compact_hub_ui_test.dart` — Compact hub card components, stepper controls, responsive layout primitives, global routine `#rank` badges under filtering, drag-and-drop Reorder sheet, and `RoutineEditorScreen` `Seq #N` rank chip
 - `test/custom_skills_and_personas_test.dart` — `CustomSkill`, `RecipeStep`, and `AgentPersona` scoping
 - `test/llm_composer_and_transfer_test.dart` — Draft isolation, promotion/rollback, composable sub-skills, LLM composer, Evaluation diffs/dry-runs, TransferBundle v1
 - `test/navigation_back_test.dart` — Android back-button / Flutter route and drawer navigation sync
 - `test/persona_memory_test.dart` — 3-tier memory models, atomic disk persistence, budgeted screen-aware retrieval, reflection, condensation, and bundle replication
 - `test/routine_skills_and_prompt_trace_test.dart` — Scoped routine skills, per-step/total LLM timing, prompt trace diagnostics, HITL prompt gating/redaction, `notify_user` / `ask_human`, and `type_text` wait recovery
-- `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, notify level UI, and `RoutineEditorScreen` widget tests
+- `test/routine_triggers_test.dart` — Multi-trigger migration, `TriggerRegistry` matchers & `{{trigger.*}}` templating, cooldowns, queue policies, active-user gating, multi-match & buffered alarm priority ordering, `TransferBundle` sequence export/import, notify level UI, and `RoutineEditorScreen` widget tests
 - `test/settings_screen_test.dart` — Settings scroll stability, accessibility status caching, and HITL timeout / screenshot setting persistence
-- `test/task_queue_and_stop_test.dart` — `TaskQueueService` FIFO serialization, Suspend & Yield (`waitingTasks` / `_resumeQueue`), isolated per-run HITL contexts, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab UI, and `AgentRuntimeService` headless init
+- `test/task_queue_and_stop_test.dart` — `TaskQueueService` priority ordering & interactive FIFO barriers, `allowStack` tie-breaking, idle startup burst resolution, live queue reprioritization, Suspend & Yield (`waitingTasks` / `_resumeQueue`), isolated per-run HITL contexts, pre-queue/mid-run cancellation, Stop overlay sync, Queue tab `Seq #N` badges, and `AgentRuntimeService` headless init
 - `test/telegram_ecosystem_test.dart` — `PersonaRouterService`, inline-keyboard confirmation/timeout, concurrent HITL checkpoints & `reply_to_message` routing, screenshot gating, `HITL Only` telemetry filter, chunking, multipart uploads, slash commands, and `final_response` extraction
 
 ---

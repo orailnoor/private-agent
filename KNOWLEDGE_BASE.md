@@ -9,7 +9,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
 1. **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)**
    - System Overview & Core Philosophy
    - Complete File-by-File Inventory (`lib/`, `android/`, `local_plugins/`, `test/`)
-   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines, FIFO Queue with HITL Suspend/Yield & Floating Stop Pill, Agentic HITL Channels, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
+   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines & Global Priority Sequencing, Barrier-Safe Priority/FIFO Queue with HITL Suspend/Yield & Floating Stop Pill, Agentic HITL Channels, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
    - Native `MethodChannel` & `EventChannel` Reference
    - On-Device Storage Locations & File Formats
 2. **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)**
@@ -19,7 +19,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
    - Scalable Multi-Trigger Routine & Lockscreen Lifecycle
    - 3-Tier Persona Memory Retrieval, Reflection & Condensation Pipeline
    - LLM Skill/Persona Composer, Draft Lifecycle & Evaluation Workbench
-   - Unified FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
+   - Unified Priority & FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
    - Agentic Human-in-the-Loop (`ask_human` & `notify_user`) Origin-Aware Routing Flow
    - Dual-Channel CI/CD Build & Signing Pipeline
 3. **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)**
@@ -52,7 +52,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
               │                                           │
               ▼                                           ▼
  ┌──────────────────────────┐               ┌──────────────────────────────────────────────┐
- │ PersonaRouterService     │──────────────▶│ TaskQueueService (FIFO + Suspend/Yield Pool)  │
+ │ PersonaRouterService     │──────────────▶│ TaskQueueService (Priority+FIFO+SuspendPool) │
  │ (Auto / Pin / @Override) │               │ + Multi-Surface Stop (Pill / Notif / /stop)  │
  └──────────────────────────┘               └─────────────────────┬────────────────────────┘
                                                                   │
@@ -129,7 +129,7 @@ private-ai-agent/
 │       ├── compact_hub_ui.dart              # Responsive compact cards, steppers, pills & action footers
 │       └── message_bubble.dart              # Markdown chat bubbles with persona badge & action chips
 ├── local_plugins/                           # Vendored flutter_overlay_window & agent_native scaffold
-├── test/                                    # 13 unit & widget test suites (143 tests)
+├── test/                                    # 13 unit & widget test suites (154 tests)
 └── pubspec.yaml                             # App version (1.1.0+2033), Dart SDK ^3.10.3 & dependencies
 ```
 
