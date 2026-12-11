@@ -315,8 +315,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     final notifAccess =
         await widget.screenAutomationService.isNotificationAccessEnabled();
-    final dndPolicyAccess =
-        await DeviceToolsService().isNotificationPolicyAccessGranted();
     final accessibilityEnabled =
         await widget.screenAutomationService.isServiceRunning();
     final nativePerms =
@@ -329,13 +327,19 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() {
         _isOverlayPermissionGranted = overlayGranted;
         _isNotificationAccessGranted = notifAccess;
-        _isNotificationPolicyGranted = dndPolicyAccess;
         _isAccessibilityEnabled = accessibilityEnabled;
         _isReceiveSmsGranted =
             (nativePerms['android.permission.RECEIVE_SMS'] ?? false) ||
                 (nativePerms['android.permission.READ_SMS'] ?? false);
         _isCallLogGranted =
             nativePerms['android.permission.READ_CALL_LOG'] ?? false;
+      });
+    }
+    final dndPolicyAccess =
+        await DeviceToolsService().isNotificationPolicyAccessGranted();
+    if (mounted && dndPolicyAccess != _isNotificationPolicyGranted) {
+      setState(() {
+        _isNotificationPolicyGranted = dndPolicyAccess;
       });
     }
   }

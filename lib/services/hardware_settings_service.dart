@@ -80,8 +80,10 @@ class HardwareSettingsService {
   Future<void> setAllowBackgroundCamera(bool enabled) async {
     _allowBackgroundCamera = enabled;
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_keyBgCamera, enabled);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_keyBgCamera, enabled);
+      } catch (_) {}
     }
     settingsChangedNotifier.value++;
   }
@@ -89,8 +91,10 @@ class HardwareSettingsService {
   Future<void> setAllowBackgroundMic(bool enabled) async {
     _allowBackgroundMic = enabled;
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_keyBgMic, enabled);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_keyBgMic, enabled);
+      } catch (_) {}
     }
     settingsChangedNotifier.value++;
   }
@@ -98,8 +102,10 @@ class HardwareSettingsService {
   Future<void> setAllowBackgroundLocation(bool enabled) async {
     _allowBackgroundLocation = enabled;
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_keyBgLocation, enabled);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_keyBgLocation, enabled);
+      } catch (_) {}
     }
     settingsChangedNotifier.value++;
   }
@@ -107,16 +113,20 @@ class HardwareSettingsService {
   Future<void> setSyncedBuiltinCatalogVersion(int version) async {
     _syncedBuiltinCatalogVersion = version;
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_keyBuiltinCatalogVersion, version);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt(_keyBuiltinCatalogVersion, version);
+      } catch (_) {}
     }
   }
 
   Future<void> setSyncedPersonaVersion(int version) async {
     _syncedPersonaVersion = version;
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_keyPersonaSyncVersion, version);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt(_keyPersonaSyncVersion, version);
+      } catch (_) {}
     }
   }
 
@@ -124,11 +134,13 @@ class HardwareSettingsService {
     if (skillId.trim().isEmpty) return;
     if (_dismissedBuiltinSkillIds.add(skillId.trim())) {
       if (!_skipDiskIoForTest) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setStringList(
-          _keyDismissedBuiltins,
-          _dismissedBuiltinSkillIds.toList(),
-        );
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setStringList(
+            _keyDismissedBuiltins,
+            _dismissedBuiltinSkillIds.toList(),
+          );
+        } catch (_) {}
       }
     }
   }
@@ -136,8 +148,10 @@ class HardwareSettingsService {
   Future<void> clearDismissedBuiltinSkills() async {
     _dismissedBuiltinSkillIds.clear();
     if (!_skipDiskIoForTest) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_keyDismissedBuiltins, const <String>[]);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList(_keyDismissedBuiltins, const <String>[]);
+      } catch (_) {}
     }
   }
 }

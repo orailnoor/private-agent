@@ -291,15 +291,13 @@ void main() {
           case 'deleteFile':
             return {'success': true};
           case 'queryDeviceMedia':
-            return {
-              'items': [
-                {
-                  'uri': 'content://media/external/images/media/101',
-                  'name': 'IMG_latest.jpg',
-                  'mediaType': 'photo',
-                },
-              ],
-            };
+            return [
+              {
+                'uri': 'content://media/external/images/media/101',
+                'name': 'IMG_latest.jpg',
+                'mediaType': 'photo',
+              },
+            ];
           case 'takePhoto':
             return {
               'success': true,
@@ -379,7 +377,7 @@ void main() {
       skipDiskIo: true,
     );
     PersonaService().configureForTest(
-      initialPersonas: const [
+      initialPersonas: [
         AgentPersona(
           id: 'general_assistant',
           name: 'General Assistant',
@@ -455,6 +453,11 @@ void main() {
       expect(
         (await registry.executeTool('list_files', {'root': 'all'}, originContext: origin)).success,
         isTrue,
+      );
+      expect(
+        (await registry.executeTool('query_media', {'media_type': 'photo'}, originContext: origin))
+            .message,
+        contains('IMG_latest.jpg'),
       );
       expect(
         (await registry.executeTool('read_file', {'path': 'workspace/notes.md'}, originContext: origin))
@@ -537,6 +540,7 @@ void main() {
         deviceToolCalls.map((c) => c.method),
         containsAll([
           'listFiles',
+          'queryDeviceMedia',
           'readFile',
           'writeFile',
           'toggleFlashlight',

@@ -247,14 +247,18 @@ void main() {
         DeviceToolsService().configureForTest(
           handler: (method, args) async {
             if (method == 'getSafFolders') {
-              return {
-                'folders': [
-                  {'alias': 'notes', 'name': 'NotesFolder', 'uri': 'content://tree/notes'},
-                ],
-              };
+              return [
+                {
+                  'id': 'tree_notes',
+                  'alias': 'notes',
+                  'name': 'NotesFolder',
+                  'canWrite': true,
+                  'uri': 'content://tree/notes',
+                },
+              ];
             }
             if (method == 'isNotificationPolicyAccessGranted') {
-              return {'granted': true};
+              return true;
             }
             return {'success': true};
           },

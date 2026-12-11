@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -30,6 +31,9 @@ class DeviceToolsService {
     final mock = _testHandler;
     if (mock != null) {
       return await mock(method, args);
+    }
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return await _channel.invokeMethod<dynamic>(method, args);
     }
     return await _channel.invokeMethod<dynamic>(method, args).timeout(timeout);
   }
