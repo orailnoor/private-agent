@@ -1717,7 +1717,7 @@ void main() {
       );
 
       final triggeredIds = await RoutineSchedulerService().handleTriggerEvent(
-        const TriggerEvent(
+        TriggerEvent(
           triggerType: BuiltinTriggerTypes.newSms,
           payload: {'sender': 'Bank', 'body': 'Balance update'},
         ),
@@ -1871,7 +1871,7 @@ void main() {
       );
 
       await RoutineSchedulerService().handleTriggerEvent(
-        const TriggerEvent(
+        TriggerEvent(
           triggerType: BuiltinTriggerTypes.newNotification,
           payload: {'package': 'com.whatsapp', 'title': 'Hi', 'text': 'Ping'},
         ),
@@ -1977,7 +1977,7 @@ void main() {
       );
 
       await RoutineSchedulerService().handleTriggerEvent(
-        const TriggerEvent(
+        TriggerEvent(
           triggerType: BuiltinTriggerTypes.newNotification,
           payload: {'package': 'com.whatsapp', 'title': 'Hi', 'text': 'Msg'},
         ),
