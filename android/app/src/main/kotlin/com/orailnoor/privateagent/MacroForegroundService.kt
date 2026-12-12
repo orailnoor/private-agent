@@ -40,12 +40,25 @@ class MacroForegroundService : Service() {
 
         private var instance: MacroForegroundService? = null
 
+        fun endExecutionModeSync(context: Context) {
+            val appCtx = context.applicationContext
+            isExecutingRoutine = false
+            cancelWakeupNotification(appCtx)
+            AgentAccessibilityService.releaseKeepAwake("fgs_execution")
+            AgentAccessibilityService.releaseKeepAwake("routine_executor")
+            AgentAccessibilityService.releaseKeepAwake("routine_scheduler")
+            MainActivity.currentActivity?.applyKeepScreenOn(false)
+            instance?.releaseScreenBrightLock()
+            MacroWakeReceiver.releaseWakeLock()
+        }
+
         fun startListener(
             context: Context,
             statusText: String = "Listening for Telegram commands & scheduled routines",
             botToken: String? = null,
             telegramEnabled: Boolean = false
         ) {
+            endExecutionModeSync(context)
             val intent = Intent(context, MacroForegroundService::class.java).apply {
                 action = ACTION_START_LISTENER
                 putExtra("status_text", statusText)
@@ -68,6 +81,7 @@ class MacroForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            endExecutionModeSync(context)
             val intent = Intent(context, MacroForegroundService::class.java).apply {
                 action = ACTION_STOP_SERVICE
             }

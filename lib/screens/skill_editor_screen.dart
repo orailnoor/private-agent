@@ -56,6 +56,13 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
     'photo_camera',
     'account_balance',
     'work',
+    'folder',
+    'mic',
+    'flashlight_on',
+    'location_on',
+    'notifications',
+    'memory',
+    'content_paste',
   ];
 
   final List<String> _categoryPresets = [
@@ -313,6 +320,20 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
         return Icons.account_balance_rounded;
       case 'work':
         return Icons.work_rounded;
+      case 'folder':
+        return Icons.folder_rounded;
+      case 'mic':
+        return Icons.mic_rounded;
+      case 'flashlight_on':
+        return Icons.flashlight_on_rounded;
+      case 'location_on':
+        return Icons.location_on_rounded;
+      case 'notifications':
+        return Icons.notifications_rounded;
+      case 'memory':
+        return Icons.memory_rounded;
+      case 'content_paste':
+        return Icons.content_paste_rounded;
       default:
         return Icons.star_rounded;
     }
@@ -377,6 +398,49 @@ class _SkillEditorScreenState extends State<SkillEditorScreen>
         return Icons.notifications_active_rounded;
       case SkillActionTypes.askHuman:
         return Icons.support_agent_rounded;
+      case SkillActionTypes.takePhoto:
+        return Icons.camera_alt_rounded;
+      case SkillActionTypes.recordAudio:
+        return Icons.mic_rounded;
+      case SkillActionTypes.toggleFlashlight:
+        return Icons.flashlight_on_rounded;
+      case SkillActionTypes.takeScreenshot:
+        return Icons.screenshot_rounded;
+      case SkillActionTypes.listFiles:
+      case SkillActionTypes.readFile:
+      case SkillActionTypes.writeFile:
+      case SkillActionTypes.deleteFile:
+        return Icons.folder_open_rounded;
+      case SkillActionTypes.queryMedia:
+      case SkillActionTypes.deliverMedia:
+        return Icons.perm_media_rounded;
+      case SkillActionTypes.getDeviceStatus:
+        return Icons.memory_rounded;
+      case SkillActionTypes.getLocation:
+        return Icons.location_on_rounded;
+      case SkillActionTypes.clipboardRead:
+      case SkillActionTypes.clipboardWrite:
+        return Icons.content_paste_rounded;
+      case SkillActionTypes.readNotifications:
+      case SkillActionTypes.readSms:
+      case SkillActionTypes.readCallLog:
+        return Icons.notifications_active_rounded;
+      case SkillActionTypes.listInstalledApps:
+        return Icons.apps_rounded;
+      case SkillActionTypes.searchContact:
+      case SkillActionTypes.createContact:
+        return Icons.contacts_rounded;
+      case SkillActionTypes.setVolume:
+      case SkillActionTypes.setBrightness:
+      case SkillActionTypes.setAlarm:
+      case SkillActionTypes.setTimer:
+      case SkillActionTypes.toggleWifi:
+      case SkillActionTypes.toggleBluetooth:
+      case SkillActionTypes.setRingerMode:
+      case SkillActionTypes.setDnd:
+        return Icons.tune_rounded;
+      case SkillActionTypes.runAdbCommand:
+        return Icons.terminal_rounded;
       default:
         return Icons.auto_awesome_rounded;
     }

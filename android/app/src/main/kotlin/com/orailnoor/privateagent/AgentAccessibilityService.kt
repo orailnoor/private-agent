@@ -132,6 +132,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 synchronized(keepAwakeOwners) {
                     keepAwakeOwners.remove("task_executor")
                     keepAwakeOwners.remove("routine_executor")
+                    keepAwakeOwners.remove("routine_scheduler")
                     if (!MacroForegroundService.isExecutingRoutine) {
                         keepAwakeOwners.remove("fgs_execution")
                     }

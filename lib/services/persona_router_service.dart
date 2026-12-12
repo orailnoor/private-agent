@@ -236,9 +236,9 @@ Given a user's request and the catalog of available Personas (with their scoped 
 1. Which persona_id is best suited to handle this request. Fall back to the default general persona if the request is general conversation or ambiguous.
 2. What intent_type applies:
    - "routine": User explicitly wants to trigger, run, enable, or disable one of the configured Autonomous Routines.
-   - "media_share": User asks to capture a screenshot or send a photo, video, or file from their device.
-   - "skill_or_task": Request needs multi-step UI automation or one of the persona's Custom Skills.
-   - "direct_action": Simple single-step action (open app, call, SMS, alarm, volume, brightness, lock screen).
+   - "media_share": User asks to take a photo/selfie, record audio, capture a screenshot, or send/share a photo, video, audio clip, or file from their device.
+   - "skill_or_task": Request needs multi-step automation, filesystem read/write/list, notifications/SMS/call-log inspection, device status/location check, or one of the persona's Custom Skills.
+   - "direct_action": Simple single-step action (open app, call, SMS, alarm, volume, brightness, flashlight toggle, Wi-Fi/Bluetooth/ringer/DND, clipboard, lock screen).
    - "chat": Pure conversational question, advice, or Q&A.
 3. If intent_type is "routine", identify matched_routine_id and routine_action ("run" | "enable" | "disable").
 
@@ -422,6 +422,11 @@ ${jsonEncode(routineCatalog)}
   static EcosystemIntentType _heuristicIntentType(String query) {
     final lower = query.toLowerCase();
     if (lower.contains('screenshot') ||
+        lower.contains('take a photo') ||
+        lower.contains('take photo') ||
+        lower.contains('click a photo') ||
+        lower.contains('selfie') ||
+        lower.contains('record audio') ||
         lower.contains('send me the photo') ||
         lower.contains('send photo') ||
         lower.contains('send image') ||
@@ -444,6 +449,15 @@ ${jsonEncode(routineCatalog)}
         lower.contains('bluetooth') ||
         lower.contains('brightness') ||
         lower.contains('volume') ||
+        lower.contains('flashlight') ||
+        lower.contains('torch') ||
+        lower.contains('battery') ||
+        lower.contains('location') ||
+        lower.contains('notification') ||
+        lower.contains('clipboard') ||
+        lower.contains('file') ||
+        lower.contains('read ') ||
+        lower.contains('write ') ||
         lower.contains('check ')) {
       return EcosystemIntentType.skillOrTask;
     }

@@ -213,8 +213,14 @@ sequenceDiagram
                 TE->>TE: Execute action + LLM Success Criteria Evaluator
             end
             TE->>Mem: Async recordExecution() + condensation check
-            opt Screen was locked initially & !Queue.hasQueuedTasks
-                TE->>Bridge: pressHome() + lockScreen()
+            opt !Queue.isBusyBeyondCurrentTask
+                Sched->>Bridge: endExecutionModeSync() + setKeepScreenOn(false) + updateStopOverlay(false)
+                opt !isManual or Telegram /run or effectiveWasLocked
+                    Sched->>Bridge: pressHome() (or moveTaskToBack() if Accessibility off)
+                    opt effectiveWasLocked == true
+                        Sched->>Bridge: lockScreen()
+                    end
+                end
             end
             Sched->>Bridge: Return FGS to listener mode & send Telegram activity alert
         end
@@ -340,4 +346,24 @@ flowchart LR
     end
 
     Checkout --> Tests --> Decode --> BuildUni --> BuildSplit --> Verify --> Checksums --> Publish
+```
+
+---
+
+## 9. Unified Native Device/File Tools & Origin-Channel Media Delivery (#34)
+
+```mermaid
+flowchart TD
+    Origin["Origin Channel (Telegram / In-App Chat / Overlay / Routine)"] -->|"Tag TaskOriginContext"| Exec["TaskExecutor + AgentToolRegistry"]
+
+    Exec -->|"Files & Media (No MANAGE_EXTERNAL_STORAGE)"| Storage["NativeFileStorageHelper (agent_workspace/ + MediaStore + saf:// Trees)"]
+    Exec -->|"Hardware & Sensors"| Camera["NativeCameraHelper (Camera2 AE/AF) & NativeHardwareHelper (Mic/Torch/GPS/Clipboard/DND)"]
+    Exec -->|"Personal Info & OS"| Comms["AgentNotificationListener (50-item Buffer), NativeCommsQuery (SMS/CallLog), Contacts & Shizuku"]
+
+    Camera -->|"path: latest_capture"| Deliver{"deliver_media Decision"}
+    Deliver -->|"Generic 'share/send with me'"| OriginCheck{"Origin Channel"}
+    OriginCheck -->|"Telegram / Automated Routine"| TGUpload["TelegramService Multipart (sendPhoto / sendAudio / sendVideo / sendDocument)"]
+    OriginCheck -->|"In-App Chat / Overlay"| AppCard["TaskAttachment -> MessageBubble Preview + Open / Share Buttons"]
+
+    Deliver -->|"Explicit app/recipient (e.g. WhatsApp Alice)"| UIApp["Open External App via UI Automation / Share Intent"]
 ```

@@ -46,6 +46,7 @@ class RoutineSchedulerService {
   final Map<String, _RoutineRunContext> _activeRuns = {};
   String? _latestRunId;
   int _runSequence = 0;
+  bool _deferredWasLockedInitially = false;
 
   final Map<String, DateTime> _lastTriggeredAt = {};
   final Set<String> _seenEventIds = {};
@@ -134,6 +135,7 @@ class RoutineSchedulerService {
     _seenEventIdOrder.clear();
     _activeRuns.clear();
     _latestRunId = null;
+    _deferredWasLockedInitially = false;
     _clockForTest = clock;
     onGetLastRoutineOutcomeCallback = null;
   }
@@ -882,8 +884,10 @@ class RoutineSchedulerService {
     });
 
     bool wasLockedInitially = false;
+    bool executionStarted = false;
 
     try {
+      executionStarted = true;
       // 2. Keep screen on while executing and check lockscreen state
       await _screenService.setKeepScreenOn(true);
       await _screenService.setTaskKeepAwake(true, owner: 'routine_scheduler');
@@ -1015,23 +1019,47 @@ class RoutineSchedulerService {
         _latestRunId = _activeRuns.keys.isNotEmpty ? _activeRuns.keys.last : null;
       }
 
-      // 6. Release keep-screen-on & bright wake lock; defer re-lock/listener transition
-      //    when another queued task is immediately waiting behind this one.
-      final hasMoreQueued = TaskQueueService().hasQueuedTasks;
-      await _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler');
-      if (!hasMoreQueued && !TaskQueueService().isBusy) {
-        await _screenService.setKeepScreenOn(false);
-        await _screenService.stopExecutionMode(returnToListener: true);
+      // 6. Release keep-awake locks immediately upon completion. Defer
+      //    screen/FGS/navigation teardown only if another queued task is
+      //    immediately taking over once this slot finishes.
+      if (executionStarted) {
+        await _screenService.setTaskKeepAwake(false, owner: 'routine_executor');
+        await _screenService.setTaskKeepAwake(false, owner: 'routine_scheduler');
 
-        if (wasLockedInitially && !(await _screenService.isKeyguardLocked())) {
-          try {
-            await _screenService.pressHome();
-            await Future.delayed(const Duration(milliseconds: 600));
-            await _screenService.lockScreen();
-            await Future.delayed(const Duration(milliseconds: 300));
-          } catch (_) {}
+        if (!TaskQueueService().isBusyBeyondCurrentTask) {
+          final effectiveWasLocked =
+              wasLockedInitially || _deferredWasLockedInitially;
+          _deferredWasLockedInitially = false;
+          await _screenService.setKeepScreenOn(false);
+          await _screenService.stopExecutionMode(returnToListener: true);
+          await _screenService.releaseWakeLock();
+          await _screenService.updateStopOverlayState(
+            visible: false,
+            queuedCount: 0,
+          );
+
+          final currentlyLocked = await _screenService.isKeyguardLocked();
+          final shouldReturnHome =
+              !isManual || triggerType == 'telegram' || effectiveWasLocked;
+          if (shouldReturnHome && !currentlyLocked) {
+            try {
+              final hasAccessibility = await _screenService.isServiceRunning();
+              if (hasAccessibility) {
+                await _screenService.pressHome();
+              } else {
+                await _screenService.moveTaskToBack();
+              }
+              if (effectiveWasLocked) {
+                await Future.delayed(const Duration(milliseconds: 600));
+                await _screenService.lockScreen();
+                await Future.delayed(const Duration(milliseconds: 300));
+              }
+            } catch (_) {}
+          }
+          await _screenService.setShowWhenLocked(true);
+        } else if (wasLockedInitially) {
+          _deferredWasLockedInitially = true;
         }
-        await _screenService.setShowWhenLocked(true);
       }
 
       // 8. Reschedule next recurring interval & sync trigger index (reflecting auto-pause if any)

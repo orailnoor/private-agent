@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="agent_files" path="." />
+    <cache-path name="agent_cache" path="." />
+    <external-files-path name="agent_external_files" path="." />
+    <external-cache-path name="agent_external_cache" path="." />
+    <external-path name="external_storage" path="." />
+</paths>

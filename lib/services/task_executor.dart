@@ -22,6 +22,8 @@ import 'persona_memory_service.dart';
 import 'routine_ledger_service.dart';
 import 'custom_skill_service.dart';
 import 'trigger_registry.dart';
+import '../models/agent_tool.dart';
+import 'agent_tool_registry.dart';
 
 /// Structured progress update emitted while executing an autonomous routine.
 class RoutineProgressUpdate {
@@ -90,6 +92,22 @@ class TaskExecutor {
   /// Human-readable label for the active HITL channel (e.g. `'In-App'`, `'Telegram'`).
   final String? hitlChannelLabel;
 
+  /// Explicit origin context for channel-aware tool prompting and attachment delivery.
+  final TaskOriginContext? originContext;
+
+  /// Optional live callback fired when `deliver_media` sends an attachment mid-task.
+  final DeliverMediaCallback? onDeliverMedia;
+
+  /// Shared unified registry of native device, file, camera, and OS tools.
+  final AgentToolRegistry _toolRegistry;
+
+  /// Attachments captured or prepared during the latest task/routine execution.
+  List<TaskAttachment> lastTaskAttachments = [];
+
+  bool _hasAccessibility = true;
+  String? _latestCapturePath;
+  bool _usedDynamicTools = false;
+
   /// Set to true to cancel the running task
   bool _cancelled = false;
   Completer<void>? _cancelCompleter;
@@ -111,11 +129,20 @@ class TaskExecutor {
     this.onNotifyHuman,
     this.onSuspendForHumanInput,
     this.hitlChannelLabel,
+    this.originContext,
+    this.onDeliverMedia,
+    AgentToolRegistry? toolRegistry,
   }) : _aiService = aiService,
        _screenService = screenService,
        _appLauncher = appLauncher,
        _shizukuService = shizukuService,
-       _personaMemory = personaMemoryService ?? PersonaMemoryService();
+       _personaMemory = personaMemoryService ?? PersonaMemoryService(),
+       _toolRegistry = toolRegistry ??
+           AgentToolRegistry(
+             screenAutomation: screenService,
+             appLauncher: appLauncher,
+             shizuku: shizukuService,
+           );
 
   /// Cancel the currently running task — takes effect immediately
   void cancel() {
@@ -203,10 +230,20 @@ Rules:
   bool get isHitlEnabled =>
       onHumanInputRequired != null || onNotifyHuman != null;
 
+  TaskOriginContext get _effectiveOriginContext {
+    if (originContext != null) return originContext!;
+    final lower = (hitlChannelLabel ?? '').toLowerCase();
+    if (lower.contains('telegram')) return TaskOriginContext.telegram();
+    if (lower.contains('overlay')) return TaskOriginContext.overlay();
+    return TaskOriginContext.homeChat();
+  }
+
   String _buildTaskSystemPrompt() {
-    if (!isHitlEnabled) return _taskSystemPrompt;
     final buf = StringBuffer(_taskSystemPrompt);
-    final channelDesc = hitlChannelLabel ?? 'Active User Channel';
+    buf.writeln();
+    buf.writeln(_toolRegistry.buildTaskLoopToolsPrompt(origin: _effectiveOriginContext));
+    if (!isHitlEnabled) return buf.toString();
+    final channelDesc = hitlChannelLabel ?? _effectiveOriginContext.channelLabel;
     buf.writeln('\nHUMAN-IN-THE-LOOP TOOLS (Channel: $channelDesc):');
     if (onNotifyHuman != null) {
       buf.writeln(
@@ -309,19 +346,18 @@ Rules:
       return 'Task cancelled.';
     }
 
+    lastTaskAttachments = [];
+    _latestCapturePath = null;
+    _usedDynamicTools = false;
+
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] Checking if accessibility service is running...",
     );
     final isRunning = await _screenService.isServiceRunning();
+    _hasAccessibility = isRunning;
     await ScreenAutomationService.logToNative(
       "[TaskExecutor] Accessibility service isRunning = $isRunning",
     );
-    if (!isRunning) {
-      await ScreenAutomationService.logToNative(
-        "[TaskExecutor] Accessibility service not running, returning early.",
-      );
-      return 'Accessibility service is not enabled. Go to Settings \u2192 Accessibility \u2192 PrivateAgent Screen Control and enable it.';
-    }
 
     final results = <String>[];
     final executionTrace = <dynamic>[];
@@ -449,9 +485,9 @@ Rules:
         );
       }
 
-      // Smart pre-launch shortcuts: execute common sequences without LLM
-      // Skipped when executing a Custom Skill recipe or sandbox run so recipe steps stay aligned.
-      final shortcut = (activeRecipe == null && !isSandboxMode)
+      // Smart pre-launch shortcuts: execute common UI sequences without LLM
+      // Skipped when executing a Custom Skill recipe, sandbox run, or without Accessibility.
+      final shortcut = (_hasAccessibility && activeRecipe == null && !isSandboxMode)
           ? _getNavigationShortcut(userGoal)
           : null;
       String lastAction = '';
@@ -510,22 +546,29 @@ Rules:
         }
       }
 
-      // Ensure we are NOT still sitting inside PrivateAgent app before entering
-      // the screen-reading loop (AgentAccessibilityService filters our own window).
-      final currentPkgAfterShortcut = await _screenService.getCurrentPackage();
-      if (currentPkgAfterShortcut == 'com.orailnoor.privateagent' ||
-          currentPkgAfterShortcut == 'com.orailnoor.privateagent.beta') {
-        _report('Moving to background...');
-        await _screenService.pressHome();
-        if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
-          _report('Task cancelled.');
-          executionTrace.add({
-            'info': 'Task cancelled by user.',
-            'timestamp': DateTime.now().toIso8601String(),
-          });
-          await logTerminalHistory('Cancelled', 0);
-          await _screenService.showToast('Task Cancelled');
-          return 'Task cancelled.';
+      // Only press Home upfront when a UI shortcut or UI-oriented skill recipe runs;
+      // pure native tool tasks (camera, files, status, notifications) keep current focus cleanly.
+      final recipeStartsWithUi = activeRecipe != null &&
+          expandedRecipeSteps.isNotEmpty &&
+          _isUiScreenAction(
+            expandedRecipeSteps.first.step.actionTypeHint ?? 'custom',
+          );
+      if (_hasAccessibility && (shortcut != null || recipeStartsWithUi)) {
+        final currentPkgAfterShortcut = await _screenService.getCurrentPackage();
+        if (currentPkgAfterShortcut == 'com.orailnoor.privateagent' ||
+            currentPkgAfterShortcut == 'com.orailnoor.privateagent.beta') {
+          _report('Moving to background...');
+          await _screenService.pressHome();
+          if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
+            _report('Task cancelled.');
+            executionTrace.add({
+              'info': 'Task cancelled by user.',
+              'timestamp': DateTime.now().toIso8601String(),
+            });
+            await logTerminalHistory('Cancelled', 0);
+            await _screenService.showToast('Task Cancelled');
+            return 'Task cancelled.';
+          }
         }
       }
 
@@ -1015,7 +1058,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             );
             await logTerminalHistory('Success', step + 1);
             if (!isSandboxMode) {
-              if (!usedAskHuman) {
+              if (!usedAskHuman && !_usedDynamicTools) {
                 await _skillMemory.saveSkill(userGoal, executedSteps);
               }
               unawaited(_personaMemory.recordExecution(
@@ -1112,7 +1155,114 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
           continue;
         }
 
-        // 5. Execute the action
+        // 4.6 Execute unified native device, filesystem, camera & OS tools
+        if (AgentToolRegistry.supportsTool(action)) {
+          final toolResult = await _executeNativeToolInLoop(
+            action,
+            params,
+            taskTitle: userGoal,
+            runStopwatch: runStopwatch,
+          );
+          if (_cancelled) {
+            return 'Task cancelled.';
+          }
+          final safeParams = _redactParams(params, sensitiveValues);
+          final safeResult =
+              _redactSensitiveText(toolResult.message, sensitiveValues);
+          final safeReasoning =
+              _redactSensitiveText(reasoning, sensitiveValues);
+          if (toolResult.success) {
+            consecutiveFailures = 0;
+            lastFailedAction = '';
+            actionFailureCounts[action] = 0;
+            executedSteps.add(ActionStep(action: action, params: safeParams));
+            executedActionHistory.add(
+              'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+            );
+            if (activeRecipe != null &&
+                recipeStepIndex < expandedRecipeSteps.length &&
+                _shouldAdvanceRecipeStep(
+                  currentStep: expandedRecipeSteps[recipeStepIndex].step,
+                  executedAction: action,
+                )) {
+              recipeStepIndex++;
+            }
+          } else {
+            consecutiveFailures++;
+            lastFailedAction = action;
+            actionFailureCounts[action] =
+                (actionFailureCounts[action] ?? 0) + 1;
+          }
+
+          results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+          executionTrace.add({
+            'step': step + 1,
+            'action': action,
+            'params': safeParams,
+            'reasoning': safeReasoning,
+            'result': safeResult,
+            'status': toolResult.success ? 'success' : 'failed',
+            if (stepDebugPayload != null) 'debug': stepDebugPayload,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          inFlightStepDebug = null;
+          _recordObservation(
+            memoryObservations,
+            stepNumber: step + 1,
+            action: action,
+            params: safeParams,
+            reasoning: safeReasoning,
+            result: safeResult,
+            success: toolResult.success,
+            screenContent: safeScreenForTrace,
+          );
+          skipNextScreenStall = true;
+
+          if (isComplete && toolResult.success) {
+            final rawDone = finalResponse.isNotEmpty
+                ? finalResponse
+                : toolResult.message;
+            final safeFinal = _redactSensitiveText(rawDone, sensitiveValues);
+            await _notificationService.showTaskCompleteNotification(
+              'Task Completed',
+              safeFinal,
+            );
+            await logTerminalHistory('Success', step + 1);
+            if (!isSandboxMode) {
+              unawaited(_personaMemory.recordExecution(
+                persona: effectivePersona,
+                aiService: _aiService,
+                source: 'task',
+                goalOrQuery: userGoal,
+                outcome: 'success',
+                finalReply: safeFinal,
+                observations: memoryObservations,
+              ));
+            }
+            await _screenService.showToast('Task Complete!');
+            return safeFinal;
+          }
+          continue;
+        }
+
+        // 5. Execute UI / screen action
+        if (!_hasAccessibility && _isUiScreenAction(action)) {
+          results.add(
+            'Step ${step + 1}: Accessibility service is disabled; UI action "$action" is unavailable. Use native tools instead.',
+          );
+          consecutiveFailures++;
+          inFlightStepDebug = null;
+          continue;
+        }
+        if (_hasAccessibility && _isUiScreenAction(action) && action != 'open_app') {
+          final curPkg = await _screenService.getCurrentPackage();
+          if (curPkg == 'com.orailnoor.privateagent' ||
+              curPkg == 'com.orailnoor.privateagent.beta') {
+            await _screenService.pressHome();
+            await _cancellableDelay(const Duration(milliseconds: 1000));
+          }
+        }
+
         bool success = false;
         String actionResult = '';
 
@@ -1456,7 +1606,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the text dump and coordinates. 
             sensitiveValues,
           );
           if (!isSandboxMode) {
-            if (!usedAskHuman) {
+            if (!usedAskHuman && !_usedDynamicTools) {
               await _skillMemory.saveSkill(userGoal, executedSteps);
             }
             unawaited(_personaMemory.recordExecution(
@@ -1859,7 +2009,9 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
     return true; // All steps succeeded
   }
 
-  /// Returns predefined navigation steps for common tasks
+  /// Returns predefined navigation steps for purely UI-driven tasks.
+  /// Avoids intercepting tasks better served by native tools (camera, files,
+  /// battery/status, notifications, SMS, call logs, Wi-Fi/Bluetooth toggles).
   List<ActionStep>? _getNavigationShortcut(String goal) {
     final lower = goal.toLowerCase();
 
@@ -1869,42 +2021,21 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
         ActionStep(action: 'click_text', params: {'text': 'Display'}),
       ];
     }
-    if (lower.contains('wifi') || lower.contains('wi-fi')) {
-      return [
-        ActionStep(action: 'open_app', params: {'app_name': 'Settings'}),
-        ActionStep(
-          action: 'click_text',
-          params: {'text': 'Network & internet'},
-        ),
-      ];
-    }
-    if (lower.contains('bluetooth')) {
-      return [
-        ActionStep(action: 'open_app', params: {'app_name': 'Settings'}),
-        ActionStep(action: 'click_text', params: {'text': 'Connected devices'}),
-      ];
-    }
 
     final appPatterns = <String, List<String>>{
-      'Settings': ['settings', 'brightness', 'display', 'notification'],
+      'Settings': ['open settings', 'open the settings'],
       'Play Store': [
         'play store',
         'playstore',
-        'download',
         'install app',
         'google play',
       ],
       'YouTube': ['youtube'],
       'WhatsApp': ['whatsapp'],
       'Chrome': ['chrome', 'browse', 'search google'],
-      'Camera': ['camera', 'take a photo', 'take photo', 'take a picture'],
-      'Gallery': ['gallery', 'photos'],
-      'Messages': ['message', 'sms', 'text to'],
-      'Phone': ['call', 'dial'],
-      'Gmail': ['gmail', 'email'],
-      'Maps': ['maps', 'navigate to', 'directions'],
-      'Clock': ['alarm', 'timer', 'stopwatch'],
-      'Calculator': ['calculator', 'calculate', 'calc'],
+      'Gmail': ['gmail'],
+      'Maps': ['google maps', 'navigate to', 'directions to'],
+      'Calculator': ['calculator', 'calculate'],
     };
 
     for (final entry in appPatterns.entries) {
@@ -1917,7 +2048,7 @@ $hintLine${actionLine}Focus on accomplishing Step ${recipeStepIndex + 1}. If the
       }
     }
 
-    // Generic fallback for "open X"
+    // Generic fallback for explicit "open <AppName>"
     final openMatch = RegExp(r'^open\s+([a-zA-Z0-9]+)').firstMatch(lower);
     if (openMatch != null) {
       String app = openMatch.group(1)!;
@@ -2115,11 +2246,11 @@ $prompt''';
       return 'Routine cancelled.';
     }
 
+    lastTaskAttachments = [];
+    _latestCapturePath = null;
+    _usedDynamicTools = false;
     final isRunning = await _screenService.isServiceRunning();
-    if (!isRunning) {
-      lastRoutineOutcomeStatus = 'failed';
-      return 'Failed: Accessibility service is not enabled. Go to Settings \u2192 Accessibility \u2192 PrivateAgent Screen Control and enable it.';
-    }
+    _hasAccessibility = isRunning;
 
     final List<String> results = [];
     final List<dynamic> executionTrace = [];
@@ -2134,6 +2265,7 @@ $prompt''';
     final activeRunStopwatch = Stopwatch()..start();
     bool hadHitlTimeout = false;
     bool skipNextStallAndEvaluator = false;
+    bool skipNextScreenStall = false;
     String? pendingHitlPromptResult;
     final List<String> sensitiveValues = [];
 
@@ -2340,10 +2472,15 @@ $prompt''';
     String lastFailedAction = '';
     final Map<String, int> actionFailureCounts = {};
 
-    // If currently inside PrivateAgent app, navigate to home first
-    final currentPkg = await _screenService.getCurrentPackage();
-    if (currentPkg == 'com.orailnoor.privateagent' ||
-        currentPkg == 'com.orailnoor.privateagent.beta') {
+    // If currently inside PrivateAgent app and Accessibility is running for UI routines,
+    // keep PrivateAgent backgrounded only when the recipe/routine opens UI directly.
+    final currentPkg = _hasAccessibility ? await _screenService.getCurrentPackage() : null;
+    if (_hasAccessibility &&
+        (currentPkg == 'com.orailnoor.privateagent' ||
+            currentPkg == 'com.orailnoor.privateagent.beta') &&
+        activeRecipe != null &&
+        expandedRecipeSteps.isNotEmpty &&
+        _isUiScreenAction(expandedRecipeSteps.first.step.actionTypeHint ?? 'custom')) {
       _report('Moving to background...');
       await _screenService.pressHome();
       if (!await _cancellableDelay(const Duration(milliseconds: 1500))) {
@@ -2412,7 +2549,11 @@ $prompt''';
       if (justResumedFromHitl) {
         unchangedScreenCount = 0;
         skipNextStallAndEvaluator = false;
+        skipNextScreenStall = false;
         ledgerContext = _buildLedgerContextBlock(routine.id);
+      } else if (skipNextScreenStall) {
+        unchangedScreenCount = 0;
+        skipNextScreenStall = false;
       } else if (step > 0 && screenContent == lastScreenContent) {
         unchangedScreenCount++;
       } else {
@@ -2994,6 +3135,96 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
         continue;
       }
 
+      if (AgentToolRegistry.supportsTool(action)) {
+        final toolResult = await _executeNativeToolInLoop(
+          action,
+          params,
+          taskTitle: routine.name,
+          runStopwatch: activeRunStopwatch,
+        );
+        if (_cancelled) {
+          return 'Routine cancelled.';
+        }
+        final safeParams = _redactParams(params, sensitiveValues);
+        final safeResult =
+            _redactSensitiveText(toolResult.message, sensitiveValues);
+        final safeReasoning = _redactSensitiveText(reasoning, sensitiveValues);
+        onRoutineProgress?.call(RoutineProgressUpdate(
+          step: step + 1,
+          maxSteps: maxSteps,
+          kind: 'action',
+          message: safeResult,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          success: toolResult.success,
+          llmDurationMs: stepLlmDurationMs > 0 ? stepLlmDurationMs : null,
+        ));
+        results.add('Step ${step + 1}: $safeResult ($safeReasoning)');
+        executedActionHistory.add(
+          'Step ${step + 1}: ${_formatActionDescription(action, safeParams)} -> $safeResult',
+        );
+        executionTrace.add({
+          'step': step + 1,
+          'action': action,
+          'params': safeParams,
+          'reasoning': safeReasoning,
+          'result': safeResult,
+          'status': toolResult.success ? 'success' : 'failed',
+          if (stepDebugPayload != null) 'debug': stepDebugPayload,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        inFlightStepDebug = null;
+        _recordObservation(
+          memoryObservations,
+          stepNumber: step + 1,
+          action: action,
+          params: safeParams,
+          reasoning: safeReasoning,
+          result: safeResult,
+          success: toolResult.success,
+          screenContent: safeRoutineScreen,
+        );
+        lastAction = action;
+        skipNextScreenStall = true;
+        if (toolResult.success) {
+          consecutiveFailures = 0;
+          lastFailedAction = '';
+          actionFailureCounts[action] = 0;
+          executedSteps.add(ActionStep(action: action, params: safeParams));
+          if (activeRecipe != null &&
+              recipeStepIndex < expandedRecipeSteps.length &&
+              _shouldAdvanceRecipeStep(
+                currentStep: expandedRecipeSteps[recipeStepIndex].step,
+                executedAction: action,
+              )) {
+            recipeStepIndex++;
+          }
+          if (isComplete) {
+            final safeFinal = _redactSensitiveText(
+              finalResponse.isNotEmpty ? finalResponse : toolResult.message,
+              sensitiveValues,
+            );
+            await logTerminalHistory('Success', step + 1);
+            unawaited(_personaMemory.recordExecution(
+              persona: persona,
+              aiService: _aiService,
+              source: 'routine',
+              goalOrQuery: effectiveGoal,
+              outcome: hadHitlTimeout ? 'hitl_timeout' : 'success',
+              finalReply: safeFinal,
+              observations: memoryObservations,
+            ));
+            return safeFinal;
+          }
+        } else {
+          consecutiveFailures++;
+          lastFailedAction = action;
+          actionFailureCounts[action] = (actionFailureCounts[action] ?? 0) + 1;
+        }
+        continue;
+      }
+
       if (action == 'done' || isComplete) {
         final rawDoneMessage =
             finalResponse.isNotEmpty ? finalResponse : 'Done.';
@@ -3421,6 +3652,8 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     required String executedAction,
   }) {
     final hint = currentStep.actionTypeHint;
+    final normExec = AgentToolRegistry.normalizeToolName(executedAction);
+    final normHint = hint != null ? AgentToolRegistry.normalizeToolName(hint) : null;
     if (executedAction == SkillActionTypes.askHuman ||
         executedAction == SkillActionTypes.notifyUser) {
       return hint == executedAction;
@@ -3439,10 +3672,20 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     if (executedAction == 'open_app') {
       return hint == null || hint == SkillActionTypes.openApp;
     }
+    if (AgentToolRegistry.supportsTool(executedAction)) {
+      return hint == null ||
+          normHint == normExec ||
+          hint == SkillActionTypes.custom;
+    }
     return true;
   }
 
   int _adaptiveStepDelayMs(String lastAction) {
+    if (AgentToolRegistry.supportsTool(lastAction)) {
+      return (lastAction == 'take_photo' || lastAction == 'record_audio')
+          ? 400
+          : 250;
+    }
     if (lastAction == 'open_app') {
       return 3000;
     } else if (lastAction == 'type_text') {
@@ -3455,7 +3698,83 @@ Step ${step + 1}/$maxSteps. Look at the text dump and coordinates. What is the s
     return 1200;
   }
 
+  bool _isUiScreenAction(String action) {
+    const uiActions = {
+      'click_text',
+      'click_at',
+      'type_text',
+      'press_enter',
+      'scroll',
+      'swipe',
+      'press_back',
+      'press_home',
+      'open_app',
+      'lock_screen',
+    };
+    return uiActions.contains(action);
+  }
+
+  Future<AgentToolResult> _executeNativeToolInLoop(
+    String action,
+    Map<String, dynamic> params, {
+    required String taskTitle,
+    Stopwatch? runStopwatch,
+  }) async {
+    final res = await _toolRegistry.executeTool(
+      action,
+      params,
+      originContext: _effectiveOriginContext,
+      latestCapturePath: _latestCapturePath,
+      confirmAction: (question) async {
+        final askOutcome = await _handleAskHumanAction(
+          params: {
+            'question': question,
+            'input_type': 'confirm',
+            'include_screenshot': false,
+          },
+          reasoning: 'Safety confirmation required for $action',
+          taskTitle: taskTitle,
+          runStopwatch: runStopwatch,
+        );
+        return askOutcome.success &&
+            !askOutcome.cancelled &&
+            askOutcome.response.approved != false;
+      },
+      onDeliverMedia: onDeliverMedia,
+    );
+    if (res.isDynamic) {
+      _usedDynamicTools = true;
+    }
+    if (res.attachment != null) {
+      final att = res.attachment!;
+      if (att.path.isNotEmpty) {
+        _latestCapturePath = att.path;
+      }
+      _recordTaskAttachment(att);
+    } else if (res.data['path'] != null &&
+        res.data['path'].toString().trim().isNotEmpty) {
+      _latestCapturePath = res.data['path'].toString().trim();
+    }
+    return res;
+  }
+
+  void _recordTaskAttachment(TaskAttachment att) {
+    if (att.path.isNotEmpty) {
+      final idx = lastTaskAttachments.indexWhere((a) => a.path == att.path);
+      if (idx >= 0) {
+        lastTaskAttachments[idx] = att;
+        return;
+      }
+    }
+    lastTaskAttachments.add(att);
+  }
+
   Future<String?> _readScreenForTask(String goalQuery) {
+    if (!_hasAccessibility) {
+      return Future.value(
+        'Accessibility Screen Control is currently disabled. UI tapping/screen reading is unavailable; use NATIVE DEVICE, FILE SYSTEM & HARDWARE TOOLS directly or report if UI control is strictly required.',
+      );
+    }
     return _raceWithCancel(
       _aiService.useScreenCompression
           ? _screenService.getCompressedScreenDescription(goalQuery)

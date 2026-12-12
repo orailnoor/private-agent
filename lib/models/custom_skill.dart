@@ -17,6 +17,35 @@ class SkillActionTypes {
   static const String wait = 'wait';
   static const String notifyUser = 'notify_user';
   static const String askHuman = 'ask_human';
+  static const String takePhoto = 'take_photo';
+  static const String recordAudio = 'record_audio';
+  static const String toggleFlashlight = 'toggle_flashlight';
+  static const String takeScreenshot = 'take_screenshot';
+  static const String listFiles = 'list_files';
+  static const String readFile = 'read_file';
+  static const String writeFile = 'write_file';
+  static const String deleteFile = 'delete_file';
+  static const String queryMedia = 'query_media';
+  static const String deliverMedia = 'deliver_media';
+  static const String getDeviceStatus = 'get_device_status';
+  static const String getLocation = 'get_location';
+  static const String clipboardRead = 'clipboard_read';
+  static const String clipboardWrite = 'clipboard_write';
+  static const String readNotifications = 'read_notifications';
+  static const String readSms = 'read_sms';
+  static const String readCallLog = 'read_call_log';
+  static const String listInstalledApps = 'list_installed_apps';
+  static const String searchContact = 'search_contact';
+  static const String createContact = 'create_contact';
+  static const String setVolume = 'set_volume';
+  static const String setBrightness = 'set_brightness';
+  static const String setAlarm = 'set_alarm';
+  static const String setTimer = 'set_timer';
+  static const String toggleWifi = 'toggle_wifi';
+  static const String toggleBluetooth = 'toggle_bluetooth';
+  static const String setRingerMode = 'set_ringer_mode';
+  static const String setDnd = 'set_dnd';
+  static const String runAdbCommand = 'run_adb_command';
   static const String useSkill = 'use_skill';
   static const String custom = 'custom';
 
@@ -33,6 +62,35 @@ class SkillActionTypes {
     wait,
     notifyUser,
     askHuman,
+    takePhoto,
+    recordAudio,
+    toggleFlashlight,
+    takeScreenshot,
+    listFiles,
+    readFile,
+    writeFile,
+    deleteFile,
+    queryMedia,
+    deliverMedia,
+    getDeviceStatus,
+    getLocation,
+    clipboardRead,
+    clipboardWrite,
+    readNotifications,
+    readSms,
+    readCallLog,
+    listInstalledApps,
+    searchContact,
+    createContact,
+    setVolume,
+    setBrightness,
+    setAlarm,
+    setTimer,
+    toggleWifi,
+    toggleBluetooth,
+    setRingerMode,
+    setDnd,
+    runAdbCommand,
     useSkill,
     custom,
   ];
@@ -53,6 +111,18 @@ class SkillActionTypes {
     'sub_skill': useSkill,
     'skill': useSkill,
     'call_skill': useSkill,
+    'take_picture': takePhoto,
+    'capture_photo': takePhoto,
+    'camera': takePhoto,
+    'flashlight': toggleFlashlight,
+    'torch': toggleFlashlight,
+    'device_status': getDeviceStatus,
+    'battery': getDeviceStatus,
+    'location': getLocation,
+    'send_media': deliverMedia,
+    'send_file': deliverMedia,
+    'share_media': deliverMedia,
+    'search_contacts': searchContact,
   };
 
   /// Normalizes legacy or loosely-formatted actionTypeHint values into the
@@ -97,6 +167,64 @@ class SkillActionTypes {
         return 'Notify User';
       case askHuman:
         return 'Ask Human';
+      case takePhoto:
+        return 'Take Photo';
+      case recordAudio:
+        return 'Record Audio';
+      case toggleFlashlight:
+        return 'Flashlight';
+      case takeScreenshot:
+        return 'Screenshot';
+      case listFiles:
+        return 'List Files';
+      case readFile:
+        return 'Read File';
+      case writeFile:
+        return 'Write File';
+      case deleteFile:
+        return 'Delete File';
+      case queryMedia:
+        return 'Query Media';
+      case deliverMedia:
+        return 'Deliver Media';
+      case getDeviceStatus:
+        return 'Device Status';
+      case getLocation:
+        return 'Get Location';
+      case clipboardRead:
+        return 'Read Clipboard';
+      case clipboardWrite:
+        return 'Write Clipboard';
+      case readNotifications:
+        return 'Read Notifications';
+      case readSms:
+        return 'Read SMS';
+      case readCallLog:
+        return 'Read Call Log';
+      case listInstalledApps:
+        return 'Installed Apps';
+      case searchContact:
+        return 'Search Contact';
+      case createContact:
+        return 'Create Contact';
+      case setVolume:
+        return 'Set Volume';
+      case setBrightness:
+        return 'Set Brightness';
+      case setAlarm:
+        return 'Set Alarm';
+      case setTimer:
+        return 'Set Timer';
+      case toggleWifi:
+        return 'Toggle Wi-Fi';
+      case toggleBluetooth:
+        return 'Toggle Bluetooth';
+      case setRingerMode:
+        return 'Ringer Mode';
+      case setDnd:
+        return 'Do Not Disturb';
+      case runAdbCommand:
+        return 'ADB Command';
       case useSkill:
         return 'Reuse Skill';
       case custom:

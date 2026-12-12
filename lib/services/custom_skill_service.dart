@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/agent_persona.dart';
 import '../models/autonomous_routine.dart';
 import '../models/custom_skill.dart';
+import 'hardware_settings_service.dart';
 
 class ResolvedRecipeStep {
   final RecipeStep step;
@@ -93,6 +94,7 @@ class CustomSkillService {
 
   Future<void> init() async {
     if (_isLoaded) return;
+    await HardwareSettingsService().init();
     try {
       final file = await _localFile;
       if (await file.exists()) {
@@ -102,6 +104,7 @@ class CustomSkillService {
           _skills = decoded
               .map((item) => CustomSkill.fromJson(item as Map<String, dynamic>))
               .toList();
+          await syncBuiltInTemplates();
           _isLoaded = true;
           skillsChangedNotifier.value++;
           return;
@@ -113,8 +116,46 @@ class CustomSkillService {
 
     _skills = _getDefaultTemplates();
     await _saveAll();
+    await HardwareSettingsService().setSyncedBuiltinCatalogVersion(
+      HardwareSettingsService.currentBuiltinCatalogVersion,
+    );
     _isLoaded = true;
     skillsChangedNotifier.value++;
+  }
+
+  /// Non-destructively adds missing built-in templates when upgrading existing
+  /// installs, without overwriting user edits or re-adding explicitly deleted
+  /// built-in skills.
+  Future<List<String>> syncBuiltInTemplates({
+    HardwareSettingsService? settings,
+  }) async {
+    final hw = settings ?? HardwareSettingsService();
+    await hw.init();
+    final dismissed = hw.dismissedBuiltinSkillIds;
+    final existingIds = _skills.map((s) => s.id).toSet();
+    final addedIds = <String>[];
+
+    for (final template in _getDefaultTemplates()) {
+      if (existingIds.contains(template.id) ||
+          dismissed.contains(template.id)) {
+        continue;
+      }
+      _skills.add(template);
+      existingIds.add(template.id);
+      addedIds.add(template.id);
+    }
+
+    if (addedIds.isNotEmpty) {
+      await _saveAll();
+      skillsChangedNotifier.value++;
+    }
+    if (hw.syncedBuiltinCatalogVersion <
+        HardwareSettingsService.currentBuiltinCatalogVersion) {
+      await hw.setSyncedBuiltinCatalogVersion(
+        HardwareSettingsService.currentBuiltinCatalogVersion,
+      );
+    }
+    return addedIds;
   }
 
   List<CustomSkill> getAllSkills({
@@ -288,6 +329,10 @@ class CustomSkillService {
   }
 
   Future<void> deleteSkill(String id) async {
+    final target = getSkillById(id);
+    if (target != null && target.isSystemTemplate) {
+      await HardwareSettingsService().markBuiltinSkillDismissed(id);
+    }
     _skills.removeWhere((s) => s.id == id || s.draftOfSkillId == id);
     await _saveAll();
     skillsChangedNotifier.value++;
@@ -498,8 +543,12 @@ class CustomSkillService {
   }
 
   Future<void> resetToDefaults() async {
+    await HardwareSettingsService().clearDismissedBuiltinSkills();
     _skills = _getDefaultTemplates();
     await _saveAll();
+    await HardwareSettingsService().setSyncedBuiltinCatalogVersion(
+      HardwareSettingsService.currentBuiltinCatalogVersion,
+    );
     skillsChangedNotifier.value++;
   }
 
@@ -664,6 +713,284 @@ class CustomSkillService {
             stepNumber: 4,
             instruction: 'Toggle the Wi-Fi switch to turn it {state}.',
             actionTypeHint: SkillActionTypes.clickText,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'capture_and_share_photo',
+        name: 'Capture & Share Camera Photo',
+        description:
+            'Takes a photo directly using the device camera and delivers it back via the originating channel.',
+        icon: 'photo_camera',
+        category: 'Media',
+        triggerKeywords: [
+          'photo',
+          'camera',
+          'selfie',
+          'picture',
+          'click photo',
+          'take photo',
+          'capture',
+        ],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'lens',
+            description: 'Camera lens: "back" or "front"',
+            type: 'string',
+            isRequired: false,
+            defaultValue: 'back',
+          ),
+          SkillParameter(
+            name: 'caption',
+            description: 'Optional caption for the shared photo',
+            type: 'string',
+            isRequired: false,
+            defaultValue: '',
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call take_photo with lens "{lens}" to capture the image natively.',
+            actionTypeHint: SkillActionTypes.takePhoto,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction:
+                'Call deliver_media with path "latest_capture" and caption "{caption}" to deliver the photo back via the requesting channel.',
+            actionTypeHint: SkillActionTypes.deliverMedia,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'save_note_to_file',
+        name: 'Save Note to File',
+        description:
+            'Writes or appends text notes, logs, or summaries into Scoped Storage (Workspace, Downloads, or SAF folder).',
+        icon: 'folder',
+        category: 'Utility',
+        triggerKeywords: [
+          'write file',
+          'save note',
+          'create file',
+          'log to file',
+          'save text',
+        ],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'filename',
+            description: 'Target path such as workspace/notes.txt or downloads/note.md',
+            type: 'string',
+            isRequired: true,
+            defaultValue: 'workspace/note.txt',
+          ),
+          SkillParameter(
+            name: 'content',
+            description: 'Text content to write into the file',
+            type: 'string',
+            isRequired: true,
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Write "{content}" into "{filename}" using the write_file native tool.',
+            actionTypeHint: SkillActionTypes.writeFile,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'find_and_share_file',
+        name: 'Find & Share File or Media',
+        description:
+            'Searches Workspace, MediaStore, Downloads, or granted SAF folders and delivers the matching file back.',
+        icon: 'folder',
+        category: 'Media',
+        triggerKeywords: [
+          'find file',
+          'send file',
+          'share file',
+          'read file',
+          'send photo',
+          'latest download',
+        ],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'query',
+            description: 'Filename keyword or search term',
+            type: 'string',
+            isRequired: true,
+          ),
+          SkillParameter(
+            name: 'media_type',
+            description: 'Type: "photo", "video", "audio", "document", or "any"',
+            type: 'string',
+            isRequired: false,
+            defaultValue: 'any',
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Search for "{query}" using query_media (type "{media_type}") or list_files.',
+            actionTypeHint: SkillActionTypes.queryMedia,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction:
+                'Deliver the matching file back to the user via deliver_media (or read_file if text inspection was requested).',
+            actionTypeHint: SkillActionTypes.deliverMedia,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'device_health_check',
+        name: 'Device Health & Status Check',
+        description:
+            'Checks live battery level, charging state, network, free storage, RAM, volume, brightness, and lock state.',
+        icon: 'memory',
+        category: 'System',
+        triggerKeywords: [
+          'battery',
+          'device status',
+          'phone status',
+          'storage',
+          'health check',
+          'ram',
+        ],
+        isSystemTemplate: true,
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call get_device_status natively and report a concise summary in final_response.',
+            actionTypeHint: SkillActionTypes.getDeviceStatus,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'read_unread_notifications',
+        name: 'Read Unread Notifications',
+        description:
+            'Reads active and recent status bar notifications and summarizes important alerts.',
+        icon: 'notifications',
+        category: 'Messaging',
+        triggerKeywords: [
+          'notifications',
+          'unread notifications',
+          'check alerts',
+          'what notifications',
+        ],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'app_filter',
+            description: 'Optional app name or package filter',
+            type: 'string',
+            isRequired: false,
+            defaultValue: '',
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call read_notifications (filtering by "{app_filter}" if non-empty) and summarize clearly.',
+            actionTypeHint: SkillActionTypes.readNotifications,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'record_and_share_audio',
+        name: 'Record & Share Audio Clip',
+        description:
+            'Records a short microphone audio clip and delivers it back on the originating channel.',
+        icon: 'mic',
+        category: 'Media',
+        triggerKeywords: [
+          'record audio',
+          'voice clip',
+          'mic recording',
+          'sound clip',
+        ],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'duration_seconds',
+            description: 'Duration in seconds (1-120)',
+            type: 'number',
+            isRequired: false,
+            defaultValue: '10',
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call record_audio for {duration_seconds} seconds.',
+            actionTypeHint: SkillActionTypes.recordAudio,
+          ),
+          RecipeStep(
+            stepNumber: 2,
+            instruction:
+                'Call deliver_media with path "latest_capture" to send the audio clip back.',
+            actionTypeHint: SkillActionTypes.deliverMedia,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'toggle_flashlight',
+        name: 'Toggle Flashlight',
+        description: 'Turns the camera torch/flashlight on, off, or toggles it.',
+        icon: 'flashlight_on',
+        category: 'System',
+        triggerKeywords: ['flashlight', 'torch', 'flash light'],
+        isSystemTemplate: true,
+        parameters: [
+          SkillParameter(
+            name: 'state',
+            description: 'Desired state: "on", "off", or "toggle"',
+            type: 'string',
+            isRequired: false,
+            defaultValue: 'toggle',
+          ),
+        ],
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call toggle_flashlight with state "{state}".',
+            actionTypeHint: SkillActionTypes.toggleFlashlight,
+          ),
+        ],
+      ),
+      CustomSkill(
+        id: 'share_current_location',
+        name: 'Get Current Location',
+        description:
+            'Reads GPS/network coordinates and reverse-geocoded street address.',
+        icon: 'location_on',
+        category: 'Utility',
+        triggerKeywords: [
+          'where am i',
+          'location',
+          'gps',
+          'coordinates',
+          'address',
+        ],
+        isSystemTemplate: true,
+        steps: [
+          RecipeStep(
+            stepNumber: 1,
+            instruction:
+                'Call get_location and include coordinates + address in final_response.',
+            actionTypeHint: SkillActionTypes.getLocation,
           ),
         ],
       ),

@@ -1,18 +1,20 @@
 import 'package:permission_handler/permission_handler.dart';
 import '../models/agent_action.dart';
 import '../models/agent_persona.dart';
+import '../models/agent_tool.dart';
 import '../models/chat_message.dart';
 import '../models/hitl_request.dart';
-import 'app_launcher_service.dart';
-import 'contacts_service.dart';
-import 'communication_service.dart';
+import 'agent_tool_registry.dart';
 import 'alarm_service.dart';
-import 'system_control_service.dart';
-import 'shizuku_service.dart';
+import 'ai_service.dart';
+import 'app_launcher_service.dart';
+import 'communication_service.dart';
+import 'contacts_service.dart';
 import 'screen_automation_service.dart';
+import 'shizuku_service.dart';
+import 'system_control_service.dart';
 import 'task_executor.dart';
 import 'task_queue_service.dart';
-import 'ai_service.dart';
 
 class ActionHandler {
   final AppLauncherService _appLauncher = AppLauncherService();
@@ -22,12 +24,43 @@ class ActionHandler {
   final SystemControlService _systemControl = SystemControlService();
   final ShizukuService _shizuku = ShizukuService();
   final ScreenAutomationService _screenAutomation = ScreenAutomationService();
+  late final AgentToolRegistry _toolRegistry = AgentToolRegistry(
+    screenAutomation: _screenAutomation,
+    appLauncher: _appLauncher,
+    contacts: _contacts,
+    communication: _communication,
+    alarm: _alarm,
+    systemControl: _systemControl,
+    shizuku: _shizuku,
+  );
 
   ShizukuService get shizuku => _shizuku;
   ScreenAutomationService get screenAutomation => _screenAutomation;
+  AgentToolRegistry get toolRegistry => _toolRegistry;
 
   /// The currently running task executor, if any
   TaskExecutor? _currentExecutor;
+
+  static TaskOriginContext _inferOriginContext(
+    QueuedTaskSource source,
+    String? hitlChannelLabel,
+  ) {
+    if (source == QueuedTaskSource.telegram ||
+        (hitlChannelLabel?.toLowerCase().contains('telegram') ?? false)) {
+      return TaskOriginContext.telegram();
+    }
+    if (source == QueuedTaskSource.overlay) {
+      return TaskOriginContext.overlay();
+    }
+    if (source == QueuedTaskSource.routineManual) {
+      return TaskOriginContext.routine(isManual: true);
+    }
+    if (source == QueuedTaskSource.routineScheduled ||
+        source == QueuedTaskSource.externalTrigger) {
+      return TaskOriginContext.routine(isManual: false);
+    }
+    return TaskOriginContext.homeChat();
+  }
 
   /// Execute an action and return the result
   Future<AgentActionResult> execute(
@@ -35,6 +68,8 @@ class ActionHandler {
     AiService? aiService,
     AgentPersona? persona,
     QueuedTaskSource taskSource = QueuedTaskSource.homeChat,
+    TaskOriginContext? originContext,
+    DeliverMediaCallback? onDeliverMedia,
     void Function(int position)? onQueued,
     void Function(String)? onProgress,
     Future<bool> Function(String)? onConfirmationRequired,
@@ -44,6 +79,9 @@ class ActionHandler {
     HitlSuspendWaiter? onSuspendForHumanInput,
     String? hitlChannelLabel,
   }) async {
+    final resolvedOrigin =
+        originContext ?? _inferOriginContext(taskSource, hitlChannelLabel);
+
     try {
       String result;
       bool actionSuccess = true;
@@ -77,6 +115,7 @@ class ActionHandler {
           break;
 
         case 'search_contact':
+        case 'search_contacts':
           result = await _contacts.searchAndFormat(
             action.params['query'] as String? ?? '',
           );
@@ -265,6 +304,7 @@ class ActionHandler {
             break;
           }
           final queueTitle = persona != null ? '[${persona.name}] $goal' : goal;
+          List<TaskAttachment> collectedAttachments = const [];
           result = await TaskQueueService().enqueue(
             title: queueTitle.length > 60
                 ? '${queueTitle.substring(0, 57)}...'
@@ -285,14 +325,20 @@ class ActionHandler {
                 onHumanInputRequired: onHumanInputRequired,
                 onNotifyHuman: onNotifyHuman,
                 onSuspendForHumanInput: onSuspendForHumanInput,
-                hitlChannelLabel: hitlChannelLabel,
+                hitlChannelLabel: hitlChannelLabel ?? resolvedOrigin.channelLabel,
+                originContext: resolvedOrigin,
+                onDeliverMedia: onDeliverMedia,
+                toolRegistry: _toolRegistry,
               );
               _currentExecutor = executor;
               try {
-                return await executor.executeTask(
+                final out = await executor.executeTask(
                   goal,
                   overridePersona: persona,
                 );
+                collectedAttachments =
+                    List<TaskAttachment>.from(executor.lastTaskAttachments);
+                return out;
               } finally {
                 if (identical(_currentExecutor, executor)) {
                   _currentExecutor = null;
@@ -303,10 +349,61 @@ class ActionHandler {
           if (result.toLowerCase().contains('cancelled')) {
             actionSuccess = false;
           }
+          if (collectedAttachments.isNotEmpty) {
+            final last = collectedAttachments.last;
+            metadata = {
+              'attachments': collectedAttachments
+                  .map((a) => a.toJson(includeBase64: true))
+                  .toList(),
+              'media_type': last.mediaType,
+              'file_path': last.path,
+              'file_name': last.fileName,
+              if (last.caption != null) 'caption': last.caption,
+              if (last.base64Data != null) 'base64': last.base64Data,
+            };
+          }
           break;
 
         default:
-          result = action.response;
+          if (AgentToolRegistry.supportsTool(action.action)) {
+            final toolRes = await _toolRegistry.executeTool(
+              action.action,
+              action.params,
+              originContext: resolvedOrigin,
+              onDeliverMedia: onDeliverMedia,
+              confirmAction: (question) async {
+                if (onHumanInputRequired != null) {
+                  final resp = await onHumanInputRequired(
+                    HumanInputRequest(
+                      question: question,
+                      inputType: HumanInputType.confirm,
+                      originChannel: resolvedOrigin.channel.name,
+                    ),
+                  );
+                  return resp.answered && resp.approved != false;
+                }
+                if (onConfirmationRequired != null) {
+                  return await onConfirmationRequired(question);
+                }
+                return false;
+              },
+            );
+            actionSuccess = toolRes.success;
+            result = toolRes.message;
+            if (toolRes.attachment != null) {
+              final att = toolRes.attachment!;
+              metadata = {
+                'attachments': [att.toJson(includeBase64: true)],
+                'media_type': att.mediaType,
+                'file_path': att.path,
+                'file_name': att.fileName,
+                if (att.caption != null) 'caption': att.caption,
+                if (att.base64Data != null) 'base64': att.base64Data,
+              };
+            }
+          } else {
+            result = action.response;
+          }
       }
 
       return AgentActionResult(

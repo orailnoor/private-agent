@@ -9,7 +9,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
 1. **[Master Technical Knowledge Base](docs/KNOWLEDGE_BASE.md)**
    - System Overview & Core Philosophy
    - Complete File-by-File Inventory (`lib/`, `android/`, `local_plugins/`, `test/`)
-   - Subsystem Deep-Dives (Accessibility, Headless Engine, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines & Global Priority Sequencing, Barrier-Safe Priority/FIFO Queue with HITL Suspend/Yield & Floating Stop Pill, Agentic HITL Channels, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing)
+   - Subsystem Deep-Dives (Accessibility, Headless Engine & Routine Closure, LLM JSON Repair, Skill Memory, Recovery Engine, LLM Composer & Evaluation Workbench, Auto-Select Persona Routing, 3-Tier Persona Memory, Multi-Trigger Routines & Global Priority Sequencing, Barrier-Safe Priority/FIFO Queue with HITL Suspend/Yield & Floating Stop Pill, Agentic HITL Channels, Telegram Ecosystem, Transfer Hub, Dual-Channel Signing, Unified Native Phone/Hardware/Scoped File Tools & Origin-Channel Delivery)
    - Native `MethodChannel` & `EventChannel` Reference
    - On-Device Storage Locations & File Formats
 2. **[Architecture & Workflow Diagrams](docs/ARCHITECTURE_DIAGRAMS.md)**
@@ -22,6 +22,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
    - Unified Priority & FIFO Queue, Suspend/Yield & Multi-Surface Stop Flow
    - Agentic Human-in-the-Loop (`ask_human` & `notify_user`) Origin-Aware Routing Flow
    - Dual-Channel CI/CD Build & Signing Pipeline
+   - Native Device/File Tools (`AgentToolRegistry`) & Origin-Channel Media Delivery (#34)
 3. **[CI/CD & Dual-Channel Release Guide](docs/CI_CD_RELEASE_GUIDE.md)**
    - Dual-Channel Product Flavors (`stable` vs `beta`) & Side-by-Side Coexistence
    - Automatic & Manual (`workflow_dispatch`) Build Triggers
@@ -33,6 +34,7 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
    - [Unified Auto-Persona Routing & Telegram Ecosystem (#6)](docs/TELEGRAM_ECOSYSTEM_PLAN.md)
    - [Task Cancellation & Serialized FIFO Queue (#10)](docs/ISSUE_10_STOP_AND_QUEUE_PLAN.md)
    - [Scalable Event-Driven & Multi-Trigger Routine System (#14)](docs/ISSUE_14_SCALABLE_TRIGGERS_PLAN.md)
+   - [Unified Native Phone, Hardware & Scoped File System Tools + Origin Delivery (#34)](docs/ISSUE_34_DEVICE_TOOLS_AND_DELIVERY_PLAN.md)
 
 ---
 
@@ -67,11 +69,11 @@ Welcome to the **PrivateAgent** Knowledge Base. This documentation serves as the
                               ┌─────────────────────────────────┼─────────────────────────┐
                               ▼                                 ▼                         ▼
                 ┌───────────────────────────┐    ┌──────────────────────────┐ ┌───────────────────────────┐
-                │ Screen Perception & AI    │    │ HITL Channel Bridges     │ │ Native Execution Engine   │
-                │ - AccessibilityNodeTree   │    │ - InAppHitlService       │ │ - Accessibility Gestures  │
-                │ - Screen Compressor       │    │ - TelegramService        │ │ - Floating Stop Pill      │
-                │ - AiService (JSON Repair) │    │ - HitlSettingsService    │ │ - Keep-Awake & Relock     │
-                │ - RecoveryEngine          │    └──────────────────────────┘ │ - Shizuku / OS Intents    │
+                │ Screen & Native Tooling   │    │ HITL & Media Delivery    │ │ Native Execution Engine   │
+                │ - AccessibilityNodeTree   │    │ - InAppHitl / MsgBubble  │ │ - Accessibility Gestures  │
+                │ - Screen Compressor       │    │ - Telegram (Photo/Audio) │ │ - Floating Stop Pill      │
+                │ - AiService (JSON Repair) │    │ - Origin TaskAttachment  │ │ - Keep-Awake, Home & Lock │
+                │ - AgentToolRegistry/SAF   │    └──────────────────────────┘ │ - Camera2/HW/Comms/Shizuku│
                 └───────────────────────────┘                                 └───────────────────────────┘
 ```
 
@@ -93,17 +95,23 @@ private-ai-agent/
 │               ├── kotlin/com/orailnoor/privateagent/
 │               │   ├── AgentAccessibilityService.kt       # UI tree dump, gestures, keep-awake & Stop pill
 │               │   ├── AgentEngineManager.kt              # Single persistent cached FlutterEngine + BAL foreground launch
-│               │   ├── AgentNotificationListenerService.kt# Native new_notification listener + 2s dedupe
+│               │   ├── AgentNotificationListenerService.kt# Trigger listener + 50-item ring buffer
 │               │   ├── BootReceiver.kt                    # Boot/update service restore + boot_completed triggers
 │               │   ├── CallTriggerReceiver.kt             # PHONE_STATE ringing / missed_call coalescing receiver
 │               │   ├── MacroAlarmScheduler.kt             # AlarmManager exact/inexact scheduler with jitter
-│               │   ├── MacroForegroundService.kt          # 24/7 Telegram poller, WakeLocks, dual channels
+│               │   ├── MacroForegroundService.kt          # 24/7 Telegram poller, WakeLocks, sync stop cleanup
 │               │   ├── MacroWakeReceiver.kt               # Alarm/event wakeups, user gating & stop intents
-│               │   ├── MainActivity.kt                    # MethodChannel/EventChannel bridge, ACK queues, MediaStore
+│               │   ├── MainActivity.kt                    # Accessibility & device_tools MethodChannels, ACK queues
+│               │   ├── NativeCameraHelper.kt              # Camera2 still capture helper (AE/AF, flash, lens)
+│               │   ├── NativeCommsQueryHelper.kt          # Read SMS & Call Log queries with Contact resolution
+│               │   ├── NativeFileStorageHelper.kt         # Scoped Storage (workspace, MediaStore, SAF) + FileProvider
+│               │   ├── NativeHardwareHelper.kt            # Audio clip recorder, torch, GPS/Geocoder, clipboard, DND
 │               │   ├── SmsTriggerReceiver.kt              # Multi-part SMS PDU receiver + Contact lookup
 │               │   ├── TriggerIndexPrefs.kt               # Native pre-filter cache of active routine triggers
 │               │   └── Test.kt                            # Accessibility IME action probe
-│               └── res/xml/accessibility_service_config.xml
+│               └── res/xml/
+│                   ├── accessibility_service_config.xml
+│                   └── file_paths.xml                     # FileProvider paths (no MANAGE_EXTERNAL_STORAGE)
 ├── docs/
 │   ├── KNOWLEDGE_BASE.md                    # Deep-dive technical manual & API reference
 │   ├── ARCHITECTURE_DIAGRAMS.md             # Mermaid architecture & sequence diagrams
@@ -112,24 +120,25 @@ private-ai-agent/
 │   ├── PERSONA_MEMORY_PLAN.md               # Issue #11 specification
 │   ├── TELEGRAM_ECOSYSTEM_PLAN.md           # Issue #6 specification
 │   ├── ISSUE_10_STOP_AND_QUEUE_PLAN.md      # Issue #10 specification
-│   └── ISSUE_14_SCALABLE_TRIGGERS_PLAN.md   # Issue #14 specification
+│   ├── ISSUE_14_SCALABLE_TRIGGERS_PLAN.md   # Issue #14 specification
+│   └── ISSUE_34_DEVICE_TOOLS_AND_DELIVERY_PLAN.md # Issue #34 specification
 ├── lib/
 │   ├── main.dart                            # App & overlay entrypoints, theme & AgentRuntimeService boot
 │   ├── overlay_main.dart                    # Floating overlay isolate UI & task runner
 │   ├── config/
 │   │   ├── feature_flags.dart               # Compile-time toggles (floatingOverlayEnabled)
 │   │   └── flavor_config.dart               # Runtime stable/beta package & label resolution
-│   ├── models/                              # 11 data models (Actions, Personas, Skills, HITL, Memory, Triggers, Bundles)
-│   ├── screens/                             # 12 UI screens (Home, Onboarding, Settings, About, Hub, Studios, Workbench, etc.)
-│   ├── services/                            # 34 services (AI, Runtime, Queue, HITL, Routers, Memory, Triggers, Telegram, etc.)
+│   ├── models/                              # 12 data models (Actions, Tools/Origin, Personas, Skills, HITL, Memory, Triggers, Bundles)
+│   ├── screens/                             # 12 UI screens (Home, Onboarding, Settings + SAF, About, Hub, Studios, Workbench, etc.)
+│   ├── services/                            # 37 services (AI, AgentToolRegistry, DeviceTools, HardwareSettings, Queue, HITL, Memory, Telegram, etc.)
 │   ├── utils/
 │   │   └── json_helpers.dart                # Defensive type coercion for LLM/persisted JSON
 │   └── widgets/
 │       ├── ai_composer_sheet.dart           # Conversational LLM Skill/Persona Composer modal
 │       ├── compact_hub_ui.dart              # Responsive compact cards, steppers, pills & action footers
-│       └── message_bubble.dart              # Markdown chat bubbles with persona badge & action chips
+│       └── message_bubble.dart              # Markdown chat bubbles with persona badge & media attachments
 ├── local_plugins/                           # Vendored flutter_overlay_window & agent_native scaffold
-├── test/                                    # 13 unit & widget test suites (154 tests)
+├── test/                                    # 14 unit & widget test suites (169 tests)
 └── pubspec.yaml                             # App version (1.1.0+2033), Dart SDK ^3.10.3 & dependencies
 ```
 

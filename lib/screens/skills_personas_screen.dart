@@ -169,6 +169,20 @@ class _SkillsPersonasScreenState extends State<SkillsPersonasScreen>
         return Icons.account_balance_rounded;
       case 'work':
         return Icons.work_rounded;
+      case 'folder':
+        return Icons.folder_rounded;
+      case 'mic':
+        return Icons.mic_rounded;
+      case 'flashlight_on':
+        return Icons.flashlight_on_rounded;
+      case 'location_on':
+        return Icons.location_on_rounded;
+      case 'notifications':
+        return Icons.notifications_rounded;
+      case 'memory':
+        return Icons.memory_rounded;
+      case 'content_paste':
+        return Icons.content_paste_rounded;
       default:
         return Icons.star_rounded;
     }

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:private_agent/models/agent_action.dart';
 import 'package:private_agent/models/agent_persona.dart';
+import 'package:private_agent/models/agent_tool.dart';
 import 'package:private_agent/models/autonomous_routine.dart';
 import 'package:private_agent/models/custom_skill.dart';
 import 'package:private_agent/models/hitl_request.dart';
@@ -16,6 +17,8 @@ import 'package:private_agent/services/action_handler.dart';
 import 'package:private_agent/services/ai_service.dart';
 import 'package:private_agent/services/app_launcher_service.dart';
 import 'package:private_agent/services/custom_skill_service.dart';
+import 'package:private_agent/services/device_tools_service.dart';
+import 'package:private_agent/services/hardware_settings_service.dart';
 import 'package:private_agent/services/hitl_settings_service.dart';
 import 'package:private_agent/services/persona_memory_service.dart';
 import 'package:private_agent/services/persona_router_service.dart';
@@ -1465,6 +1468,175 @@ void main() {
         );
         expect(notifyOk, isTrue);
         expect(calls.where((c) => c.endpoint == 'sendPhoto').length, 1);
+      },
+    );
+  });
+
+  group('Telegram Native Audio, Routine Media & Attachment Deduplication', () {
+    test(
+      'sendAudioFile hits sendAudio endpoint and notifyRoutineMedia gates by notifyLevel',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'telegram_enabled': true,
+          'telegram_bot_token': 'MEDIA_TOKEN',
+          'telegram_last_chat_id': '889900',
+        });
+
+        final calls = <_RecordedTelegramCall>[];
+        final telegram = TelegramService(
+          ActionHandler(),
+          _FakeEcosystemAiService(),
+          clientFactory: () => _FakeTelegramHttpClient(calls),
+        )..configureForTest(botToken: 'MEDIA_TOKEN', lastActiveChatId: '889900');
+        addTearDown(telegram.dispose);
+
+        final audioFile = File('${tempDir.path}/clip.m4a');
+        await audioFile.writeAsBytes([1, 2, 3, 4, 5, 6]);
+        final audioOk = await telegram.sendAudioFile(
+          '889900',
+          audioFile.path,
+          caption: 'Voice note',
+        );
+        expect(audioOk, isTrue);
+        final audioCall = calls.lastWhere((c) => c.endpoint == 'sendAudio');
+        expect(audioCall.fields['chat_id'], '889900');
+        expect(audioCall.fields['caption'], 'Voice note');
+        expect(audioCall.fileSizes['audio'], 6);
+
+        calls.clear();
+
+        // Off level blocks notifyRoutineMedia
+        const offRoutine = AutonomousRoutine(
+          id: 'r_media_off',
+          name: 'Quiet Media',
+          description: '',
+          personaId: 'general_assistant',
+          goalPrompt: 'Take photo',
+          successCriteria: 'Done',
+          telegramNotifyLevel: RoutineTelegramNotifyLevel.off,
+        );
+        final skipped = await TelegramService.notifyRoutineMedia(
+          routine: offRoutine,
+          attachment: TaskAttachment(
+            path: sampleMediaFile.path,
+            fileName: 'vacation_sunset.jpg',
+            mediaType: 'photo',
+            sourceTool: 'deliver_media',
+          ),
+        );
+        expect(skipped, isFalse);
+        expect(calls.where((c) => c.endpoint == 'sendPhoto'), isEmpty);
+
+        // Important level permits notifyRoutineMedia
+        const importantRoutine = AutonomousRoutine(
+          id: 'r_media_important',
+          name: 'Camera Routine',
+          description: '',
+          personaId: 'general_assistant',
+          goalPrompt: 'Take photo',
+          successCriteria: 'Done',
+          telegramNotifyLevel: RoutineTelegramNotifyLevel.important,
+        );
+        final sent = await TelegramService.notifyRoutineMedia(
+          routine: importantRoutine,
+          attachment: TaskAttachment(
+            path: sampleMediaFile.path,
+            fileName: 'vacation_sunset.jpg',
+            mediaType: 'photo',
+            caption: 'Routine photo',
+            sourceTool: 'deliver_media',
+          ),
+        );
+        expect(sent, isTrue);
+        expect(calls.where((c) => c.endpoint == 'sendPhoto').length, 1);
+      },
+    );
+
+    test(
+      'ActionHandler execute_task propagates attachments and Telegram deduplicates deliveredLive uploads',
+      () async {
+        HardwareSettingsService().configureForTest(
+          allowBackgroundCamera: true,
+          skipDiskIo: true,
+        );
+        DeviceToolsService().configureForTest(
+          handler: (method, args) async {
+            if (method == 'takePhoto') {
+              return {
+                'success': true,
+                'path': sampleMediaFile.path,
+                'fileName': 'vacation_sunset.jpg',
+                'lens': 'back',
+                'sizeBytes': 8,
+              };
+            }
+            return {'success': true};
+          },
+        );
+        addTearDown(() => DeviceToolsService().configureForTest(handler: null));
+
+        await PersonaService().setAutoPersonaMode(false);
+        await PersonaService().setActivePersona('general_assistant');
+
+        int taskStep = 0;
+        final ai = _FakeEcosystemAiService(
+          chatResponder: ({
+            required message,
+            systemPromptAppendix,
+            memoryContext,
+            ecosystemContext,
+            historyOverride,
+          }) =>
+              jsonEncode({
+                'action': 'execute_task',
+                'params': {'goal': message},
+                'response': 'Taking photo now...',
+              }),
+          taskResponder: (systemPrompt, prompt) {
+            taskStep++;
+            if (taskStep == 1) {
+              return jsonEncode({
+                'action': 'take_photo',
+                'params': {'lens': 'back'},
+                'reasoning': 'Capture camera photo',
+              });
+            }
+            if (taskStep == 2) {
+              return jsonEncode({
+                'action': 'deliver_media',
+                'params': {
+                  'path': 'latest_capture',
+                  'caption': 'Live photo',
+                },
+                'reasoning': 'Send photo directly back to Telegram',
+              });
+            }
+            return jsonEncode({
+              'action': 'done',
+              'params': {'summary': 'Photo sent!'},
+              'reasoning': 'Done',
+            });
+          },
+        );
+
+        final calls = <_RecordedTelegramCall>[];
+        final telegram = TelegramService(
+          ActionHandler(),
+          ai,
+          clientFactory: () => _FakeTelegramHttpClient(calls),
+        )..configureForTest(botToken: 'PHOTO_TOKEN', lastActiveChatId: 'chat_99');
+        addTearDown(telegram.dispose);
+
+        await telegram.handleIncomingMessageForTest(
+          'chat_99',
+          'Take a photo and share with me',
+          messageId: 'in_photo_1',
+        );
+
+        // Uploaded exactly once live via onDeliverMedia (not duplicated by _dispatchActionResultMedia)
+        final photoCalls = calls.where((c) => c.endpoint == 'sendPhoto').toList();
+        expect(photoCalls.length, 1);
+        expect(photoCalls.single.fields['caption'], 'Live photo');
       },
     );
   });

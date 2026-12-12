@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/agent_tool.dart';
 import '../models/chat_message.dart';
 import '../models/hitl_request.dart';
 import 'action_handler.dart';
 import 'ai_service.dart';
 import 'app_launcher_service.dart';
 import 'custom_skill_service.dart';
+import 'hardware_settings_service.dart';
 import 'hitl_settings_service.dart';
 import 'in_app_hitl_service.dart';
 import 'persona_memory_service.dart';
@@ -84,6 +86,11 @@ class AgentRuntimeService {
       await aiService.init();
     } catch (e) {
       developer.log('AiService init error: $e', name: 'PrivateAgent');
+    }
+    try {
+      await HardwareSettingsService().init();
+    } catch (e) {
+      developer.log('HardwareSettingsService init error: $e', name: 'PrivateAgent');
     }
     try {
       await CustomSkillService().init();
@@ -190,6 +197,20 @@ class AgentRuntimeService {
             screenService: ScreenAutomationService(),
             appLauncher: AppLauncherService(),
             shizukuService: actionHandler.shizuku,
+            originContext: TaskOriginContext.routine(
+              isManual: isLocalUiManual,
+              allowTelegramMedia: telegramCanHitl ||
+                  (!isLocalUiManual && routine.telegramNotifyLevel.sendsStatusSummary),
+              routineName: routine.name,
+            ),
+            onDeliverMedia: (!isLocalUiManual &&
+                    (telegramCanHitl ||
+                        routine.telegramNotifyLevel.sendsStatusSummary))
+                ? (att) => TelegramService.notifyRoutineMedia(
+                      routine: routine,
+                      attachment: att,
+                    )
+                : null,
             onProgress: (msg) {
               developer.log('Routine progress: $msg', name: 'PrivateAgent');
             },

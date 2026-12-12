@@ -4,8 +4,10 @@ import 'dart:developer' as developer;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/agent_tool.dart';
 import '../models/chat_message.dart';
 import '../models/hitl_request.dart';
+import '../services/agent_tool_registry.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
 import '../services/agent_runtime_service.dart';
@@ -210,16 +212,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       if (chatGen != _chatRequestGeneration) return;
       String? ecosystemContext;
+      final originDirective = AgentToolRegistry.buildOriginDirective(
+        TaskOriginContext.homeChat(),
+      );
       if (isAgent) {
         final scopedSkills = CustomSkillService().getSkillsByIds(
           activePersona.assignedSkillIds,
           includeDisabled: false,
           includeDrafts: false,
         );
-        if (scopedSkills.isNotEmpty) {
-          ecosystemContext =
-              'Active Persona: ${activePersona.name}\nScoped Skills Available: ${scopedSkills.map((s) => '${s.name} (${s.description})').join('; ')}';
-        }
+        final skillsBlock = scopedSkills.isNotEmpty
+            ? 'Active Persona: ${activePersona.name}\nScoped Skills Available: ${scopedSkills.map((s) => '${s.name} (${s.description})').join('; ')}'
+            : '';
+        ecosystemContext = skillsBlock.isNotEmpty
+            ? '$originDirective\n\n$skillsBlock'
+            : originDirective;
       }
       final stream = _aiService
           .sendMessageStream(
@@ -278,6 +285,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           aiService: _aiService,
           persona: activePersona,
           taskSource: QueuedTaskSource.homeChat,
+          originContext: TaskOriginContext.homeChat(),
           onQueued: (position) {
             if (mounted) {
               setState(() {

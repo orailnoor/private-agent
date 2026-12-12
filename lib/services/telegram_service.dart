@@ -7,10 +7,12 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_persona.dart';
+import '../models/agent_tool.dart';
 import '../models/autonomous_routine.dart';
 import '../models/chat_message.dart';
 import '../models/hitl_request.dart';
 import 'action_handler.dart';
+import 'agent_tool_registry.dart';
 import 'ai_service.dart';
 import 'custom_skill_service.dart';
 import 'hitl_settings_service.dart';
@@ -1332,7 +1334,13 @@ class TelegramService {
       }
 
       // 9. Build Persona Ecosystem Context & Memory
-      final ecosystemContext = _buildEcosystemContext(chosenPersona);
+      final originDirective = AgentToolRegistry.buildOriginDirective(
+        TaskOriginContext.telegram(chatId: chatId),
+      );
+      final personaSkillsCtx = _buildEcosystemContext(chosenPersona);
+      final ecosystemContext = personaSkillsCtx.isNotEmpty
+          ? '$originDirective\n\n$personaSkillsCtx'
+          : originDirective;
       final memoryContext = await PersonaMemoryService().buildPromptContext(
         chosenPersona,
         queryText: decision.effectiveQuery,
@@ -1361,8 +1369,19 @@ class TelegramService {
       final action = _aiService.parseAction(aiResponse);
 
       if (action != null) {
-        final needsScreenAccess =
-            action.action != 'send_media' && action.action != 'execute_task';
+        const uiOnlySingleStep = {
+          'open_app',
+          'launch_package',
+          'read_screen',
+          'click_element',
+          'type_on_screen',
+          'scroll_screen',
+          'press_back',
+          'lock_screen',
+          'take_screenshot',
+          'open_url',
+        };
+        final needsScreenAccess = uiOnlySingleStep.contains(action.action);
         if (needsScreenAccess) {
           screenElevated = true;
           await screenService.setKeepScreenOn(true);
@@ -1427,6 +1446,8 @@ class TelegramService {
           aiService: _aiService,
           persona: chosenPersona,
           taskSource: QueuedTaskSource.telegram,
+          originContext: TaskOriginContext.telegram(chatId: chatId),
+          onDeliverMedia: (att) => _deliverTaskAttachmentToTelegram(chatId, att),
           onQueued: (position) {
             onUiMessage?.call(
               'assistant',
@@ -2092,12 +2113,63 @@ class TelegramService {
     return buf.toString().trim();
   }
 
+  Future<bool> _deliverTaskAttachmentToTelegram(
+    String chatId,
+    TaskAttachment att,
+  ) async {
+    final norm = att.mediaType.toLowerCase();
+    final caption = (att.caption != null && att.caption!.trim().isNotEmpty)
+        ? att.caption!.trim()
+        : (att.sourceTool == 'take_photo'
+            ? '📷 Captured photo'
+            : (att.sourceTool == 'record_audio'
+                ? '🎙️ Recorded audio'
+                : '📎 ${att.fileName}'));
+
+    if (att.path.isNotEmpty && await File(att.path).exists()) {
+      final chatAct = norm == 'video'
+          ? 'upload_video'
+          : ((norm == 'photo' || norm == 'image')
+              ? 'upload_photo'
+              : (norm == 'audio' ? 'upload_voice' : 'upload_document'));
+      unawaited(sendChatAction(chatId, chatAct));
+      return sendMediaFile(
+        chatId,
+        att.path,
+        mediaType: norm,
+        caption: caption,
+      );
+    }
+
+    if (att.base64Data != null && att.base64Data!.isNotEmpty) {
+      unawaited(sendChatAction(chatId, 'upload_photo'));
+      return sendPhotoBytes(
+        chatId,
+        base64Decode(att.base64Data!),
+        filename: att.fileName.isNotEmpty ? att.fileName : 'screenshot.jpg',
+        caption: caption,
+      );
+    }
+    return false;
+  }
+
   Future<void> _dispatchActionResultMedia(
     String chatId,
     AgentActionResult result,
   ) async {
+    if (!result.success) return;
+
+    final attachments = result.attachments;
+    if (attachments.isNotEmpty) {
+      for (final att in attachments) {
+        if (att.deliveredLive) continue;
+        await _deliverTaskAttachmentToTelegram(chatId, att);
+      }
+      return;
+    }
+
     final meta = result.metadata;
-    if (meta == null || !result.success) return;
+    if (meta == null) return;
 
     final mediaType = meta['media_type']?.toString() ?? '';
     final base64Str = meta['base64']?.toString();
@@ -2569,12 +2641,16 @@ class TelegramService {
       }
 
       final normalized = mediaType.toLowerCase();
-      final endpoint = normalized == 'photo' || normalized == 'image'
+      final endpoint = (normalized == 'photo' || normalized == 'image')
           ? 'sendPhoto'
-          : (normalized == 'video' ? 'sendVideo' : 'sendDocument');
-      final fieldName = normalized == 'photo' || normalized == 'image'
+          : (normalized == 'video'
+              ? 'sendVideo'
+              : (normalized == 'audio' ? 'sendAudio' : 'sendDocument'));
+      final fieldName = (normalized == 'photo' || normalized == 'image')
           ? 'photo'
-          : (normalized == 'video' ? 'video' : 'document');
+          : (normalized == 'video'
+              ? 'video'
+              : (normalized == 'audio' ? 'audio' : 'document'));
 
       final client = _clientFactory();
       try {
@@ -2612,6 +2688,39 @@ class TelegramService {
         } catch (_) {}
       }
     }
+  }
+
+  /// Sends an audio file via Telegram Bot API `sendAudio` endpoint.
+  Future<bool> sendAudioFile(
+    String chatId,
+    String filePath, {
+    String? caption,
+    bool deleteAfterSend = false,
+  }) =>
+      sendMediaFile(
+        chatId,
+        filePath,
+        mediaType: 'audio',
+        caption: caption,
+        deleteAfterSend: deleteAfterSend,
+      );
+
+  /// Delivers media produced inside an autonomous routine when permitted by [notifyLevel].
+  static Future<bool> notifyRoutineMedia({
+    required AutonomousRoutine routine,
+    required TaskAttachment attachment,
+  }) async {
+    if (!routine.telegramNotifyLevel.sendsStatusSummary &&
+        !routine.telegramNotifyLevel.allowsHitl) {
+      return false;
+    }
+    final inst = _activeInstance;
+    if (inst == null) return false;
+    final target = await _resolveRoutineNotificationTarget();
+    if (!target.isEnabled || target.botToken.isEmpty || target.chatId.isEmpty) {
+      return false;
+    }
+    return inst._deliverTaskAttachmentToTelegram(target.chatId, attachment);
   }
 
   static String _triggerLabel(String? triggerType) {
