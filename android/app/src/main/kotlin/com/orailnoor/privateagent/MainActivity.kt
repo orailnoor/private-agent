@@ -48,6 +48,8 @@ class MainActivity : FlutterActivity() {
         MacroForegroundService.cancelWakeupNotification(applicationContext)
         if (hasPendingTriggers(this, intent)) {
             handleLockscreenFlags(keepAwake = true)
+        } else if (!MacroForegroundService.isExecutingRoutine && !AgentAccessibilityService.hasKeepAwakeOwners()) {
+            applyKeepScreenOn(false)
         }
     }
 
@@ -151,6 +153,7 @@ class MainActivity : FlutterActivity() {
     private fun handleIntent(intent: Intent?) {
         val routineId = intent?.getStringExtra("trigger_routine_id")
         if (!routineId.isNullOrEmpty()) {
+            intent?.removeExtra("trigger_routine_id")
             deliverOrQueueRoutine(routineId)
         }
 
@@ -159,6 +162,7 @@ class MainActivity : FlutterActivity() {
         val tgMsgId = intent?.getStringExtra("telegram_msg_id") ?: ""
         val tgReplyToMsgId = intent?.getStringExtra("telegram_reply_to_msg_id") ?: ""
         if (!tgText.isNullOrEmpty() && !tgChatId.isNullOrEmpty()) {
+            intent?.removeExtra("telegram_text")
             deliverOrQueueTelegram(tgChatId, tgText, tgMsgId, tgReplyToMsgId)
         }
     }
@@ -1078,12 +1082,12 @@ class MainActivity : FlutterActivity() {
 
                         "stopRoutineForegroundService" -> {
                             val returnToListener = call.argument<Boolean>("returnToListener") ?: true
+                            MacroForegroundService.endExecutionModeSync(appCtx)
                             if (returnToListener) {
                                 MacroForegroundService.startListener(context)
                             } else {
                                 MacroForegroundService.stop(context)
                             }
-                            MacroWakeReceiver.releaseWakeLock()
                             result.success(true)
                         }
 

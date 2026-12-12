@@ -944,6 +944,15 @@ class ScreenAutomationService {
     }
   }
 
+  /// Releases the native routine execution wake lock if held.
+  Future<bool> releaseWakeLock() async {
+    try {
+      return await _invoke<bool>('releaseWakeLock') ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Request keyguard dismissal from Android system and wait up to 5s for completion
   Future<bool> dismissKeyguard() async {
     try {

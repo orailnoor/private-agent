@@ -220,6 +220,18 @@ class TaskQueueService {
       _activeTask != null ||
       _queue.isNotEmpty ||
       _resumeQueue.isNotEmpty;
+
+  /// True when another task or resumed waiter is queued behind the active slot,
+  /// or when a task outside the current zone holds the queue.
+  bool get isBusyBeyondCurrentTask {
+    if (_queue.isNotEmpty || _resumeQueue.isNotEmpty) return true;
+    final currentId = currentTaskId;
+    if (currentId != null && _activeTask?.info.id == currentId) {
+      return false;
+    }
+    return isBusy;
+  }
+
   bool get hasQueuedTasks => _queue.isNotEmpty || _resumeQueue.isNotEmpty;
   bool get hasWaitingTasks => _waitingTasks.isNotEmpty;
   bool get hasAnyTasks => isBusy || _waitingTasks.isNotEmpty;
